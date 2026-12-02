@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <string>
@@ -27,6 +28,54 @@
 // Half at 60 frames a second: what the recompiled code multiplies the engine's speed by (speed60.py).
 double g_tls_speed = [] { const char* e = std::getenv("TLS_SLOWMO60"); return e && *e == '1' ? 0.5 : 1.0; }();
 
+namespace {
+}
+
+// ---- frame counters at 60 (tools/counters60.py) ----
+// Each site that steps a field by 1 or 2 in place calls this with its step.
+// TLS_COUNTSURVEY=FILE: each site's hits, and in how many frames, written
+// every 600 frames. TLS_COUNTERS60=FILE (site numbers, one a line): at 60
+// frames a second those step only every other frame.
+uint32_t g_update = 0;                                   // frames (atnGfx_SwapFrame)
+namespace {
+constexpr uint32_t kSites = 8192;
+uint32_t site_hits[kSites], site_frames[kSites], site_last[kSites], site_first[kSites], site_zero[kSites], site_max[kSites], site_zero_last[kSites];
+uint8_t site_halved[kSites];
+const char* survey_file = std::getenv("TLS_COUNTSURVEY");
+bool any_halved = [] {
+    const char* f = std::getenv("TLS_COUNTERS60");
+    if (!f) return false;
+    std::ifstream in(f);
+    uint32_t n, k = 0;
+    while (in >> n) { if (n < kSites) { site_halved[n] = 1; ++k; } in.ignore(1 << 20, '\n'); }
+    return k > 0;
+}();
+void survey_write() {
+    FILE* f = std::fopen(survey_file, "w");
+    if (!f) return;
+    std::fprintf(f, "# frames %u\n", g_update);
+    for (uint32_t i = 0; i < kSites; ++i)
+        if (site_hits[i]) std::fprintf(f, "%u\t%u\t%u\t%u\t%u\t%u\t%u\n", i, site_hits[i], site_frames[i], site_first[i], site_last[i], site_zero[i], site_max[i]);
+    std::fclose(f);
+}
+}  // namespace
+uint32_t tls_count(uint32_t site, uint32_t step, uint32_t old) {
+    if (site < kSites) {
+        if (survey_file) {
+            ++site_hits[site];
+            // a tally counted up from 0 each frame, or a count kept across frames
+            if (old == 0 && site_zero_last[site] != g_update) { site_zero_last[site] = g_update; ++site_zero[site]; }
+            if ((int32_t)old > (int32_t)site_max[site]) site_max[site] = old;
+            if (site_last[site] != g_update || !site_frames[site]) {
+                if (!site_frames[site]) site_first[site] = g_update;
+                site_last[site] = g_update;
+                ++site_frames[site];
+            }
+        }
+        if (any_halved && site_halved[site] && (g_update & 1)) return 0;
+    }
+    return step;
+}
 namespace {
 
 // The engine's frame ring (atn_graphics_device.cpp): 5 x {FIFO wptr, 0, XFB,
@@ -129,8 +178,91 @@ void strap_update(PPCContext& c) {
     o_strap(c);
 }
 
+// TLS_COUNTERS=FIRST,N,EVERY[,FILE] (EVERY 0: once): from the FIRST frame on, for N frames, the
+// words of MEM1 and MEM2 that change by the same step every frame (frame
+// counters and timers, integer or float), written to FILE (counters.tsv):
+// what the game counts in frames, for 60 frames a second.
+extern "C" __attribute__((noinline)) void tls_counters_done(long first) { asm volatile("" ::"r"(first)); }
+struct CounterScan {
+    long first = -1, n = 0, frame = 0, every = 0, window = 0;
+    std::string file = "counters.tsv";
+    std::vector<uint32_t> prev, step;            // per word: last value, its step (0: none yet / not steady)
+    std::vector<uint8_t> state;                  // 0 unseen, 1 one value, 2 steady int, 3 steady float, 4 not steady
+    static constexpr uint32_t kRegions[2][2] = {{0x80000000u, 0x01800000u}, {0x90000000u, 0x04000000u}};
+    void run() {
+        frame++;
+        if (first < 0 || frame < first || frame > first + n) return;
+        if (frame == first) ++window;
+        size_t words = (0x01800000u + 0x04000000u) / 4;
+        if (prev.empty()) { prev.assign(words, 0); step.assign(words, 0); state.assign(words, 0); }
+        size_t k = 0;
+        for (auto& r : kRegions) {
+            const uint32_t* m = reinterpret_cast<const uint32_t*>(host(r[0]));
+            for (uint32_t i = 0; i < r[1] / 4; ++i, ++k) {
+                uint32_t v = __builtin_bswap32(m[i]);
+                uint8_t& st = state[k];
+                if (st == 4) continue;
+                if (st == 0) { prev[k] = v; st = 1; continue; }
+                uint32_t di = v - prev[k];
+                float fa, fb;
+                std::memcpy(&fa, &prev[k], 4);
+                std::memcpy(&fb, &v, 4);
+                float df = fb - fa;
+                uint32_t dfw;
+                std::memcpy(&dfw, &df, 4);
+                bool is_float = std::isfinite(fa) && std::isfinite(fb) && std::fabs(fb) > 1e-6f && std::fabs(fb) < 1e7f &&
+                                ((v >> 23) & 0xFF) > 0x60 && ((v >> 23) & 0xFF) < 0x98;
+                if (st == 1) {
+                    if (di == 0) { st = 4; continue; }
+                    if (di <= 8 || di >= 0xFFFFFFF8u) { st = 2; step[k] = di; }
+                    else if (is_float && std::fabs(df) < 100.0f) { st = 3; step[k] = dfw; }
+                    else st = 4;
+                } else if (st == 2) {
+                    if (di != step[k]) st = 4;
+                } else if (st == 3) {
+                    float s0;
+                    std::memcpy(&s0, &step[k], 4);
+                    if (!is_float || std::fabs(df - s0) > 1e-3f * std::max(1.0f, std::fabs(s0))) st = 4;
+                }
+                prev[k] = v;
+            }
+        }
+        if (frame == first + n) {
+            FILE* f = std::fopen(file.c_str(), window == 1 ? "w" : "a");
+            size_t ki = 0, cnt = 0;
+            for (auto& r : kRegions)
+                for (uint32_t i = 0; i < r[1] / 4; ++i, ++ki) {
+                    if (state[ki] != 2 && state[ki] != 3) continue;
+                    if (state[ki] == 2) std::fprintf(f, "%ld\t%08X\tint\t%d\t%u\n", first, r[0] + i * 4, (int32_t)step[ki], prev[ki]);
+                    else {
+                        float s0, v0;
+                        std::memcpy(&s0, &step[ki], 4);
+                        std::memcpy(&v0, &prev[ki], 4);
+                        std::fprintf(f, "%ld\t%08X\tfloat\t%g\t%g\n", first, r[0] + i * 4, s0, v0);
+                    }
+                    cnt++;
+                }
+            std::fclose(f);
+            rt_log("tls: %zu steady counters over frames %ld to %ld written to %s", cnt, first, first + n, file.c_str());
+            tls_counters_done(first);                     // a place for a debugger to stop
+            prev.clear(); prev.shrink_to_fit(); step.clear(); step.shrink_to_fit(); state.clear(); state.shrink_to_fit();
+            if (every > 0) first += every;                // the next window
+        }
+    }
+    CounterScan() {
+        if (const char* e = std::getenv("TLS_COUNTERS")) {
+            char buf[256] = "";
+            std::sscanf(e, "%ld,%ld,%ld,%255s", &first, &n, &every, buf);
+            if (*buf) file = buf;
+        }
+    }
+} counter_scan;
+
 void swap_frame(PPCContext& c) {
+    ++g_update;
+    if (survey_file && g_update % 600 == 0) survey_write();
     frame_rate();
+    counter_scan.run();
     if (hitch_on) {
         int64_t now = now_us(), last = swap_at.exchange(now);
         uint32_t n = swaps.fetch_add(1) + 1;

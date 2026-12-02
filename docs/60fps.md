@@ -95,3 +95,27 @@ Native 60 (the game stepping at 60) was tried twice before interpolation
 (see above) and drifted animation and event timing; doing it properly
 means finding every system that counts frames (events, camera, menus,
 timers), a larger job kept as an option.
+
+## Attempt 4: native 60 with frame counters found (build 17)
+
+`TLS_SLOWMO60=1` (the engine's speed halved, a flip every retrace) plus the
+game's own frame counters. `tools/counters60.py` finds every place in
+main.dol that loads a field, steps it by 1 or 2 and stores it back (3,460;
+3,292 reach the recompiled code) and routes the step through
+`tls_count(site, step, old)` (tools/tls.cpp):
+
+- `TLS_COUNTSURVEY=FILE`: per site, hits, frames hit, first and last frame,
+  frames where the old value was 0, the largest old value (written every
+  600 frames).
+- `TLS_COUNTERS60=FILE` (site numbers): those step only on even frames.
+
+Timers are the sites hit about once per object per frame whose value keeps
+growing (not a tally reset to 0 each frame), in game code below 0x80500000
+(the libraries above: halving NW4R's sound counter at 805B5D68 halted the
+game in DVDReadAsync). The opening chapter gives 14: `config/counters60.txt`.
+
+`TLS_COUNTERS=FIRST,N,EVERY[,FILE]` scans MEM1/MEM2 for words stepping
+steadily over N frames; `tls_counters_done` is a breakpoint for
+`build/gdb/watch.py`-style watchpoint tracing of their writers.
+Floats mostly follow the speed already (95 of 96 round-step float counters
+stepped 0.5 at 60).
