@@ -131,3 +131,22 @@ speed by default (walking measured ~45-50 units/s). The cinematic timeline (Even
 movie players (Event::MovieTask, atn::VideoTHP), 2D UI animations (atn::D2A_Task) and the
 title sequence (NewTitleTask) count frames, so they update every other frame at 60
 (TLS_NATIVE30=0 turns that off).
+
+### Build 19: exact movement, movies drawn every frame
+
+Build 18's full-speed reads overshot to double speed (TLS_OBJLOG: ~87 units/s against ~43 at
+30). 8013CB68 (character movement, ~75 callers) gets in f2 a step its callers already scaled by
+the speed and multiplies it by speed x the character's time scale again (8013CC98
+`fmuls f29, f29, f30`): the step goes as the speed squared. speed60.py now multiplies that one
+product by 1/speed (tls_unspeed), keeping f30 halved for everything else: walking 44.3 units/s
+(p50) against 41.7 at 30. TLS_UNSPEED=0 turns it off.
+
+atn::VideoTHP's update both steps the movie and draws it, so skipping it hid the movie on
+alternate frames (the tutorial and flashback flicker). Only THPPlayer_DecodeNext (805B6124: decodes
+the next frame, steps +0x180) now waits every other frame. Matched against a 30 run frame by
+frame, the movie timeline runs 1:1 with game time and the movie shows on every frame.
+Event::MovieTask runs every frame again.
+
+Headless tools added: WIIKIT_PAD_FPS=N (the pad script's seconds are game frames / N, so runs
+repeat), WIIKIT_DUMP_FRAMES=A-B (dump only those game frames; files named
+frame_PRESENT_FRAME.png), TLS_TASKLOG=1.

@@ -71,14 +71,21 @@ def main(dol_path, out_dir):
             return m.group(0).replace('as_f32(ld32(ea));', 'as_f32(ld32(ea)) * tls_speed(0x%s);' % m.group(2), 1)
 
         t = pat.sub(sub, s)
+        # 8013CB68 (characters' movement) multiplies the step it is handed (already scaled by the
+        # speed) by the speed once more: at half the speed that squares to a quarter. Its
+        # f29 = f29 * f30 takes the full speed back out of f30 (tls_unspeed: 1 / the speed).
+        line = 'fp_single(c, 29, a * cc); }  // 8013CC98 fmuls f29, f29, f30'
+        if line in t:
+            t = t.replace(line, 'fp_single(c, 29, a * cc * tls_unspeed()); }  // 8013CC98 fmuls f29, f29, f30')
+            hit[0] += 1
         if hit[0]:
             k = t.index('\n', t.rindex('#include')) + 1
-            t = t[:k] + 'double tls_speed(uint32_t site);\n' + t[k:]
+            t = t[:k] + 'double tls_speed(uint32_t site);\ndouble tls_unspeed();\n' + t[k:]
             open(path, 'w').write(t)
             done += hit[0]
     print('speed60: %d reads of the speed, %d stores; %d functions store it; %d reads patched of %d wanted'
-          % (len(reads), len(writes), len(writers), done, len(targets)))
-    if done != len(targets):
+          % (len(reads), len(writes), len(writers), done, len(targets) + 1))
+    if done != len(targets) + 1:
         sys.exit('speed60: some reads were not found in the recompiled code')
 
 

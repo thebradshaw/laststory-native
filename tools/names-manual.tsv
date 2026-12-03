@@ -70,3 +70,4 @@ addr	name	evidence
 80487490	EventManager_Update	Event::Manager's update (vtable 807900C0 [2]): the cinematics' timeline, a step a frame
 80534074	NewTitleTask_Update	NewTitleTask's update (vtable 80793A20 [2]): the title sequence's state machine (+0x2C0 frames in the state)
 800EF3E8	PlayerTask_Update	the player/party character task update (vtable 80794968 [2])
+805B6124	THPPlayer_DecodeNext	the movie player: decodes the next movie frame and steps the frame count (+0x180) (called by VideoTHP_Update each update while playing)

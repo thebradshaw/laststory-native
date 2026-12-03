@@ -32,11 +32,7 @@ double g_tls_speed = [] { const char* e = std::getenv("TLS_SLOWMO60"); return e 
 namespace speedsites {
 std::vector<std::pair<uint32_t, uint32_t>> full = [] {
     std::vector<std::pair<uint32_t, uint32_t>> v;
-    // 8013CC80 and 80143920 scale the characters' movement by the speed while what they scale
-    // (the animation's step) is already halved: half of it there walks and falls at half speed.
-    const char* e = std::getenv("TLS_SPEED_FULL");
-    if (!e) e = "8013CC80,80143920";
-    if (e)
+    if (const char* e = std::getenv("TLS_SPEED_FULL"))
         for (const char* q = e; *q;) {
             char* x; uint32_t a = std::strtoul(q, &x, 16), b = a;
             if (*x == '-') b = std::strtoul(x + 1, &x, 16);
@@ -48,6 +44,11 @@ std::vector<std::pair<uint32_t, uint32_t>> full = [] {
 FILE* log = [] { const char* e = std::getenv("TLS_SPEEDLOG"); return e ? std::fopen(e, "w") : nullptr; }();
 }
 extern uint32_t g_update;
+// 8013CB68's second multiply by the speed (speed60.py): TLS_UNSPEED=0 leaves it squared.
+double tls_unspeed() {
+    static const double k = [] { const char* e = std::getenv("TLS_UNSPEED"); return e && *e == '0' ? 1.0 : 1.0 / g_tls_speed; }();
+    return k;
+}
 double tls_speed(uint32_t site) {
     if (speedsites::log) {
         static uint32_t last_site = 0, last_frame = ~0u;
@@ -210,7 +211,7 @@ PPCFunc o_strap;
 // the interface's 2D animations, movies, the cinematics' timeline, the
 // title sequence. TLS_NATIVE30=0 runs them every frame.
 bool native_halves = [] { const char* e = std::getenv("TLS_NATIVE30"); return !(e && *e == '0'); }();
-PPCFunc o_d2a, o_movie_task, o_thp, o_event, o_title, o_player;
+PPCFunc o_d2a, o_movie_task, o_thp, o_thp_decode, o_event, o_title, o_player;
 // TLS_OBJLOG=file: each player-object update, its frame, address and position (+0x600..+0x608)
 FILE* objlog = [] { const char* e = std::getenv("TLS_OBJLOG"); return e ? std::fopen(e, "w") : nullptr; }();
 void player_update(PPCContext& c) {
@@ -221,7 +222,14 @@ void player_update(PPCContext& c) {
     }
     o_player(c);
 }
+// TLS_TASKLOG=1: the frames these updates run in, on stderr (start and end of each run of frames).
+bool tasklog = std::getenv("TLS_TASKLOG") != nullptr;
 template <PPCFunc* O> void every_other(PPCContext& c) {
+    if (tasklog) {
+        static uint32_t calls = 0;
+        if (calls++ % 60 == 0) std::fprintf(stderr, "task %s: call %u at frame %u\n",
+            O == &o_d2a ? "d2a" : O == &o_movie_task ? "movie" : O == &o_thp_decode ? "thp" : O == &o_event ? "event" : "title", calls, g_update);
+    }
     if (want_fps == 60 && native_halves && (g_update & 1)) return;
     (*O)(c);
 }
@@ -468,8 +476,15 @@ void install() {
     o_swap = ppc_hook("atnGfx_SwapFrame", swap_frame);
     o_strap = ppc_hook("StrapTask_Update", strap_update);
     o_d2a = ppc_hook("D2ATask_Update", every_other<&o_d2a>);
-    o_movie_task = ppc_hook("EventMovieTask_Update", every_other<&o_movie_task>);
-    o_thp = ppc_hook("VideoTHP_Update", every_other<&o_thp>);
+    // Event::MovieTask also draws the movie: it runs every frame (atn::VideoTHP, the decoder, keeps the 30)
+    if (tasklog) o_movie_task = ppc_hook("EventMovieTask_Update", [](PPCContext& c) {
+        static uint32_t calls = 0;
+        if (calls++ % 60 == 0) std::fprintf(stderr, "task movie: call %u at frame %u\n", calls, g_update);
+        o_movie_task(c);
+    });
+    // atn::VideoTHP's update both steps the movie and draws it: only the step (the decode of the
+    // next frame) waits every other frame, so the movie keeps its 30 and shows on every frame
+    o_thp_decode = ppc_hook("THPPlayer_DecodeNext", every_other<&o_thp_decode>);
     o_event = ppc_hook("EventManager_Update", every_other<&o_event>);
     o_title = ppc_hook("NewTitleTask_Update", every_other<&o_title>);
     if (objlog) o_player = ppc_hook("PlayerTask_Update", player_update);
