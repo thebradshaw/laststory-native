@@ -119,3 +119,15 @@ steadily over N frames; `tls_counters_done` is a breakpoint for
 `build/gdb/watch.py`-style watchpoint tracing of their writers.
 Floats mostly follow the speed already (95 of 96 round-step float counters
 stepped 0.5 at 60).
+
+### Build 18: half-speed characters
+
+Measured with TLS_OBJLOG (the player task's position, +0x600/+0x608): walking at native 60
+covered about 22 units/s against about 43 at 30. Bisecting the 108 patched speed reads with
+TLS_SPEED_FULL found two, 8013CC80 and 80143920: both multiply the speed by the character's own
+time scale (+0x400, 1.0) into the step that moves it, and what they scale is already halved
+upstream, so halving them too moved characters at a quarter per update. They now keep the full
+speed by default (walking measured ~45-50 units/s). The cinematic timeline (Event::Manager),
+movie players (Event::MovieTask, atn::VideoTHP), 2D UI animations (atn::D2A_Task) and the
+title sequence (NewTitleTask) count frames, so they update every other frame at 60
+(TLS_NATIVE30=0 turns that off).

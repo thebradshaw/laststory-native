@@ -32,7 +32,11 @@ double g_tls_speed = [] { const char* e = std::getenv("TLS_SLOWMO60"); return e 
 namespace speedsites {
 std::vector<std::pair<uint32_t, uint32_t>> full = [] {
     std::vector<std::pair<uint32_t, uint32_t>> v;
-    if (const char* e = std::getenv("TLS_SPEED_FULL"))
+    // 8013CC80 and 80143920 scale the characters' movement by the speed while what they scale
+    // (the animation's step) is already halved: half of it there walks and falls at half speed.
+    const char* e = std::getenv("TLS_SPEED_FULL");
+    if (!e) e = "8013CC80,80143920";
+    if (e)
         for (const char* q = e; *q;) {
             char* x; uint32_t a = std::strtoul(q, &x, 16), b = a;
             if (*x == '-') b = std::strtoul(x + 1, &x, 16);
@@ -213,7 +217,7 @@ void player_update(PPCContext& c) {
     if (objlog) {
         uint32_t o = c.r[3];
         auto f = [&](uint32_t off) { uint32_t v = ld32(o + off); float x; std::memcpy(&x, &v, 4); return x; };
-        std::fprintf(objlog, "%u %08X %.4f %.4f %.4f\n", g_update, o, f(0x600), f(0x604), f(0x608));
+        std::fprintf(objlog, "%u %08X %.4f %.4f %.4f %.4f\n", g_update, o, f(0x600), f(0x604), f(0x608), f(0x400));
     }
     o_player(c);
 }
