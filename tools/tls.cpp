@@ -320,8 +320,24 @@ struct CounterScan {
     }
 } counter_scan;
 
+// Visual options from the Dolphin wiki's codes (docs/dolphin-codes.md, sergx12), written every
+// frame as the Gecko codes are: TLS_SHADOWS_HQ=1 (no blocky simplified shadows),
+// TLS_NO_GRADING=1 (no color-grading pass), TLS_DOF_SOFT=1 (depth of field radius 1.5 -> 0.375),
+// TLS_GODRAYS_HALF=1 (light shafts 255 -> 127.5)
+struct Poke { uint32_t addr, value; };
+std::vector<Poke> pokes = [] {
+    std::vector<Poke> v;
+    auto on = [](const char* n) { const char* e = std::getenv(n); return e && *e == '1'; };
+    if (on("TLS_SHADOWS_HQ")) v.push_back({0x80C94C70, 0});
+    if (on("TLS_NO_GRADING")) v.push_back({0x80C94B84, 0});
+    if (on("TLS_DOF_SOFT"))
+        for (uint32_t a : {0x80C9495Cu, 0x80C94960u, 0x80794DA0u, 0x80794DA4u}) v.push_back({a, 0x3EC00000});
+    if (on("TLS_GODRAYS_HALF")) v.push_back({0x80880E2C, 0x42FF0000});
+    return v;
+}();
 void swap_frame(PPCContext& c) {
     ++g_update;
+    for (const Poke& k : pokes) st32(k.addr, k.value);
     if (survey_file && g_update % 600 == 0) survey_write();
     frame_rate();
     counter_scan.run();
@@ -491,9 +507,9 @@ void install() {
     if (objlog) o_player = ppc_hook("PlayerTask_Update", player_update);
     // Each position matrix the game loads through GXLoadPosMtxImm is named for the renderer's
     // halfway frames (an XF load to 0x1100 just before it, which wiikit's gx reads as the name):
-    // the caller, the matrix's address, the caller's r31 (the object it draws, mostly) and how
-    // many loads with those three came before in this frame. The same object gets the same
-    // name every frame, so its two matrices are paired by name instead of guessed from draws.
+    // the caller, the matrix's address and the caller's r28-r31 (the object it draws, mostly).
+    // The same object gets the same name every frame, so its two matrices are paired by name
+    // instead of guessed from draws.
     // TLS_MTXLOG=file:FIRST:N logs the loads of frames FIRST..FIRST+N.
     static int tag_kind = [] { const char* e = std::getenv("TLS_MTXTAG"); return e ? std::atoi(e) : 2; }();
     static FILE* mtx_log = nullptr;
@@ -510,13 +526,12 @@ void install() {
                 std::fprintf(mtx_log, "%u %08X %08X %u %.3f %.3f %.3f %08X %08X %08X %08X\n", g_update, c.lr, c.r[3], c.r[4], fl(12), fl(28), fl(44), c.r[31], c.r[30], c.r[29], c.r[28]);
             }
             if (tag_kind) {
-                static std::unordered_map<uint64_t, uint32_t> seen;
-                static uint32_t seen_frame = ~0u;
-                if (seen_frame != g_update) { seen.clear(); seen_frame = g_update; }
+                // the order among loads of one name is the renderer's to sort out (it pairs by
+                // number where the counts agree, else by nearest)
                 uint64_t k = (uint64_t)c.lr << 32 ^ c.r[3];
-                if (tag_kind >= 2) k = k * 0x9E3779B97F4A7C15ull ^ c.r[31];
-                uint32_t occ = seen[k]++;
-                uint64_t h = (k ^ (uint64_t)occ << 40) * 0xFF51AFD7ED558CCDull;
+                if (tag_kind >= 2)
+                    for (int r = 31; r >= 28; --r) k = k * 0x9E3779B97F4A7C15ull ^ c.r[r];
+                uint64_t h = k * 0xFF51AFD7ED558CCDull;
                 uint32_t tag = (uint32_t)(h >> 32) | 1;
                 st8(0xCC008000, 0x10);                         // XF load, one word, to 0x1100: the name
                 st32(0xCC008000, 0x1100);

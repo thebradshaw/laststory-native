@@ -165,3 +165,14 @@ where it jumped) into XF while replaying the frame as the halfway one, and skips
 matching for draws whose position matrices are all named. Headless (opening chapter): 92% of
 halfway draws placed by name. TLS_MTXTAG=0 turns the names off (old matching), 1 drops r31 from
 the name; TLS_MTXLOG=file:FIRST:N logs the loads.
+
+## Build 21: pairing named copies when their count changes
+
+Build 20 paired the k-th load of a tag with the k-th load in the other frame. When streaming
+changed how many copies of a piece were drawn (camera turning), copies were mispaired and jumped
+halfway across the screen: the wall gaps and flicker Chris saw. Now the same occurrence index is
+used only when both frames loaded the tag equally often; otherwise each matrix takes the nearest
+unused one. Distance is min(camera-compensated, raw) translation (some named matrices are not in
+camera space), limit 0.08*|t| + 2. Unpaired matrices in perspective view space move with half the
+camera change. Headless camera-turn test (padturn.txt, 30 triples around frame 3236): outlier
+pixels mean 243 -> 211, max 1350 -> 494.
