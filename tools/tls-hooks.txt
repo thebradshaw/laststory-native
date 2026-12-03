@@ -9,3 +9,9 @@ atnTex_Composite
 StrapTask_Update
 HBMRsoCreate
 LoadingIcon_Show
+D2ATask_Update
+EventMovieTask_Update
+VideoTHP_Update
+EventManager_Update
+NewTitleTask_Update
+PlayerTask_Update

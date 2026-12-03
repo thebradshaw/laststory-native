@@ -27,6 +27,34 @@
 
 // Half at 60 frames a second: what the recompiled code multiplies the engine's speed by (speed60.py).
 double g_tls_speed = [] { const char* e = std::getenv("TLS_SLOWMO60"); return e && *e == '1' ? 0.5 : 1.0; }();
+// Each patched read of the speed (speed60.py) asks here, by its address. TLS_SPEED_FULL="A-B,C,..."
+// (hex) leaves those reads at the full speed; TLS_SPEEDLOG=file counts each site's reads by frame.
+namespace speedsites {
+std::vector<std::pair<uint32_t, uint32_t>> full = [] {
+    std::vector<std::pair<uint32_t, uint32_t>> v;
+    if (const char* e = std::getenv("TLS_SPEED_FULL"))
+        for (const char* q = e; *q;) {
+            char* x; uint32_t a = std::strtoul(q, &x, 16), b = a;
+            if (*x == '-') b = std::strtoul(x + 1, &x, 16);
+            if (x == q) break;
+            v.push_back({a, b}); q = *x ? x + 1 : x;
+        }
+    return v;
+}();
+FILE* log = [] { const char* e = std::getenv("TLS_SPEEDLOG"); return e ? std::fopen(e, "w") : nullptr; }();
+}
+extern uint32_t g_update;
+double tls_speed(uint32_t site) {
+    if (speedsites::log) {
+        static uint32_t last_site = 0, last_frame = ~0u;
+        if (site != last_site || g_update != last_frame) {
+            std::fprintf(speedsites::log, "%u %08X\n", g_update, site);
+            last_site = site; last_frame = g_update;
+        }
+    }
+    for (auto& r : speedsites::full) if (site >= r.first && site <= r.second) return 1.0;
+    return g_tls_speed;
+}
 
 namespace {
 }
@@ -172,6 +200,27 @@ void frame_rate() {
 // keeps it.
 bool strap = std::getenv("TLS_STRAP") != nullptr;
 PPCFunc o_strap;
+
+// At native 60, the parts of the game that count frames as a whole and do
+// not follow the engine's speed step every other frame (30 a second):
+// the interface's 2D animations, movies, the cinematics' timeline, the
+// title sequence. TLS_NATIVE30=0 runs them every frame.
+bool native_halves = [] { const char* e = std::getenv("TLS_NATIVE30"); return !(e && *e == '0'); }();
+PPCFunc o_d2a, o_movie_task, o_thp, o_event, o_title, o_player;
+// TLS_OBJLOG=file: each player-object update, its frame, address and position (+0x600..+0x608)
+FILE* objlog = [] { const char* e = std::getenv("TLS_OBJLOG"); return e ? std::fopen(e, "w") : nullptr; }();
+void player_update(PPCContext& c) {
+    if (objlog) {
+        uint32_t o = c.r[3];
+        auto f = [&](uint32_t off) { uint32_t v = ld32(o + off); float x; std::memcpy(&x, &v, 4); return x; };
+        std::fprintf(objlog, "%u %08X %.4f %.4f %.4f\n", g_update, o, f(0x600), f(0x604), f(0x608));
+    }
+    o_player(c);
+}
+template <PPCFunc* O> void every_other(PPCContext& c) {
+    if (want_fps == 60 && native_halves && (g_update & 1)) return;
+    (*O)(c);
+}
 void strap_update(PPCContext& c) {
     uint32_t t = c.r[3], state = ld32(t + 0x48);
     if (!strap && state <= 1) { st32(t + 0x48, 2); st32(t + 0x4C, 14); }
@@ -414,6 +463,12 @@ void install() {
     o_unswizzle = ppc_hook("atnTex_Unswizzle", unswizzle);
     o_swap = ppc_hook("atnGfx_SwapFrame", swap_frame);
     o_strap = ppc_hook("StrapTask_Update", strap_update);
+    o_d2a = ppc_hook("D2ATask_Update", every_other<&o_d2a>);
+    o_movie_task = ppc_hook("EventMovieTask_Update", every_other<&o_movie_task>);
+    o_thp = ppc_hook("VideoTHP_Update", every_other<&o_thp>);
+    o_event = ppc_hook("EventManager_Update", every_other<&o_event>);
+    o_title = ppc_hook("NewTitleTask_Update", every_other<&o_title>);
+    if (objlog) o_player = ppc_hook("PlayerTask_Update", player_update);
     o_hbm_create = ppc_hook("HBMRsoCreate", hbm_create);
     o_loading = ppc_hook("LoadingIcon_Show", loading_show);
     if (!std::getenv("TLS_RESET_QUITS")) ppc_hook("OSRestart", restart);

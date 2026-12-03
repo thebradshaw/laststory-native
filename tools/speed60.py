@@ -60,7 +60,7 @@ def main(dol_path, out_dir):
     done = 0
     for path in sorted(glob.glob(out_dir + '/recomp_*.cpp')):
         s = open(path).read()
-        if 'g_tls_speed' in s:
+        if 'tls_speed(' in s:
             sys.exit('%s is already patched: run wiikit.recomp again first' % path)
         hit = [0]
 
@@ -68,12 +68,12 @@ def main(dol_path, out_dir):
             if int(m.group(2), 16) not in targets:
                 return m.group(0)
             hit[0] += 1
-            return m.group(0).replace('as_f32(ld32(ea));', 'as_f32(ld32(ea)) * g_tls_speed;', 1)
+            return m.group(0).replace('as_f32(ld32(ea));', 'as_f32(ld32(ea)) * tls_speed(0x%s);' % m.group(2), 1)
 
         t = pat.sub(sub, s)
         if hit[0]:
             k = t.index('\n', t.rindex('#include')) + 1
-            t = t[:k] + 'extern double g_tls_speed;\n' + t[k:]
+            t = t[:k] + 'double tls_speed(uint32_t site);\n' + t[k:]
             open(path, 'w').write(t)
             done += hit[0]
     print('speed60: %d reads of the speed, %d stores; %d functions store it; %d reads patched of %d wanted'

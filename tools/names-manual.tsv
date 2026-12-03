@@ -64,3 +64,9 @@ addr	name	evidence
 805A646C	StrapTask_Update	the strap screen's state machine (state at +0x48, counters at +0x4C and +0x50; "/strap/strap%c_du.texture" is loaded by its neighbour 805A6270): 30 frames then a button, or 599 frames, then a 15 frame fade out
 80440F64	HBMRsoCreate	the game's HOME menu set-up: loads the layout archive and home.csv into its HBMDataInfo (r3), then HBMCreate
 8046ECDC	LoadingIcon_Show	the loading notice (data/d2anime/ui_loading.d2a, kept by the file system object at -0x61A8(r13), +0x3EE0): starts it, with message_0011 / string0011; 10 callers at screen transitions
+801F43E8	D2ATask_Update	atn::D2A_Task's update (vtable 80782C08 [2]): the 2D (d2anime) animations of the interface; at native 60 run every other frame (they count frames)
+80204954	EventMovieTask_Update	Event::MovieTask's update (vtable 80782E88 [2])
+800DCE20	VideoTHP_Update	atn::VideoTHP's per-frame update (vtable 807798D8 [2]): reads and decodes the next movie frame (DVDReadAsync)
+80487490	EventManager_Update	Event::Manager's update (vtable 807900C0 [2]): the cinematics' timeline, a step a frame
+80534074	NewTitleTask_Update	NewTitleTask's update (vtable 80793A20 [2]): the title sequence's state machine (+0x2C0 frames in the state)
+800EF3E8	PlayerTask_Update	the player/party character task update (vtable 80794968 [2])
