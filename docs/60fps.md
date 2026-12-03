@@ -150,3 +150,18 @@ Event::MovieTask runs every frame again.
 Headless tools added: WIIKIT_PAD_FPS=N (the pad script's seconds are game frames / N, so runs
 repeat), WIIKIT_DUMP_FRAMES=A-B (dump only those game frames; files named
 frame_PRESENT_FRAME.png), TLS_TASKLOG=1.
+
+## Attempt 5: named matrices (build 20)
+
+Back to the game at 30 with a renderer-built in-between frame, but paired by the engine's
+identity instead of guessed from draws. tls.cpp hooks GXLoadPosMtxImm (80618350): before each
+load it writes an XF load of one word to 0x1100 (no such register) carrying a name: hash of the
+caller (LR), the matrix's address, the caller's r31, and how many loads with those three came
+before in the frame. In a gameplay frame ~1022 loads from 11 callers, 399 distinct (caller,
+address) pairs, the same sequence every frame. gx.cpp turns the marker into VC_XFTAG before the
+next position-matrix load; video.cpp keeps each name's matrix for this frame and the one before,
+writes the halfway matrix (quaternion slerp of the rotation, lerp of scale and translation; none
+where it jumped) into XF while replaying the frame as the halfway one, and skips the draw
+matching for draws whose position matrices are all named. Headless (opening chapter): 92% of
+halfway draws placed by name. TLS_MTXTAG=0 turns the names off (old matching), 1 drops r31 from
+the name; TLS_MTXLOG=file:FIRST:N logs the loads.

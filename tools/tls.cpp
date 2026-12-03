@@ -12,6 +12,7 @@
 #include <fstream>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -211,7 +212,7 @@ PPCFunc o_strap;
 // the interface's 2D animations, movies, the cinematics' timeline, the
 // title sequence. TLS_NATIVE30=0 runs them every frame.
 bool native_halves = [] { const char* e = std::getenv("TLS_NATIVE30"); return !(e && *e == '0'); }();
-PPCFunc o_d2a, o_movie_task, o_thp, o_thp_decode, o_event, o_title, o_player;
+PPCFunc o_mtx, o_d2a, o_movie_task, o_thp, o_thp_decode, o_event, o_title, o_player;
 // TLS_OBJLOG=file: each player-object update, its frame, address and position (+0x600..+0x608)
 FILE* objlog = [] { const char* e = std::getenv("TLS_OBJLOG"); return e ? std::fopen(e, "w") : nullptr; }();
 void player_update(PPCContext& c) {
@@ -488,6 +489,41 @@ void install() {
     o_event = ppc_hook("EventManager_Update", every_other<&o_event>);
     o_title = ppc_hook("NewTitleTask_Update", every_other<&o_title>);
     if (objlog) o_player = ppc_hook("PlayerTask_Update", player_update);
+    // Each position matrix the game loads through GXLoadPosMtxImm is named for the renderer's
+    // halfway frames (an XF load to 0x1100 just before it, which wiikit's gx reads as the name):
+    // the caller, the matrix's address, the caller's r31 (the object it draws, mostly) and how
+    // many loads with those three came before in this frame. The same object gets the same
+    // name every frame, so its two matrices are paired by name instead of guessed from draws.
+    // TLS_MTXLOG=file:FIRST:N logs the loads of frames FIRST..FIRST+N.
+    static int tag_kind = [] { const char* e = std::getenv("TLS_MTXTAG"); return e ? std::atoi(e) : 2; }();
+    static FILE* mtx_log = nullptr;
+    static uint32_t mtx_first = 0, mtx_n = 0;
+    if (const char* e = std::getenv("TLS_MTXLOG")) {
+        std::string a(e); size_t k = a.find(':');
+        mtx_log = std::fopen(a.substr(0, k).c_str(), "w");
+        if (k != std::string::npos) std::sscanf(a.c_str() + k + 1, "%u:%u", &mtx_first, &mtx_n);
+    }
+    if (tag_kind || mtx_log)
+        o_mtx = ppc_hook("GXLoadPosMtxImm", [](PPCContext& c) {
+            if (mtx_log && g_update >= mtx_first && g_update < mtx_first + mtx_n) {
+                auto fl = [&](uint32_t off) { uint32_t v = ld32(c.r[3] + off); float x; std::memcpy(&x, &v, 4); return x; };
+                std::fprintf(mtx_log, "%u %08X %08X %u %.3f %.3f %.3f %08X %08X %08X %08X\n", g_update, c.lr, c.r[3], c.r[4], fl(12), fl(28), fl(44), c.r[31], c.r[30], c.r[29], c.r[28]);
+            }
+            if (tag_kind) {
+                static std::unordered_map<uint64_t, uint32_t> seen;
+                static uint32_t seen_frame = ~0u;
+                if (seen_frame != g_update) { seen.clear(); seen_frame = g_update; }
+                uint64_t k = (uint64_t)c.lr << 32 ^ c.r[3];
+                if (tag_kind >= 2) k = k * 0x9E3779B97F4A7C15ull ^ c.r[31];
+                uint32_t occ = seen[k]++;
+                uint64_t h = (k ^ (uint64_t)occ << 40) * 0xFF51AFD7ED558CCDull;
+                uint32_t tag = (uint32_t)(h >> 32) | 1;
+                st8(0xCC008000, 0x10);                         // XF load, one word, to 0x1100: the name
+                st32(0xCC008000, 0x1100);
+                st32(0xCC008000, tag);
+            }
+            o_mtx(c);
+        });
     o_hbm_create = ppc_hook("HBMRsoCreate", hbm_create);
     o_loading = ppc_hook("LoadingIcon_Show", loading_show);
     if (!std::getenv("TLS_RESET_QUITS")) ppc_hook("OSRestart", restart);
