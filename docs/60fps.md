@@ -210,3 +210,16 @@ retrace, two retraces gave one present, the queue went past 3 and a halfway fram
 30 fps moments among 60, read as shaking. With interpolation the queue is now shown on its own
 clock (one frame per 16.6 ms, SDL_DelayPrecise between; at once when 3 wait), and the drop limit
 is 4.
+
+## Build 25: neck seams; shared-scratch models
+
+- mtx_halfway now uses the polar decomposition M = R S for every named matrix: R slerped, S
+  (scale and the lean of CPU-blended skin matrices) lerped. Build 22 lerped blended matrices but
+  slerped rigid ones; at a seam (head rigid, neck blended) the two disagree slightly: the neck
+  flicker Chris saw in close-ups.
+- Model_DrawShapeMtx (8009B9E8) is hooked; its r4 (the model) goes into the names of its loads
+  (8009BA28/8009BA5C/8009BB30), which all come from one scratch matrix. Instances of one model are
+  still one name (their draw-list entry, r23 in the caller, is not stable across frames); they pair
+  by nearest.
+- Texgen debug: WIIKIT_TGLOG=frame. Position texgens through named rows with a post matrix are the
+  shadow/light projections build 23 corrects; normal-sourced texgens (env maps) are left as is.

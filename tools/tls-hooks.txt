@@ -17,3 +17,4 @@ NewTitleTask_Update
 PlayerTask_Update
 THPPlayer_DecodeNext
 GXLoadPosMtxImm
+Model_DrawShapeMtx

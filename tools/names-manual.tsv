@@ -72,3 +72,4 @@ addr	name	evidence
 800EF3E8	PlayerTask_Update	the player/party character task update (vtable 80794968 [2])
 805B6124	THPPlayer_DecodeNext	the movie player: decodes the next movie frame and steps the frame count (+0x180) (called by VideoTHP_Update each update while playing)
 80618350	GXLoadPosMtxImm	SDK: load a 3x4 position matrix (r3) into XF slot r4
+8009B9E8	Model_DrawShapeMtx	loads a shape's position matrices (r4 the shape, r6 the matrix array; 8009BA28/8009BA5C/8009BB30 the loads)

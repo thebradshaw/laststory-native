@@ -70,7 +70,8 @@ namespace {
 // TLS_COUNTSURVEY=FILE: each site's hits, and in how many frames, written
 // every 600 frames. TLS_COUNTERS60=FILE (site numbers, one a line): at 60
 // frames a second those step only every other frame.
-uint32_t g_update = 0;                                   // frames (atnGfx_SwapFrame)
+uint32_t g_update = 0;
+uint32_t g_shape = 0;                                    // Model_DrawShapeMtx's shape, while it runs                                   // frames (atnGfx_SwapFrame)
 namespace {
 constexpr uint32_t kSites = 8192;
 uint32_t site_hits[kSites], site_frames[kSites], site_last[kSites], site_first[kSites], site_zero[kSites], site_max[kSites], site_zero_last[kSites];
@@ -212,7 +213,7 @@ PPCFunc o_strap;
 // the interface's 2D animations, movies, the cinematics' timeline, the
 // title sequence. TLS_NATIVE30=0 runs them every frame.
 bool native_halves = [] { const char* e = std::getenv("TLS_NATIVE30"); return !(e && *e == '0'); }();
-PPCFunc o_mtx, o_d2a, o_movie_task, o_thp, o_thp_decode, o_event, o_title, o_player;
+PPCFunc o_mtx, o_shape, o_d2a, o_movie_task, o_thp, o_thp_decode, o_event, o_title, o_player;
 // TLS_OBJLOG=file: each player-object update, its frame, address and position (+0x600..+0x608)
 FILE* objlog = [] { const char* e = std::getenv("TLS_OBJLOG"); return e ? std::fopen(e, "w") : nullptr; }();
 void player_update(PPCContext& c) {
@@ -520,12 +521,18 @@ void install() {
         if (k != std::string::npos) std::sscanf(a.c_str() + k + 1, "%u:%u", &mtx_first, &mtx_n);
     }
     if (tag_kind || mtx_log)
+        o_shape = ppc_hook("Model_DrawShapeMtx", [](PPCContext& c) { g_shape = c.r[4]; o_shape(c); g_shape = 0; });
+    if (tag_kind || mtx_log)
         o_mtx = ppc_hook("GXLoadPosMtxImm", [](PPCContext& c) {
             uint32_t tag = 0;
             if (tag_kind) {
                 // the order among loads of one name is the renderer's to sort out (it pairs by
                 // number where the counts agree, else by nearest)
                 uint64_t k = (uint64_t)c.lr << 32 ^ c.r[3];
+                // Model_DrawShapeMtx's loads: one scratch matrix for every piece of a model drawn
+                // through it (a level's sections: 36 one frame, 45 the next), so the shape it draws
+                // tells them apart
+                if (c.lr == 0x8009BA28 || c.lr == 0x8009BA5C || c.lr == 0x8009BB30) k = k * 0x9E3779B97F4A7C15ull ^ g_shape;
                 if (tag_kind >= 2)
                     for (int r = 31; r >= 28; --r) k = k * 0x9E3779B97F4A7C15ull ^ c.r[r];
                 uint64_t h = k * 0xFF51AFD7ED558CCDull;
@@ -538,7 +545,12 @@ void install() {
                 auto fl = [&](uint32_t off) { uint32_t v = ld32(c.r[3] + off); float x; std::memcpy(&x, &v, 4); return x; };
                 uint32_t f1 = ld32(c.r[1]), f2 = f1 ? ld32(f1) : 0;
                 std::fprintf(mtx_log, "%u %08X %08X %08X %u %.3f %.3f %.3f %08X %08X %08X %08X | %08X %08X %08X | %08X %08X %08X %08X | %08X %08X\n", g_update, tag, c.lr, c.r[3], c.r[4], fl(12), fl(28), fl(44), c.r[31], c.r[30], c.r[29], c.r[28],
-                             c.r[5], c.r[6], c.r[7], c.r[27], c.r[26], c.r[25], c.r[24], f1 ? ld32(f1 + 4) : 0, f2 ? ld32(f2 + 4) : 0);
+                             c.r[5], c.r[6], c.r[7], c.r[27], c.r[26], c.r[25], g_shape, f1 ? ld32(f1 + 4) : 0, f2 ? ld32(f2 + 4) : 0);
+            }
+            if (mtx_log && c.lr == 0x8009BA28 && g_update >= mtx_first && g_update < mtx_first + mtx_n) {
+                std::fprintf(mtx_log, "regs %u %08X", g_update, tag);
+                for (int r = 14; r <= 30; ++r) std::fprintf(mtx_log, " %08X", c.r[r]);
+                std::fprintf(mtx_log, " %08X\n", ld32(c.r[1] + 0x8C));
             }
             o_mtx(c);
         });
