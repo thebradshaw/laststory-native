@@ -176,3 +176,16 @@ unused one. Distance is min(camera-compensated, raw) translation (some named mat
 camera space), limit 0.08*|t| + 2. Unpaired matrices in perspective view space move with half the
 camera change. Headless camera-turn test (padturn.txt, 30 triples around frame 3236): outlier
 pixels mean 243 -> 211, max 1350 -> 494.
+
+## Build 22: characters
+
+Two causes of the character flicker Chris saw in build 21 (limbs and their shadows):
+- Weighted skin vertices are drawn with matrices blended on the CPU from several bones. Those are
+  not rotations (columns not orthogonal), and mtx_halfway's quaternion read them wrong: elbows and
+  shoulders bent into poses neither frame had. Sheared matrices (column dot > 0.02) are now lerped,
+  which is exact for a blend of bones.
+- Unique names (one load in both frames) were still held to the "too far" limit; a limb swinging
+  4-8 units at distance 20 was refused and left at the real frame's pose. Unique names now always
+  pair (mtx_halfway still refuses a jump).
+- The frame before's ghost draws, replayed inside the halfway frame, went through the named-matrix
+  pairing and used up this frame's pairs (1.67M refused pairings -> 32k).

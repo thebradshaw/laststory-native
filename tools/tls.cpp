@@ -521,10 +521,7 @@ void install() {
     }
     if (tag_kind || mtx_log)
         o_mtx = ppc_hook("GXLoadPosMtxImm", [](PPCContext& c) {
-            if (mtx_log && g_update >= mtx_first && g_update < mtx_first + mtx_n) {
-                auto fl = [&](uint32_t off) { uint32_t v = ld32(c.r[3] + off); float x; std::memcpy(&x, &v, 4); return x; };
-                std::fprintf(mtx_log, "%u %08X %08X %u %.3f %.3f %.3f %08X %08X %08X %08X\n", g_update, c.lr, c.r[3], c.r[4], fl(12), fl(28), fl(44), c.r[31], c.r[30], c.r[29], c.r[28]);
-            }
+            uint32_t tag = 0;
             if (tag_kind) {
                 // the order among loads of one name is the renderer's to sort out (it pairs by
                 // number where the counts agree, else by nearest)
@@ -532,10 +529,16 @@ void install() {
                 if (tag_kind >= 2)
                     for (int r = 31; r >= 28; --r) k = k * 0x9E3779B97F4A7C15ull ^ c.r[r];
                 uint64_t h = k * 0xFF51AFD7ED558CCDull;
-                uint32_t tag = (uint32_t)(h >> 32) | 1;
+                tag = (uint32_t)(h >> 32) | 1;
                 st8(0xCC008000, 0x10);                         // XF load, one word, to 0x1100: the name
                 st32(0xCC008000, 0x1100);
                 st32(0xCC008000, tag);
+            }
+            if (mtx_log && g_update >= mtx_first && g_update < mtx_first + mtx_n) {
+                auto fl = [&](uint32_t off) { uint32_t v = ld32(c.r[3] + off); float x; std::memcpy(&x, &v, 4); return x; };
+                uint32_t f1 = ld32(c.r[1]), f2 = f1 ? ld32(f1) : 0;
+                std::fprintf(mtx_log, "%u %08X %08X %08X %u %.3f %.3f %.3f %08X %08X %08X %08X | %08X %08X %08X | %08X %08X %08X %08X | %08X %08X\n", g_update, tag, c.lr, c.r[3], c.r[4], fl(12), fl(28), fl(44), c.r[31], c.r[30], c.r[29], c.r[28],
+                             c.r[5], c.r[6], c.r[7], c.r[27], c.r[26], c.r[25], c.r[24], f1 ? ld32(f1 + 4) : 0, f2 ? ld32(f2 + 4) : 0);
             }
             o_mtx(c);
         });
