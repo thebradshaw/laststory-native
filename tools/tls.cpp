@@ -7,8 +7,110 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <cmath>
+#include <cstring>
+#include <fstream>
+#include <string>
 #include <thread>
+#include <unordered_map>
+#include <vector>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
+// Half at 60 frames a second: what the recompiled code multiplies the engine's speed by (speed60.py).
+double g_tls_speed = [] { const char* e = std::getenv("TLS_SLOWMO60"); return e && *e == '1' ? 0.5 : 1.0; }();
+// Each patched read of the speed (speed60.py) asks here, by its address. TLS_SPEED_FULL="A-B,C,..."
+// (hex) leaves those reads at the full speed; TLS_SPEEDLOG=file counts each site's reads by frame.
+namespace speedsites {
+std::vector<std::pair<uint32_t, uint32_t>> full = [] {
+    std::vector<std::pair<uint32_t, uint32_t>> v;
+    if (const char* e = std::getenv("TLS_SPEED_FULL"))
+        for (const char* q = e; *q;) {
+            char* x; uint32_t a = std::strtoul(q, &x, 16), b = a;
+            if (*x == '-') b = std::strtoul(x + 1, &x, 16);
+            if (x == q) break;
+            v.push_back({a, b}); q = *x ? x + 1 : x;
+        }
+    return v;
+}();
+FILE* log = [] { const char* e = std::getenv("TLS_SPEEDLOG"); return e ? std::fopen(e, "w") : nullptr; }();
+}
+extern uint32_t g_update;
+// 8013CB68's second multiply by the speed (speed60.py): TLS_UNSPEED=0 leaves it squared.
+double tls_unspeed() {
+    static const double k = [] { const char* e = std::getenv("TLS_UNSPEED"); return e && *e == '0' ? 1.0 : 1.0 / g_tls_speed; }();
+    return k;
+}
+double tls_speed(uint32_t site) {
+    if (speedsites::log) {
+        static uint32_t last_site = 0, last_frame = ~0u;
+        if (site != last_site || g_update != last_frame) {
+            std::fprintf(speedsites::log, "%u %08X\n", g_update, site);
+            last_site = site; last_frame = g_update;
+        }
+    }
+    for (auto& r : speedsites::full) if (site >= r.first && site <= r.second) return 1.0;
+    return g_tls_speed;
+}
+
+namespace {
+}
+
+// ---- frame counters at 60 (tools/counters60.py) ----
+// Each site that steps a field by 1 or 2 in place calls this with its step.
+// TLS_COUNTSURVEY=FILE: each site's hits, and in how many frames, written
+// every 600 frames. TLS_COUNTERS60=FILE (site numbers, one a line): at 60
+// frames a second those step only every other frame.
+uint32_t g_update = 0;
+uint32_t g_shape = 0;                                    // Model_DrawShapeMtx's shape, while it runs                                   // frames (atnGfx_SwapFrame)
+namespace {
+constexpr uint32_t kSites = 8192;
+uint32_t site_hits[kSites], site_frames[kSites], site_last[kSites], site_first[kSites], site_zero[kSites], site_max[kSites], site_zero_last[kSites];
+uint8_t site_halved[kSites];
+const char* survey_file = std::getenv("TLS_COUNTSURVEY");
+bool any_halved = [] {
+    const char* f = std::getenv("TLS_COUNTERS60");
+    if (!f) return false;
+    std::ifstream in(f);
+    uint32_t n, k = 0;
+    while (in >> n) { if (n < kSites) { site_halved[n] = 1; ++k; } in.ignore(1 << 20, '\n'); }
+    return k > 0;
+}();
+void survey_write() {
+    FILE* f = std::fopen(survey_file, "w");
+    if (!f) return;
+    std::fprintf(f, "# frames %u\n", g_update);
+    for (uint32_t i = 0; i < kSites; ++i)
+        if (site_hits[i]) std::fprintf(f, "%u\t%u\t%u\t%u\t%u\t%u\t%u\n", i, site_hits[i], site_frames[i], site_first[i], site_last[i], site_zero[i], site_max[i]);
+    std::fclose(f);
+}
+}  // namespace
+uint32_t tls_count(uint32_t site, uint32_t step, uint32_t old) {
+    if (site < kSites) {
+        if (survey_file) {
+            ++site_hits[site];
+            // a tally counted up from 0 each frame, or a count kept across frames
+            if (old == 0 && site_zero_last[site] != g_update) { site_zero_last[site] = g_update; ++site_zero[site]; }
+            if ((int32_t)old > (int32_t)site_max[site]) site_max[site] = old;
+            if (site_last[site] != g_update || !site_frames[site]) {
+                if (!site_frames[site]) site_first[site] = g_update;
+                site_last[site] = g_update;
+                ++site_frames[site];
+            }
+        }
+        if (any_halved && site_halved[site] && (g_update & 1)) return 0;
+    }
+    return step;
+}
 namespace {
 
 // The engine's frame ring (atn_graphics_device.cpp): 5 x {FIFO wptr, 0, XFB,
@@ -67,7 +169,179 @@ void hitch_watch() {
 // once the ring is empty: its next frame's commands meet no breakpoint.
 // (TLS_AHEAD=1: the engine's own rule, a frame ahead.)
 bool ahead = std::getenv("TLS_AHEAD") != nullptr;
+
+// The frame rate. The engine steps by frames, 30 a second: its settings hold
+// a rate (+0x30 of the object at -0x6618(r13)), but only gravity reads it
+// (51 places, by its square); set to 60 alone, the game ran at twice its
+// speed (the first build that tried). What the whole world does follow is
+// the engine's one speed, the slow motion's (+0x3A4 of the object at
+// -0x6718(r13)). TLS_SLOWMO60=1: the frames flip at every retrace (the graphics
+// device's +0xCC cleared before its retrace callbacks read it) and every
+// consumer of the speed is handed half of it (g_tls_speed, by
+// tools/speed60.py in the recompiled code): half steps, twice as often.
+// What does not follow the speed runs twice as fast: an experiment.
+// TLS_FPSLOG=1 reports the frames presented per guest second.
+constexpr uint32_t kSda = 0x808856C0;
+uint32_t want_fps = [] { const char* e = std::getenv("TLS_SLOWMO60"); return e && *e == '1' ? 60u : 30u; }();
+bool fpslog = std::getenv("TLS_FPSLOG") != nullptr;
+uint64_t fps_t0 = 0;
+uint32_t fps_n = 0;
+void every_retrace() {
+    if (want_fps != 60) return;
+    if (uint32_t gd = ld32(kSda - 0x67E0)) st32(gd + 0xCC, 0);
+}
+void frame_rate() {
+    if (!fpslog) return;
+    uint64_t t = os_tb_now();
+    if (!fps_t0) fps_t0 = t;
+    fps_n++;
+    if (t - fps_t0 >= 60750000ull * 5) {
+        rt_log("tls: %.1f frames a second", fps_n / ((t - fps_t0) / 60750000.0));
+        fps_t0 = t; fps_n = 0;
+    }
+}
+
+// The wrist strap screen (StrapTask, its state at +0x48: 1 fading in, 0
+// waiting for a button or 599 frames, 2 fading out over 15 frames, then the
+// next sequence). Sent straight to the end of its fade out. TLS_STRAP=1
+// keeps it.
+bool strap = std::getenv("TLS_STRAP") != nullptr;
+PPCFunc o_strap;
+
+// At native 60, the parts of the game that count frames as a whole and do
+// not follow the engine's speed step every other frame (30 a second):
+// the interface's 2D animations, movies, the cinematics' timeline, the
+// title sequence. TLS_NATIVE30=0 runs them every frame.
+bool native_halves = [] { const char* e = std::getenv("TLS_NATIVE30"); return !(e && *e == '0'); }();
+PPCFunc o_mtx, o_shape, o_d2a, o_movie_task, o_thp, o_thp_decode, o_event, o_title, o_player;
+// TLS_OBJLOG=file: each player-object update, its frame, address and position (+0x600..+0x608)
+FILE* objlog = [] { const char* e = std::getenv("TLS_OBJLOG"); return e ? std::fopen(e, "w") : nullptr; }();
+void player_update(PPCContext& c) {
+    if (objlog) {
+        uint32_t o = c.r[3];
+        auto f = [&](uint32_t off) { uint32_t v = ld32(o + off); float x; std::memcpy(&x, &v, 4); return x; };
+        std::fprintf(objlog, "%u %08X %.4f %.4f %.4f %.4f\n", g_update, o, f(0x600), f(0x604), f(0x608), f(0x400));
+    }
+    o_player(c);
+}
+// TLS_TASKLOG=1: the frames these updates run in, on stderr (start and end of each run of frames).
+bool tasklog = std::getenv("TLS_TASKLOG") != nullptr;
+template <PPCFunc* O> void every_other(PPCContext& c) {
+    if (tasklog) {
+        static uint32_t calls = 0;
+        if (calls++ % 60 == 0) std::fprintf(stderr, "task %s: call %u at frame %u\n",
+            O == &o_d2a ? "d2a" : O == &o_movie_task ? "movie" : O == &o_thp_decode ? "thp" : O == &o_event ? "event" : "title", calls, g_update);
+    }
+    if (want_fps == 60 && native_halves && (g_update & 1)) return;
+    (*O)(c);
+}
+void strap_update(PPCContext& c) {
+    uint32_t t = c.r[3], state = ld32(t + 0x48);
+    if (!strap && state <= 1) { st32(t + 0x48, 2); st32(t + 0x4C, 14); }
+    o_strap(c);
+}
+
+// TLS_COUNTERS=FIRST,N,EVERY[,FILE] (EVERY 0: once): from the FIRST frame on, for N frames, the
+// words of MEM1 and MEM2 that change by the same step every frame (frame
+// counters and timers, integer or float), written to FILE (counters.tsv):
+// what the game counts in frames, for 60 frames a second.
+extern "C" __attribute__((noinline)) void tls_counters_done(long first) { asm volatile("" ::"r"(first)); }
+struct CounterScan {
+    long first = -1, n = 0, frame = 0, every = 0, window = 0;
+    std::string file = "counters.tsv";
+    std::vector<uint32_t> prev, step;            // per word: last value, its step (0: none yet / not steady)
+    std::vector<uint8_t> state;                  // 0 unseen, 1 one value, 2 steady int, 3 steady float, 4 not steady
+    static constexpr uint32_t kRegions[2][2] = {{0x80000000u, 0x01800000u}, {0x90000000u, 0x04000000u}};
+    void run() {
+        frame++;
+        if (first < 0 || frame < first || frame > first + n) return;
+        if (frame == first) ++window;
+        size_t words = (0x01800000u + 0x04000000u) / 4;
+        if (prev.empty()) { prev.assign(words, 0); step.assign(words, 0); state.assign(words, 0); }
+        size_t k = 0;
+        for (auto& r : kRegions) {
+            const uint32_t* m = reinterpret_cast<const uint32_t*>(host(r[0]));
+            for (uint32_t i = 0; i < r[1] / 4; ++i, ++k) {
+                uint32_t v = __builtin_bswap32(m[i]);
+                uint8_t& st = state[k];
+                if (st == 4) continue;
+                if (st == 0) { prev[k] = v; st = 1; continue; }
+                uint32_t di = v - prev[k];
+                float fa, fb;
+                std::memcpy(&fa, &prev[k], 4);
+                std::memcpy(&fb, &v, 4);
+                float df = fb - fa;
+                uint32_t dfw;
+                std::memcpy(&dfw, &df, 4);
+                bool is_float = std::isfinite(fa) && std::isfinite(fb) && std::fabs(fb) > 1e-6f && std::fabs(fb) < 1e7f &&
+                                ((v >> 23) & 0xFF) > 0x60 && ((v >> 23) & 0xFF) < 0x98;
+                if (st == 1) {
+                    if (di == 0) { st = 4; continue; }
+                    if (di <= 8 || di >= 0xFFFFFFF8u) { st = 2; step[k] = di; }
+                    else if (is_float && std::fabs(df) < 100.0f) { st = 3; step[k] = dfw; }
+                    else st = 4;
+                } else if (st == 2) {
+                    if (di != step[k]) st = 4;
+                } else if (st == 3) {
+                    float s0;
+                    std::memcpy(&s0, &step[k], 4);
+                    if (!is_float || std::fabs(df - s0) > 1e-3f * std::max(1.0f, std::fabs(s0))) st = 4;
+                }
+                prev[k] = v;
+            }
+        }
+        if (frame == first + n) {
+            FILE* f = std::fopen(file.c_str(), window == 1 ? "w" : "a");
+            size_t ki = 0, cnt = 0;
+            for (auto& r : kRegions)
+                for (uint32_t i = 0; i < r[1] / 4; ++i, ++ki) {
+                    if (state[ki] != 2 && state[ki] != 3) continue;
+                    if (state[ki] == 2) std::fprintf(f, "%ld\t%08X\tint\t%d\t%u\n", first, r[0] + i * 4, (int32_t)step[ki], prev[ki]);
+                    else {
+                        float s0, v0;
+                        std::memcpy(&s0, &step[ki], 4);
+                        std::memcpy(&v0, &prev[ki], 4);
+                        std::fprintf(f, "%ld\t%08X\tfloat\t%g\t%g\n", first, r[0] + i * 4, s0, v0);
+                    }
+                    cnt++;
+                }
+            std::fclose(f);
+            rt_log("tls: %zu steady counters over frames %ld to %ld written to %s", cnt, first, first + n, file.c_str());
+            tls_counters_done(first);                     // a place for a debugger to stop
+            prev.clear(); prev.shrink_to_fit(); step.clear(); step.shrink_to_fit(); state.clear(); state.shrink_to_fit();
+            if (every > 0) first += every;                // the next window
+        }
+    }
+    CounterScan() {
+        if (const char* e = std::getenv("TLS_COUNTERS")) {
+            char buf[256] = "";
+            std::sscanf(e, "%ld,%ld,%ld,%255s", &first, &n, &every, buf);
+            if (*buf) file = buf;
+        }
+    }
+} counter_scan;
+
+// Visual options from the Dolphin wiki's codes (docs/dolphin-codes.md, sergx12), written every
+// frame as the Gecko codes are: TLS_SHADOWS_HQ=1 (no blocky simplified shadows),
+// TLS_NO_GRADING=1 (no color-grading pass), TLS_DOF_SOFT=1 (depth of field radius 1.5 -> 0.375),
+// TLS_GODRAYS_HALF=1 (light shafts 255 -> 127.5)
+struct Poke { uint32_t addr, value; };
+std::vector<Poke> pokes = [] {
+    std::vector<Poke> v;
+    auto on = [](const char* n) { const char* e = std::getenv(n); return e && *e == '1'; };
+    if (on("TLS_SHADOWS_HQ")) v.push_back({0x80C94C70, 0});
+    if (on("TLS_NO_GRADING")) v.push_back({0x80C94B84, 0});
+    if (on("TLS_DOF_SOFT"))
+        for (uint32_t a : {0x80C9495Cu, 0x80C94960u, 0x80794DA0u, 0x80794DA4u}) v.push_back({a, 0x3EC00000});
+    if (on("TLS_GODRAYS_HALF")) v.push_back({0x80880E2C, 0x42FF0000});
+    return v;
+}();
 void swap_frame(PPCContext& c) {
+    ++g_update;
+    for (const Poke& k : pokes) st32(k.addr, k.value);
+    if (survey_file && g_update % 600 == 0) survey_write();
+    frame_rate();
+    counter_scan.run();
     if (hitch_on) {
         int64_t now = now_us(), last = swap_at.exchange(now);
         uint32_t n = swaps.fetch_add(1) + 1;
@@ -94,6 +368,7 @@ void swap_frame(PPCContext& c) {
 // once with the wait above). The ring's queue is woken at every retrace too:
 // a lost wake-up costs a retrace at most.
 void post_retrace(PPCContext& c) {
+    every_retrace();
     ring("post", c);
     o_post(c);
     c.r[3] = kRingQueue;
@@ -113,9 +388,177 @@ void unswizzle(PPCContext& c) {                       // (data, format, w, h)
     o_unswizzle(c);
 }
 
+// The HOME menu, made for a PC: its "Wii Menu" button (which wiikit takes
+// as leaving) reads "Exit Game", and its question "Return to your desktop?". The
+// menu's font only has the glyphs its own messages use (no E, C or Q,
+// for one), hence the wording. The menu's files are loaded by HBMRsoCreate (HBMDataInfo: +0 the layout
+// archive, U8; +8 the messages, UTF-16 CSV), and the menu keeps pointing
+// into them: both are rewritten in place once it returns, the text at the
+// same length.
+const uint8_t kExitLabel[] = {
+#include "hbm-exit-label.inc"
+};
+PPCFunc o_hbm_create;
+
+// A file's bytes in a U8 archive at guest address a, by its name.
+uint32_t u8_file(uint32_t a, const char* name, uint32_t& size) {
+    if (!a || ld32(a) != 0x55AA382Du) return 0;
+    uint32_t root = a + ld32(a + 4), n = ld32(root + 8), names = root + n * 12;
+    if (n > 0x10000) return 0;
+    for (uint32_t i = 1; i < n; ++i) {
+        uint32_t node = root + i * 12, tn = ld32(node);
+        if (tn >> 24) continue;                                   // a directory
+        uint32_t k = 0, at = names + (tn & 0xFFFFFF);
+        while (name[k] && ld8(at + k) == (uint8_t)name[k]) ++k;
+        if (name[k] || ld8(at + k)) continue;
+        size = ld32(node + 8);
+        return a + ld32(node + 4);
+    }
+    return 0;
+}
+
+void hbm_label(uint32_t arc) {
+    uint32_t size = 0, tpl = u8_file(arc, "tx_btn_L_00.tpl", size);
+    if (!tpl || ld32(tpl) != 0x0020AF30u || !ld32(tpl + 4)) return;
+    // TPLBind may have made its offsets pointers already.
+    auto at = [tpl](uint32_t v) { return v >= 0x80000000u ? v : tpl + v; };
+    uint32_t img = at(ld32(at(ld32(tpl + 8))));                   // the first image's header
+    uint32_t data = at(ld32(img + 8));
+    if (ld16(img) != 64 || ld16(img + 2) != 240 || ld32(img + 4) != 0 || data + sizeof kExitLabel > tpl + size) return;
+    std::memcpy(host(data), kExitLabel, sizeof kExitLabel);
+    rt_log("tls: HOME menu: \"Wii Menu\" now reads \"Exit Game\"");
+}
+
+void hbm_text(uint32_t csv, uint32_t span) {
+    static const char16_t from[] = u"Return to the Wii Menu?\r\n(Anything not saved will be lost.)",
+                          to[] = u"Return to your desktop?\r\n(Anything not saved will be lost.)";
+    static_assert(sizeof from == sizeof to, "the CSV is rewritten in place");
+    constexpr uint32_t n = sizeof from / 2 - 1;
+    int done = 0;
+    for (uint32_t at = csv; at + n * 2 <= csv + span; at += 2) {
+        uint32_t k = 0;
+        while (k < n && ld16(at + k * 2) == from[k]) ++k;
+        if (k < n) continue;
+        for (k = 0; k < n; ++k) st16(at + k * 2, to[k]);
+        ++done;
+    }
+    if (done) rt_log("tls: HOME menu: its question now reads \"Return to your desktop?\" (%d)", done);
+}
+
+void hbm_create(PPCContext& c) {
+    uint32_t info = c.r[3];
+    o_hbm_create(c);
+    hbm_label(ld32(info));
+    uint32_t csv = ld32(info + 8);
+    if (csv && ld16(csv) == 0xFEFF) hbm_text(csv, 0x2000);       // home.csv: 4.5 KB
+}
+
+// The HOME menu's Reset (OSRestart): the game started again, where wiikit
+// would only leave.
+[[noreturn]] void restart(PPCContext&) {
+    std::fflush(stdout);
+    rt_log("tls: the game restarts");
+    std::fflush(stderr);
+#ifdef _WIN32
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi{};
+    wchar_t exe[MAX_PATH];
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    if (CreateProcessW(exe, GetCommandLineW(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+#else
+    std::ifstream f("/proc/self/cmdline", std::ios::binary);
+    std::string all((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    std::vector<char*> argv;
+    for (size_t i = 0; i < all.size(); i += std::strlen(&all[i]) + 1) argv.push_back(&all[i]);
+    argv.push_back(nullptr);
+    if (argv.size() > 1) execv("/proc/self/exe", argv.data());
+#endif
+    std::_Exit(0);
+}
+
+// The loading notice (a leaf and "Loading", data/d2anime/ui_loading.d2a)
+// at screen transitions: never started, unless TLS_LOADING=1. Loads are
+// short on a PC.
+bool loading_notice = std::getenv("TLS_LOADING") && *std::getenv("TLS_LOADING") == '1';
+PPCFunc o_loading;
+void loading_show(PPCContext& c) {
+    if (loading_notice) o_loading(c);
+}
+
 void install() {
     o_unswizzle = ppc_hook("atnTex_Unswizzle", unswizzle);
     o_swap = ppc_hook("atnGfx_SwapFrame", swap_frame);
+    o_strap = ppc_hook("StrapTask_Update", strap_update);
+    o_d2a = ppc_hook("D2ATask_Update", every_other<&o_d2a>);
+    // Event::MovieTask also draws the movie: it runs every frame (atn::VideoTHP, the decoder, keeps the 30)
+    if (tasklog) o_movie_task = ppc_hook("EventMovieTask_Update", [](PPCContext& c) {
+        static uint32_t calls = 0;
+        if (calls++ % 60 == 0) std::fprintf(stderr, "task movie: call %u at frame %u\n", calls, g_update);
+        o_movie_task(c);
+    });
+    // atn::VideoTHP's update both steps the movie and draws it: only the step (the decode of the
+    // next frame) waits every other frame, so the movie keeps its 30 and shows on every frame
+    o_thp_decode = ppc_hook("THPPlayer_DecodeNext", every_other<&o_thp_decode>);
+    o_event = ppc_hook("EventManager_Update", every_other<&o_event>);
+    o_title = ppc_hook("NewTitleTask_Update", every_other<&o_title>);
+    if (objlog) o_player = ppc_hook("PlayerTask_Update", player_update);
+    // Each position matrix the game loads through GXLoadPosMtxImm is named for the renderer's
+    // halfway frames (an XF load to 0x1100 just before it, which wiikit's gx reads as the name):
+    // the caller, the matrix's address and the caller's r28-r31 (the object it draws, mostly).
+    // The same object gets the same name every frame, so its two matrices are paired by name
+    // instead of guessed from draws.
+    // TLS_MTXLOG=file:FIRST:N logs the loads of frames FIRST..FIRST+N.
+    static int tag_kind = [] { const char* e = std::getenv("TLS_MTXTAG"); return e ? std::atoi(e) : 2; }();
+    static FILE* mtx_log = nullptr;
+    static uint32_t mtx_first = 0, mtx_n = 0;
+    if (const char* e = std::getenv("TLS_MTXLOG")) {
+        std::string a(e); size_t k = a.find(':');
+        mtx_log = std::fopen(a.substr(0, k).c_str(), "w");
+        if (k != std::string::npos) std::sscanf(a.c_str() + k + 1, "%u:%u", &mtx_first, &mtx_n);
+    }
+    if (tag_kind || mtx_log)
+        o_shape = ppc_hook("Model_DrawShapeMtx", [](PPCContext& c) { g_shape = c.r[4]; o_shape(c); g_shape = 0; });
+    if (tag_kind || mtx_log)
+        o_mtx = ppc_hook("GXLoadPosMtxImm", [](PPCContext& c) {
+            uint32_t tag = 0;
+            if (tag_kind) {
+                // the order among loads of one name is the renderer's to sort out (it pairs by
+                // number where the counts agree, else by nearest)
+                uint64_t k = (uint64_t)c.lr << 32 ^ c.r[3];
+                // Model_DrawShapeMtx's loads: one scratch matrix for every piece of a model drawn
+                // through it (a level's sections: 36 one frame, 45 the next), so the shape it draws
+                // tells them apart
+                if (c.lr == 0x8009BA28 || c.lr == 0x8009BA5C || c.lr == 0x8009BB30) k = k * 0x9E3779B97F4A7C15ull ^ g_shape;
+                if (tag_kind >= 2)
+                    for (int r = 31; r >= 28; --r) k = k * 0x9E3779B97F4A7C15ull ^ c.r[r];
+                uint64_t h = k * 0xFF51AFD7ED558CCDull;
+                tag = (uint32_t)(h >> 32) | 1;
+                st8(0xCC008000, 0x10);                         // XF load, one word, to 0x1100: the name
+                st32(0xCC008000, 0x1100);
+                st32(0xCC008000, tag);
+            }
+            if (mtx_log && g_update >= mtx_first && g_update < mtx_first + mtx_n) {
+                auto fl = [&](uint32_t off) { uint32_t v = ld32(c.r[3] + off); float x; std::memcpy(&x, &v, 4); return x; };
+                uint32_t f1 = ld32(c.r[1]), f2 = f1 ? ld32(f1) : 0;
+                std::fprintf(mtx_log, "%u %08X %08X %08X %u %.3f %.3f %.3f %08X %08X %08X %08X | %08X %08X %08X | %08X %08X %08X %08X | %08X %08X\n", g_update, tag, c.lr, c.r[3], c.r[4], fl(12), fl(28), fl(44), c.r[31], c.r[30], c.r[29], c.r[28],
+                             c.r[5], c.r[6], c.r[7], c.r[27], c.r[26], c.r[25], g_shape, f1 ? ld32(f1 + 4) : 0, f2 ? ld32(f2 + 4) : 0);
+            }
+            if (mtx_log && c.lr == 0x8009BA28 && g_update >= mtx_first && g_update < mtx_first + mtx_n) {
+                std::fprintf(mtx_log, "regs %u %08X", g_update, tag);
+                for (int r = 14; r <= 30; ++r) std::fprintf(mtx_log, " %08X", c.r[r]);
+                std::fprintf(mtx_log, " %08X\n", ld32(c.r[1] + 0x8C));
+            }
+            o_mtx(c);
+        });
+    o_hbm_create = ppc_hook("HBMRsoCreate", hbm_create);
+    o_loading = ppc_hook("LoadingIcon_Show", loading_show);
+    if (!std::getenv("TLS_RESET_QUITS")) ppc_hook("OSRestart", restart);
+    o_pre = ppc_hook("atnGfx_PreRetrace", [](PPCContext& c) { every_retrace(); ring("pre", c); o_pre(c); });
+    if (want_fps == 60) rt_log("tls: 60 frames a second (the slow motion experiment), the speed halved");
     o_post = ppc_hook("atnGfx_PostRetrace", post_retrace);
     // The game plays with the Classic Controller (or the Remote and Nunchuk,
     // which wiikit has no Nunchuk for); it learns of controllers from KPAD's
@@ -131,7 +574,6 @@ void install() {
     }
     if (!gfxtrace) return;
     o_bp = ppc_hook("atnGfx_BreakPtCallback", [](PPCContext& c) { ring("bp", c); o_bp(c); ring("bp>", c); });
-    o_pre = ppc_hook("atnGfx_PreRetrace", [](PPCContext& c) { ring("pre", c); o_pre(c); });
 }
 
 RtGameLayer layer("The Last Story", install);
