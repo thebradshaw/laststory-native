@@ -189,3 +189,14 @@ Two causes of the character flicker Chris saw in build 21 (limbs and their shado
   pair (mtx_halfway still refuses a jump).
 - The frame before's ghost draws, replayed inside the halfway frame, went through the named-matrix
   pairing and used up this frame's pairs (1.67M refused pairings -> 32k).
+
+## Build 23: shadows and close-ups
+
+- Projected textures (dual-texture texgen from the position through a named matrix, then a post
+  matrix at 0x500+) carry the real frame's camera in the post matrix. In the halfway frame the
+  position is in the halfway camera's view, so the texture slid by half the camera's move
+  (Chris: shadows jumping). The post matrix is now P * cam_half^-1 for those texgens.
+- Uniquely named matrices skip mtx_halfway's jump check: close to the camera (cutscenes) a
+  character's view-space move per frame exceeds half its distance and was refused.
+- Headless camera-turn test: outlier pixels mean 192 -> 157.
+- Debug: WIIKIT_XFLOG=frame logs every XF load of that frame.
