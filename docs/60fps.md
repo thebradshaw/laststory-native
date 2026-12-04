@@ -200,3 +200,13 @@ Two causes of the character flicker Chris saw in build 21 (limbs and their shado
   character's view-space move per frame exceeds half its distance and was refused.
 - Headless camera-turn test: outlier pixels mean 192 -> 157.
 - Debug: WIIKIT_XFLOG=frame logs every XF load of that frame.
+
+## Build 24: frame pacing
+
+Chris's build 23 log (RX 6650 XT, x2): renderer 7 ms a frame (in-between 3 ms), yet 3792 of
+30506 halfway frames dropped "too many ready" and the window showed 52-58 fps in many seconds.
+present() ran only when the emulated retrace counter changed; when the loop (exec + swap) missed a
+retrace, two retraces gave one present, the queue went past 3 and a halfway frame was thrown away:
+30 fps moments among 60, read as shaking. With interpolation the queue is now shown on its own
+clock (one frame per 16.6 ms, SDL_DelayPrecise between; at once when 3 wait), and the drop limit
+is 4.

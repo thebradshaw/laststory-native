@@ -163,7 +163,7 @@ index 7cd1d81..c391997 100644
 +void gxtex_decode_parallel(uint32_t fmt, int w, int h, const uint8_t* src, uint8_t* rgba,
 +                           const uint8_t* tlut = nullptr, uint32_t tlut_fmt = 0);
 diff --git a/runtime/video.cpp b/runtime/video.cpp
-index 80d48fd..c214c1a 100644
+index 80d48fd..36c3d9b 100644
 --- a/runtime/video.cpp
 +++ b/runtime/video.cpp
 @@ -18,6 +18,7 @@
@@ -1526,7 +1526,7 @@ index 80d48fd..c214c1a 100644
                  p += (size_t)lw * lh * 4;
              }
              map_src[m] = id;
-@@ -763,12 +1792,197 @@ void exec(const std::vector<uint8_t>& data) {
+@@ -763,10 +1792,195 @@ void exec(const std::vector<uint8_t>& data) {
          case VC_TEXBIND: { uint8_t m = rd<uint8_t>(p); map_src[m] = rd<uint32_t>(p); break; }
          case VC_TEXEFB: { uint8_t m = rd<uint8_t>(p); map_src[m] = 1ull << 32 | rd<uint32_t>(p); break; }
          case VC_FRAME: break;
@@ -1541,9 +1541,9 @@ index 80d48fd..c214c1a 100644
 +                interp_frame_end();
 +            }
 +        }
-     }
- }
- 
++    }
++}
++
 +void exec(const std::vector<uint8_t>& data) { exec_bytes(data.data(), data.size()); }
 +
 +void state_save(GXState& s) {
@@ -1582,7 +1582,7 @@ index 80d48fd..c214c1a 100644
 +    // too many waiting (the renderer caught up after a stall): a halfway
 +    // frame goes first, the oldest one; a real frame only when none is
 +    // (a skipped halfway frame is a 30 fps moment, a skipped real one a jump)
-+    while (showq.size() > 3) {
++    while (showq.size() > 4) {
 +        auto it = std::find_if(showq.begin(), showq.end() - 1, [](int j) { return show_mid[j]; });
 +        if (it == showq.end() - 1) it = showq.begin();
 +        showq.erase(it);
@@ -1713,18 +1713,16 @@ index 80d48fd..c214c1a 100644
 +    for (uint32_t i = 0; i < fr_prev.draws.size(); ++i) {
 +        prev_by_key[fr_prev.draws[i].key].push_back(i);
 +        prev_by_loose[fr_prev.draws[i].loose].push_back(i);
-+    }
+     }
 +    if (st_start_ok) { st_prev_start = st_start; st_prev_ok = true; }   // where the frame now before began
 +    state_save(st_start);                                      // the next frame starts from here
 +    st_start_ok = true;
 +    start_copies_kept.clear();
 +    glBlitNamedFramebuffer(efb_fbo, start_fbo, 0, 0, EFB_W * S, EFB_H * S, 0, 0, EFB_W * S, EFB_H * S,
 +                           GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT, GL_NEAREST);
-+}
-+
+ }
+ 
  // ---- presenting -----------------------------------------------------------------------------------
- uint32_t crc_table[256];
- uint32_t crc32(const uint8_t* p, size_t n, uint32_t c = 0xFFFFFFFFu) {
 @@ -862,6 +2076,7 @@ constexpr uint32_t kStick = 1u << 16;               // L up, down, left, right,
  std::vector<Binding> bindings;
  int keys_input = INPUT_MODE_AUTO;                        // the key file's Input
@@ -2023,6 +2021,39 @@ index 80d48fd..c214c1a 100644
              {
                  std::lock_guard<std::mutex> lk(qmx);
                  q_frames -= c.frames;
+@@ -1641,13 +2956,30 @@ void video_run(const char* title) {
+             if (retraces.load() != seen) break;
+         }
+         uint32_t r = retraces.load();
+-        if (r != seen) {
++        // with in-between frames the frames waiting are shown on a clock of their own, one each
++        // 60th of a second: on the retraces alone, a retrace missed while the renderer or the
++        // swap ran late (two retraces, one present) left a frame too many, and a halfway frame
++        // was thrown away (Chris's log: 3792 of 30506, the shaking)
++        static Clock::time_point last_shown;
++        bool due = r != seen;
++        if (opt.interpolate) {
++            double since = std::chrono::duration<double, std::milli>(Clock::now() - last_shown).count();
++            due = !showq.empty() && (since >= 16.6 || showq.size() >= 3);
++            if (!due && showq.empty() && r != seen && since > 100) due = true;   // nothing new for a while: keep the window alive
++        }
++        if (due) {
+             seen = r;
+             auto tp = Clock::now();
++            last_shown = tp;
+             present();
+             if (g_vperf_on) g_vperf.present += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - tp).count();
+             busy = true;
+         }
+-        if (!busy) SDL_WaitSemaphoreTimeout(wake, 5);
++        if (!busy) {
++            if (opt.interpolate && !showq.empty()) {           // the next frame's time, to the microsecond
++                double left = 16.6 - std::chrono::duration<double, std::milli>(Clock::now() - last_shown).count();
++                if (left > 0) SDL_DelayPrecise((Uint64)(std::min(left, 4.0) * 1e6));
++            } else SDL_WaitSemaphoreTimeout(wake, 5);
++        }
+     }
+ }
 diff --git a/runtime/video.h b/runtime/video.h
 index ecfb499..b40158f 100644
 --- a/runtime/video.h
