@@ -20,10 +20,10 @@ index 4050960..b50d298 100644
  bool dbg = std::getenv("WIIKIT_AUDIODBG") != nullptr;
  double smoothed = 0;                                 // queued seconds, low-passed
 diff --git a/runtime/gl.h b/runtime/gl.h
-index 3d2da4e..f07fadc 100644
+index 3d2da4e..5a5204f 100644
 --- a/runtime/gl.h
 +++ b/runtime/gl.h
-@@ -52,6 +52,9 @@
+@@ -52,11 +52,16 @@
      X(PFNGLNAMEDBUFFERSTORAGEPROC, glNamedBufferStorage)                                            \
      X(PFNGLNAMEDBUFFERSUBDATAPROC, glNamedBufferSubData)                                            \
      X(PFNGLBINDBUFFERBASEPROC, glBindBufferBase)                                                    \
@@ -33,6 +33,13 @@ index 3d2da4e..f07fadc 100644
      X(PFNGLINVALIDATEBUFFERDATAPROC, glInvalidateBufferData)                                        \
      X(PFNGLMAPNAMEDBUFFERRANGEPROC, glMapNamedBufferRange)                                          \
      X(PFNGLFENCESYNCPROC, glFenceSync)                                                              \
+     X(PFNGLCLIENTWAITSYNCPROC, glClientWaitSync)                                                    \
+     X(PFNGLDELETESYNCPROC, glDeleteSync)                                                            \
++    X(PFNGLWAITSYNCPROC, glWaitSync)                                                                \
++    X(PFNGLFLUSHPROC, glFlush)                                                                      \
+     X(PFNGLCREATEVERTEXARRAYSPROC, glCreateVertexArrays)                                            \
+     X(PFNGLBINDVERTEXARRAYPROC, glBindVertexArray)                                                  \
+     X(PFNGLVERTEXARRAYVERTEXBUFFERPROC, glVertexArrayVertexBuffer)                                  \
 diff --git a/runtime/gx.cpp b/runtime/gx.cpp
 index f3b4379..b3ad6ea 100644
 --- a/runtime/gx.cpp
@@ -181,21 +188,44 @@ index 7cd1d81..c391997 100644
 +// The same, large textures split over a few threads.
 +void gxtex_decode_parallel(uint32_t fmt, int w, int h, const uint8_t* src, uint8_t* rgba,
 +                           const uint8_t* tlut = nullptr, uint32_t tlut_fmt = 0);
+diff --git a/runtime/os.cpp b/runtime/os.cpp
+index 0030031..fcde98f 100644
+--- a/runtime/os.cpp
++++ b/runtime/os.cpp
+@@ -44,6 +44,8 @@
+ 
+ std::atomic<uint32_t> g_ppc_pending{0};
+ 
++std::atomic<bool> g_vi_external{false};       // rt.h
++
+ namespace {
+ 
+ constexpr uint32_t MSR_EE = 0x8000, MSR_RI = 0x2;
+@@ -324,7 +326,7 @@ void clock_main() {
+     for (;;) {
+         auto now = Clock::now();
+         if (now >= next_vi) {
+-            hw_vi_retrace();
++            if (!g_vi_external.load()) hw_vi_retrace();         // else the screen's refreshes give them (video.cpp)
+             vi_period = hw_vi_field_period();
+             next_vi += vi_period;
+             if (next_vi <= now) next_vi = now + vi_period;
 diff --git a/runtime/rt.h b/runtime/rt.h
-index daf73d5..5232d7e 100644
+index daf73d5..7fab1de 100644
 --- a/runtime/rt.h
 +++ b/runtime/rt.h
-@@ -74,6 +74,8 @@ void gx_submit_pending();                         // after a burst, outside g_hw
+@@ -74,6 +74,9 @@ void gx_submit_pending();                         // after a burst, outside g_hw
  // game that reads the copy on the CPU (the renderer otherwise keeps copies
  // on the host GPU only). False if no copy was made to addr (physical).
  bool gx_copy_to_ram(uint32_t addr);
 +#include <atomic>
-+extern std::atomic<int> g_dd_pending;           // draw-done points sent to the renderer and not reached yet
++extern std::atomic<int> g_dd_pending;
++extern std::atomic<bool> g_vi_external;          // the VI retraces come from the screen's refreshes (video.cpp), not the clock           // draw-done points sent to the renderer and not reached yet
  void gx_draw_done_reached();                      // the renderer: the game's draw-done point is drawn
  void hw_run_locked(const std::function<void()>& fn);   // run fn holding the hardware lock
  
 diff --git a/runtime/video.cpp b/runtime/video.cpp
-index 80d48fd..8a0ff21 100644
+index 80d48fd..38f828e 100644
 --- a/runtime/video.cpp
 +++ b/runtime/video.cpp
 @@ -18,6 +18,7 @@
@@ -273,7 +303,7 @@ index 80d48fd..8a0ff21 100644
  uint32_t sampler_mode[8][2];
  bool sampler_set[8];
  
-@@ -114,6 +151,87 @@ std::unordered_map<std::string, GLuint> programs_by_source;
+@@ -114,6 +151,98 @@ std::unordered_map<std::string, GLuint> programs_by_source;
  struct Counters { uint64_t frames, presents, draws, programs, linked, cached; } cnt;
  bool dump_ps = false;                              // WIIKIT_SHADERDUMP: log the next uniforms
  
@@ -325,10 +355,21 @@ index 80d48fd..8a0ff21 100644
 +// The frames to show, one a retrace, in order: copies in a ring of their
 +// own (the game reuses its XFBs, and the next halfway frame is drawn
 +// before this one is shown). At most a frame and a half waits.
-+constexpr int SHOW_RING = 6;
++constexpr int SHOW_RING = 8;
 +Tex show_ring[SHOW_RING];
 +int show_next = 0, showing = -1;
 +std::deque<int> showq;
++// The presenter: with in-between frames, the frames go to the screen from a thread of their own,
++// one each refresh of the screen (vsync), and on a 60 Hz screen the game's VI retraces come from
++// those refreshes, so the game's clock and the screen's cannot drift apart. Before, the renderer
++// showed them on a 16.6 ms timer of its own: a frame twice now and then and the next skipped,
++// and the driver held the renderer a refresh at a time (Chris's build 27 log: 57.9 shown a second,
++// 15-17 ms stalls). WIIKIT_OLD_PRESENT=1 keeps the timer.
++struct PresItem { int slot; GLuint name; int w, h; GLsync fence; bool mid; };
++bool pres_on = false;
++std::mutex pres_mx;
++std::deque<PresItem> pres_q;
++std::atomic<uint64_t> pres_shown{0}, pres_repeats{0}, pres_dropped{0}, pres_late{0};
 +bool show_mid[SHOW_RING];                          // the slot holds a halfway frame
 +uint32_t prev_shown = 0;                           // the frame before's XFB
 +bool st_start_ok = false;
@@ -361,7 +402,7 @@ index 80d48fd..8a0ff21 100644
  int32_t s11(uint32_t v) { return (int32_t)((v & 0x7FF) << 21) >> 21; }
  int32_t s10(uint32_t v) { return (int32_t)((v & 0x3FF) << 22) >> 22; }
  float fx(uint32_t a) { float f; std::memcpy(&f, &xf[a], 4); return f; }
-@@ -204,17 +322,31 @@ GLuint load_program(uint64_t hash) {
+@@ -204,17 +333,31 @@ GLuint load_program(uint64_t hash) {
      glProgramBinary(p, format, data.data() + 4, (GLsizei)(data.size() - 4));
      GLint ok = 0;
      glGetProgramiv(p, GL_LINK_STATUS, &ok);
@@ -396,7 +437,7 @@ index 80d48fd..8a0ff21 100644
      std::vector<uint8_t> data(4 + (size_t)len);
      GLenum format = 0;
      glGetProgramBinary(p, len, nullptr, &format, data.data() + 4);
-@@ -225,14 +357,66 @@ void save_program(GLuint p, uint64_t hash) {
+@@ -225,14 +368,66 @@ void save_program(GLuint p, uint64_t hash) {
      }
  }
  
@@ -466,7 +507,7 @@ index 80d48fd..8a0ff21 100644
  void APIENTRY gl_debug(GLenum, GLenum type, GLuint, GLenum severity, GLsizei, const GLchar* msg, const void*) {
      if (severity == GL_DEBUG_SEVERITY_NOTIFICATION) return;
      rt_log("gl: %s%s", type == GL_DEBUG_TYPE_ERROR ? "error: " : "", msg);
-@@ -296,8 +480,22 @@ void main() {
+@@ -296,8 +491,22 @@ void main() {
  }
  )";
  
@@ -489,7 +530,7 @@ index 80d48fd..8a0ff21 100644
      bool has_alpha = (bp[0x43] & 7) == 1;
      bool cu = bp[0x41] >> 3 & 1, au = bp[0x41] >> 4 & 1, zu = bp[0x40] >> 4 & 1;
      if (!cu && !au && !zu) return;
-@@ -319,6 +517,7 @@ long efb_dump_frame = std::getenv("WIIKIT_EFBDUMP") ? std::atol(std::getenv("WII
+@@ -319,6 +528,7 @@ long efb_dump_frame = std::getenv("WIIKIT_EFBDUMP") ? std::atol(std::getenv("WII
  long efb_dump_every = std::getenv("WIIKIT_EFBDUMP_EVERY") ? std::atol(std::getenv("WIIKIT_EFBDUMP_EVERY")) : 0;
  bool efb_dumping() { return (long)cnt.frames == efb_dump_frame; }
  void efb_dump(const char* tag) {
@@ -497,7 +538,7 @@ index 80d48fd..8a0ff21 100644
      static int k = 0;
      std::vector<uint8_t> px((size_t)EFB_W * S * EFB_H * S * 4);   // top row first, as the EFB is kept
      glGetTextureImage(efb_col, 0, GL_RGBA, GL_UNSIGNED_BYTE, (GLsizei)px.size(), px.data());
-@@ -327,30 +526,48 @@ void efb_dump(const char* tag) {
+@@ -327,30 +537,48 @@ void efb_dump(const char* tag) {
      write_png(name, EFB_W * S, EFB_H * S, px.data());
  }
  
@@ -552,7 +593,7 @@ index 80d48fd..8a0ff21 100644
          glNamedFramebufferTexture(copy_fbo, GL_COLOR_ATTACHMENT0, t.name, 0);
          glBindFramebuffer(GL_FRAMEBUFFER, copy_fbo);
          glViewport(0, 0, tw * S, th * S);
-@@ -386,10 +603,110 @@ void bp_set(uint32_t v) {
+@@ -386,10 +614,110 @@ void bp_set(uint32_t v) {
  }
  
  // ---- draws --------------------------------------------------------------------------------------
@@ -663,7 +704,7 @@ index 80d48fd..8a0ff21 100644
      std::string vs, fs;
      gx_shader_gen(bp, xf, vflags, vs, fs);
      std::string source = vs + '\0' + fs;
-@@ -400,7 +717,17 @@ GLuint program_for(uint8_t vflags) {
+@@ -400,7 +728,17 @@ GLuint program_for(uint8_t vflags) {
      uint64_t hash = source_hash(source);
      GLuint p = load_program(hash);
      if (p) ++cnt.cached;
@@ -681,7 +722,7 @@ index 80d48fd..8a0ff21 100644
      programs_by_source.emplace(std::move(source), p);
      if (const char* dir = std::getenv("WIIKIT_SHADERDUMP")) {           // debugging: the sources
          std::string path = std::string(dir) + "/prog_" + std::to_string(cnt.programs) + ".glsl";
-@@ -481,8 +808,9 @@ void set_ps_uniforms() {
+@@ -481,8 +819,9 @@ void set_ps_uniforms() {
          for (int i = 0; i < 6; ++i) t += " im" + std::to_string(i) + "(" + std::to_string(u.indmtx[i][0]) + "," + std::to_string(u.indmtx[i][1]) + "," + std::to_string(u.indmtx[i][2]) + "," + std::to_string(u.indmtx[i][3]) + ")";
          rt_log("%s", t.c_str());
      }
@@ -693,7 +734,7 @@ index 80d48fd..8a0ff21 100644
      ps_last = u;
      ps_valid = true;
  }
-@@ -498,6 +826,11 @@ void bind_textures() {
+@@ -498,6 +837,11 @@ void bind_textures() {
          if (map_src[m] >> 32) {
              auto it = efb_copies.find((uint32_t)map_src[m]);
              if (it != efb_copies.end()) name = it->second.name;
@@ -705,7 +746,7 @@ index 80d48fd..8a0ff21 100644
          } else {
              auto it = texs.find((uint32_t)map_src[m]);
              if (it != texs.end()) name = it->second.name;
-@@ -522,6 +855,379 @@ void bind_textures() {
+@@ -522,6 +866,379 @@ void bind_textures() {
      }
  }
  
@@ -1085,7 +1126,7 @@ index 80d48fd..8a0ff21 100644
  // A VC_DRAW's pieces (each n, then n vertices), drawn with one call.
  void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces) {
      uint32_t n = 0;
-@@ -530,73 +1236,341 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
+@@ -530,73 +1247,341 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
          std::memcpy(&k, pieces + (size_t)n * sizeof(GVtx) + 4 * i, 4);
          n += k;
      }
@@ -1459,7 +1500,7 @@ index 80d48fd..8a0ff21 100644
      bind_textures();
  
      if (efb_dumping() && std::getenv("WIIKIT_DRAWLOG")) {         // debugging: where each draw lands
-@@ -621,8 +1595,8 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
+@@ -621,8 +1606,8 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
      }
      size_t bytes = (size_t)n * sizeof(GVtx);
      // a draw never straddles two quarters; offsets stay whole vertices
@@ -1470,7 +1511,7 @@ index 80d48fd..8a0ff21 100644
          vbo_fence[q] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
          q = (q + 1) % 4;
          vbo_off = (q * VBO_QUARTER + sizeof(GVtx) - 1) / sizeof(GVtx) * sizeof(GVtx);
-@@ -722,16 +1696,130 @@ void copy_readback(uint32_t addr) {
+@@ -722,16 +1707,130 @@ void copy_readback(uint32_t addr) {
      rb_cv.notify_all();
  }
  
@@ -1604,7 +1645,7 @@ index 80d48fd..8a0ff21 100644
              xf_lo = std::min<uint32_t>(xf_lo, a);
              xf_hi = std::max<uint32_t>(xf_hi, a + n);
              break;
-@@ -751,10 +1839,14 @@ void exec(const std::vector<uint8_t>& data) {
+@@ -751,10 +1850,14 @@ void exec(const std::vector<uint8_t>& data) {
              uint32_t id = rd<uint32_t>(p);
              int w = rd<uint16_t>(p), h = rd<uint16_t>(p), levels = rd<uint8_t>(p);
              Tex& t = texs[id];
@@ -1621,7 +1662,7 @@ index 80d48fd..8a0ff21 100644
                  p += (size_t)lw * lh * 4;
              }
              map_src[m] = id;
-@@ -763,12 +1855,197 @@ void exec(const std::vector<uint8_t>& data) {
+@@ -763,12 +1866,212 @@ void exec(const std::vector<uint8_t>& data) {
          case VC_TEXBIND: { uint8_t m = rd<uint8_t>(p); map_src[m] = rd<uint32_t>(p); break; }
          case VC_TEXEFB: { uint8_t m = rd<uint8_t>(p); map_src[m] = 1ull << 32 | rd<uint32_t>(p); break; }
          case VC_FRAME: break;
@@ -1673,6 +1714,21 @@ index 80d48fd..8a0ff21 100644
 +    glDisable(GL_SCISSOR_TEST);
 +    glBlitNamedFramebuffer(copy_fbo, show_fbo, 0, 0, t.w, t.h, 0, 0, t.w, t.h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
 +    show_mid[k] = mid;
++    if (pres_on) {
++        GLsync f = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
++        glFlush();                                               // so the presenter's wait on it can end
++        std::lock_guard<std::mutex> lk(pres_mx);
++        pres_q.push_back({k, d.name, d.w, d.h, f, mid});
++        // too many waiting (the renderer caught up after a stall): a halfway frame goes first
++        while (pres_q.size() > 4) {
++            auto it = std::find_if(pres_q.begin(), pres_q.end() - 1, [](const PresItem& j) { return j.mid; });
++            if (it == pres_q.end() - 1) it = pres_q.begin();
++            if (it->fence) glDeleteSync(it->fence);
++            pres_q.erase(it);
++            ++pres_dropped;
++        }
++        return k;
++    }
 +    showq.push_back(k);
 +    // too many waiting (the renderer caught up after a stall): a halfway
 +    // frame goes first, the oldest one; a real frame only when none is
@@ -1820,7 +1876,7 @@ index 80d48fd..8a0ff21 100644
  // ---- presenting -----------------------------------------------------------------------------------
  uint32_t crc_table[256];
  uint32_t crc32(const uint8_t* p, size_t n, uint32_t c = 0xFFFFFFFFu) {
-@@ -862,6 +2139,7 @@ constexpr uint32_t kStick = 1u << 16;               // L up, down, left, right,
+@@ -862,6 +2165,7 @@ constexpr uint32_t kStick = 1u << 16;               // L up, down, left, right,
  std::vector<Binding> bindings;
  int keys_input = INPUT_MODE_AUTO;                        // the key file's Input
  bool face_by_label = false;                         // the key file's Face Buttons = Label
@@ -1828,7 +1884,7 @@ index 80d48fd..8a0ff21 100644
  float dead_zone = 0.15f;                            // the key file's Dead Zone: of the sticks' travel, radial
  
  const char* DEFAULT_KEYS =
-@@ -890,7 +2168,8 @@ const char* DEFAULT_KEYS =
+@@ -890,7 +2194,8 @@ const char* DEFAULT_KEYS =
      "# wiiboot --input says the same).\n"
      "# The pad: its triggers are ZL and ZR, its shoulders L and R, Start +, Back -, its guide button Home.\n"
      "# Face Buttons = Position: the right one is A, the bottom one B, the top one X, the left one Y (the\n"
@@ -1838,7 +1894,7 @@ index 80d48fd..8a0ff21 100644
      "# Dead Zone: how far the pad's sticks move before they count, of their travel.\n"
      "Input        = Auto\n"
      "Face Buttons = Position\n"
-@@ -978,9 +2257,10 @@ bool parse_keys(const std::string& text, const std::string& path, bool remote, b
+@@ -978,9 +2283,10 @@ bool parse_keys(const std::string& text, const std::string& path, bool remote, b
                  continue;
              }
              if (SDL_strcasecmp(lhs.c_str(), "Face Buttons") == 0) {
@@ -1852,7 +1908,7 @@ index 80d48fd..8a0ff21 100644
                  continue;
              }
              if (SDL_strcasecmp(lhs.c_str(), "Dead Zone") == 0) {
-@@ -1107,6 +2387,7 @@ ClassicState classic_from_pad(SDL_Gamepad* g) {
+@@ -1107,6 +2413,7 @@ ClassicState classic_from_pad(SDL_Gamepad* g) {
      for (auto& f : face) {
          if (!SDL_GetGamepadButton(g, f.b)) continue;
          uint32_t bit = f.pos;
@@ -1860,7 +1916,7 @@ index 80d48fd..8a0ff21 100644
          if (face_by_label) switch (SDL_GetGamepadButtonLabel(g, f.b)) {
              case SDL_GAMEPAD_BUTTON_LABEL_A: case SDL_GAMEPAD_BUTTON_LABEL_CROSS: bit = CL_A; break;
              case SDL_GAMEPAD_BUTTON_LABEL_B: case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE: bit = CL_B; break;
-@@ -1220,16 +2501,22 @@ void update_pad() {
+@@ -1220,16 +2527,22 @@ void update_pad() {
          hidden = p.pointer;
          if (hidden) SDL_HideCursor(); else SDL_ShowCursor();
      }
@@ -1886,7 +1942,7 @@ index 80d48fd..8a0ff21 100644
          for (const char* q = script; *q;) {
              char* e;
              double at = std::strtod(q, &e);
-@@ -1239,6 +2526,11 @@ void update_pad() {
+@@ -1239,6 +2552,11 @@ void update_pad() {
                  float x = std::strtof(q + 1, &e), y = std::strtof(e + 1, &e);
                  if (t >= at) { sx = x; sy = y; spointer = true; }
                  q = e;
@@ -1898,7 +1954,7 @@ index 80d48fd..8a0ff21 100644
              } else {
                  for (; *q && *q != ' '; ++q) {
                      static const char names[] = "AB12+-HUDLR";
-@@ -1275,6 +2567,8 @@ void update_pad() {
+@@ -1275,6 +2593,8 @@ void update_pad() {
          k.ry = dir(4) - dir(5);
          if (k.lx && k.ly) { k.lx *= 0.7071f; k.ly *= 0.7071f; }
          if (k.rx && k.ry) { k.rx *= 0.7071f; k.ry *= 0.7071f; }
@@ -1907,15 +1963,116 @@ index 80d48fd..8a0ff21 100644
          k.lt = k.buttons & CL_L ? 1.0f : 0.0f;
          k.rt = k.buttons & CL_R ? 1.0f : 0.0f;
      }
-@@ -1287,6 +2581,7 @@ void update_pad() {
+@@ -1286,7 +2606,108 @@ void update_pad() {
+     for (int i = 0; i < 4; ++i) classic[i] = c[i];
  }
  
++
++// The presenter's thread (see pres_on): its own context, shared with the renderer's, on the window.
++void present_main(SDL_GLContext pctx) {
++    SDL_GL_MakeCurrent(win, pctx);
++    bool vsync = SDL_GL_SetSwapInterval(1);
++    GLuint rfbo = 0;
++    glCreateFramebuffers(1, &rfbo);
++    float mode_hz = 0;
++    if (const SDL_DisplayMode* m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win))) mode_hz = m->refresh_rate;
++    const double frame_s = std::chrono::duration<double>(hw_vi_field_period()).count();   // the game's 60th (59.94 Hz)
++    rt_log("video: frames shown from a thread of their own; the screen reports %.2f Hz, vsync %s", mode_hz, vsync ? "on" : "refused");
++    auto last = Clock::now(), next_tick = last;
++    std::vector<double> iv;
++    double refresh = 0, phase = 0;
++    bool timer = !vsync, locked = false;
++    int showing = -1;
++    GLuint show_name = 0;
++    int show_w = 0, show_h = 0;
++    uint64_t n = 0;
++    for (;;) {
++        // a new frame this refresh? at 60 Hz always; faster screens hold each for as many refreshes as a 60th covers
++        bool take = true;
++        if (!timer && refresh > 0 && !locked) {
++            phase += refresh / frame_s;
++            take = phase >= 1.0;
++            if (take) phase -= 1.0;
++            if (phase > 1.0) phase = 0;
++        }
++        if (take) {
++            PresItem it{-1, 0, 0, 0, nullptr, false};
++            {
++                std::lock_guard<std::mutex> lk(pres_mx);
++                if (!pres_q.empty()) { it = pres_q.front(); pres_q.pop_front(); }
++            }
++            if (it.slot >= 0) {
++                if (it.fence) { glWaitSync(it.fence, 0, GL_TIMEOUT_IGNORED); glDeleteSync(it.fence); }
++                showing = it.slot; show_name = it.name; show_w = it.w; show_h = it.h;
++                ++pres_shown;
++            } else if (showing >= 0) ++pres_repeats;
++        }
++        int ww = 0, wh = 0;
++        SDL_GetWindowSizeInPixels(win, &ww, &wh);
++        glBindFramebuffer(GL_FRAMEBUFFER, 0);
++        glDisable(GL_SCISSOR_TEST);
++        glColorMask(1, 1, 1, 1);
++        glClearColor(0, 0, 0, 1);
++        glClear(GL_COLOR_BUFFER_BIT);
++        if (show_name && ww > 0 && wh > 0) {
++            Rect r = picture_rect((float)ww, (float)wh);
++            int dx = (int)std::lround(r.x), dy = (int)std::lround(r.y), dw = (int)std::lround(r.w), dh = (int)std::lround(r.h);
++            glNamedFramebufferTexture(rfbo, GL_COLOR_ATTACHMENT0, show_name, 0);
++            glBlitNamedFramebuffer(rfbo, 0, 0, 0, show_w, show_h, dx, dy + dh, dx + dw, dy, GL_COLOR_BUFFER_BIT, GL_LINEAR);
++            if (opt.dump_dir && take && (pres_shown % (uint64_t)opt.dump_every) == 0) {
++                std::vector<uint8_t> px((size_t)ww * wh * 4), flip(px.size());
++                glReadPixels(0, 0, ww, wh, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
++                for (int y = 0; y < wh; ++y) std::memcpy(&flip[(size_t)y * ww * 4], &px[(size_t)(wh - 1 - y) * ww * 4], (size_t)ww * 4);
++                char name[64];
++                std::snprintf(name, sizeof name, "/frame_%06llu_%06llu.png", (unsigned long long)pres_shown.load(), (unsigned long long)cnt.frames);
++                write_png(std::string(opt.dump_dir) + name, ww, wh, flip.data());
++            }
++        }
++        SDL_GL_SwapWindow(win);
++        if (!timer) glFinish();                                  // back at the flip: the refresh's own time
++        auto now = Clock::now();
++        double dt = std::chrono::duration<double>(now - last).count();
++        last = now;
++        ++n;
++        // the refresh, learnt from the flips themselves (a variable-refresh screen reports its top
++        // rate but flips at the rate it is fed); a flip that does not wait means no vsync: the clock then
++        if (!timer && refresh == 0 && n > 30) {
++            iv.push_back(dt);
++            if (iv.size() == 120) {
++                std::vector<double> v = iv;
++                std::nth_element(v.begin(), v.begin() + 60, v.end());
++                double med = v[60];
++                if (med < 0.004) { timer = true; next_tick = now; rt_log("video: the flips do not wait for the screen: frames on a clock instead"); }
++                else {
++                    refresh = med;
++                    locked = std::fabs(med - frame_s) < 0.03 * frame_s;
++                    rt_log("video: the screen refreshes every %.2f ms (%.2f Hz)%s", med * 1000, 1 / med,
++                           locked ? ": the game's clock now follows it" : ": each frame held for the refreshes a 60th covers");
++                    if (locked) g_vi_external = true;
++                }
++            }
++        }
++        if (locked) {
++            // a flip that came too soon (the window hidden, its flips not waiting): not the screen
++            if (dt < 0.008) { SDL_DelayPrecise((Uint64)((frame_s - dt) * 1e9)); now = Clock::now(); last = now; }
++            if (dt > 0.025) ++pres_late;
++            hw_vi_retrace();
++            // a long gap (a stall, the window moved): the retraces it held, up to three, so the game keeps time
++            for (double g = dt - frame_s; g > frame_s * 0.5 && g < frame_s * 3.5; g -= frame_s) hw_vi_retrace();
++        } else if (timer) {
++            next_tick += std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(frame_s));
++            if (next_tick < now) next_tick = now;
++            else SDL_DelayPrecise((Uint64)std::chrono::duration_cast<std::chrono::nanoseconds>(next_tick - now).count());
++        }
++    }
++}
++
  void present() {
 +    ds_valid = false;
      ++cnt.presents;
      int ww = 0, wh = 0;
      SDL_GetWindowSizeInPixels(win, &ww, &wh);
-@@ -1295,10 +2590,22 @@ void present() {
+@@ -1295,10 +2716,22 @@ void present() {
      glColorMask(1, 1, 1, 1);
      glClearColor(0, 0, 0, 1);
      glClear(GL_COLOR_BUFFER_BIT);
@@ -1942,7 +2099,7 @@ index 80d48fd..8a0ff21 100644
          Rect r = picture_rect((float)ww, (float)wh);
          int dx = (int)std::lround(r.x), dy = (int)std::lround(r.y);
          int dw = (int)std::lround(r.w), dh = (int)std::lround(r.h);
-@@ -1306,13 +2613,20 @@ void present() {
+@@ -1306,13 +2739,20 @@ void present() {
          glBlitNamedFramebuffer(copy_fbo, 0, 0, 0, t.w, t.h, dx, dy + dh, dx + dw, dy,   // top row first
                                 GL_COLOR_BUFFER_BIT, GL_LINEAR);
      }
@@ -1965,7 +2122,7 @@ index 80d48fd..8a0ff21 100644
          write_png(std::string(opt.dump_dir) + name, ww, wh, flip.data());
      }
      SDL_GL_SwapWindow(win);
-@@ -1337,6 +2651,23 @@ void setup() {
+@@ -1337,6 +2777,23 @@ void setup() {
      glNamedFramebufferTexture(efb_fbo, GL_DEPTH_ATTACHMENT, efb_dep, 0);
      if (glCheckNamedFramebufferStatus(efb_fbo, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
          rt_die("video: the EFB framebuffer is incomplete");
@@ -1989,7 +2146,7 @@ index 80d48fd..8a0ff21 100644
      glCreateFramebuffers(1, &copy_fbo);
      glBindFramebuffer(GL_FRAMEBUFFER, efb_fbo);
      glClearColor(0, 0, 0, 1);
-@@ -1379,18 +2710,20 @@ void setup() {
+@@ -1379,18 +2836,20 @@ void setup() {
      }
      glBindVertexArray(vao);
  
@@ -2016,7 +2173,7 @@ index 80d48fd..8a0ff21 100644
  }
  
  }  // namespace
-@@ -1524,7 +2857,9 @@ void video_run(const char* title) {
+@@ -1524,7 +2983,9 @@ void video_run(const char* title) {
      SDL_GLContext ctx = SDL_GL_CreateContext(win);
      if (!ctx) rt_die("video: no OpenGL 4.5 context: %s", SDL_GetError());
      SDL_GL_MakeCurrent(win, ctx);
@@ -2027,15 +2184,34 @@ index 80d48fd..8a0ff21 100644
      if (!gl_load()) rt_die("video: OpenGL functions missing");
      rt_log("video: %s, %s", (const char*)glGetString(GL_RENDERER), (const char*)glGetString(GL_VERSION));
      if (debug) {
-@@ -1546,6 +2881,7 @@ void video_run(const char* title) {
+@@ -1544,8 +3005,26 @@ void video_run(const char* title) {
+     }
+     rt_log("video: internal resolution x%d (EFB %d x %d)", S, EFB_W * S, EFB_H * S);
      setup();
++    if (opt.interpolate && !std::getenv("WIIKIT_OLD_PRESENT")) {
++        SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
++        SDL_GLContext pctx = SDL_GL_CreateContext(win);
++        SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 0);
++        SDL_GL_MakeCurrent(win, ctx);
++        // the renderer's context off the window (a hidden one of its own): only the presenter's
++        // touches the window's drawable (two contexts flushing one window's buffers can wait on
++        // each other in a driver: Mesa's did, the renderer stopped after 3 frames)
++        SDL_Window* rwin = pctx ? SDL_CreateWindow("renderer", 1, 1, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN) : nullptr;
++        if (rwin && SDL_GL_MakeCurrent(rwin, ctx)) {
++            pres_on = true;
++            std::thread(present_main, pctx).detach();
++        } else {
++            SDL_GL_MakeCurrent(win, ctx);
++            rt_log("video: no second context for showing frames: %s", SDL_GetError());
++        }
++    }
  
      auto t0 = Clock::now(), t_title = t0;
 +    double slowest_ms = 0;                             // the renderer's slowest step this second (perf log)
      uint64_t frames_then = 0;
      uint32_t seen = retraces.load();
      std::string base_title = title;
-@@ -1582,10 +2918,22 @@ void video_run(const char* title) {
+@@ -1582,10 +3061,22 @@ void video_run(const char* title) {
          auto now = Clock::now();
          if (opt.quit_after > 0 && std::chrono::duration<double>(now - t0).count() > opt.quit_after) quit = true;
          if (quit) {
@@ -2058,7 +2234,7 @@ index 80d48fd..8a0ff21 100644
              gx_report();
              std::fflush(stdout);
              std::_Exit(0);
-@@ -1604,16 +2952,33 @@ void video_run(const char* title) {
+@@ -1604,16 +3095,38 @@ void video_run(const char* title) {
          if (now - t_title >= std::chrono::seconds(1)) {
              double s = std::chrono::duration<double>(now - t_title).count();
              char buf[256];
@@ -2067,9 +2243,9 @@ index 80d48fd..8a0ff21 100644
 +            uint64_t shown_was = shown_then;
 +            if (opt.interpolate)                                 // the frames the screen got, and the game's
 +                std::snprintf(buf, sizeof buf, "%s  |  %.1f fps (game %.1f)", base_title.c_str(),
-+                              (double)(ist.shown - shown_then) / s, (double)(cnt.frames - frames_then) / s);
++                              (double)((pres_on ? pres_shown.load() : ist.shown) - shown_then) / s, (double)(cnt.frames - frames_then) / s);
 +            else std::snprintf(buf, sizeof buf, "%s  |  %.1f fps", base_title.c_str(), (double)(cnt.frames - frames_then) / s);
-+            shown_then = ist.shown;
++            shown_then = pres_on ? pres_shown.load() : ist.shown;
              SDL_SetWindowTitle(win, buf);
              if (g_vperf_on && cnt.frames > frames_then) {
                  double f = (double)(cnt.frames - frames_then);
@@ -2082,8 +2258,13 @@ index 80d48fd..8a0ff21 100644
 +                       "renderer %.1f (in-between frame %.1f), presenting %.1f ms", f / s, 1000.0 * s / f, vtx, tex, wait, draw, mid, pres);
 +                // what cost the screen frames this second, when it lost any
 +                static uint64_t busy0, cuts0, rep0, drop0, skip0;
-+                double shown = (double)(ist.shown - shown_was) / s;
-+                if (opt.interpolate && shown < 58.5)
++                double shown = (double)((pres_on ? pres_shown.load() : ist.shown) - shown_was) / s;
++                static uint64_t prep0, pdrop0, plate0;
++                if (pres_on && shown < 58.5)
++                    rt_log("perf: shown %.1f fps: %llu refreshes with no new frame, %llu frames dropped, %llu late refreshes",
++                           shown, (unsigned long long)(pres_repeats - prep0), (unsigned long long)(pres_dropped - pdrop0), (unsigned long long)(pres_late - plate0));
++                prep0 = pres_repeats; pdrop0 = pres_dropped; plate0 = pres_late;
++                if (opt.interpolate && !pres_on && shown < 58.5)
 +                    rt_log("perf: shown %.1f fps: %llu halfway frames left out (renderer behind), %llu cuts, %llu retraces with nothing new, "
 +                           "%llu frames dropped, %llu draws waiting on shaders; slowest renderer step %.1f ms",
 +                           shown, (unsigned long long)(ist.busy - busy0), (unsigned long long)(ist.cuts - cuts0),
@@ -2095,7 +2276,7 @@ index 80d48fd..8a0ff21 100644
              frames_then = cnt.frames;
              t_title = now;
          }
-@@ -1628,8 +2993,21 @@ void video_run(const char* title) {
+@@ -1628,8 +3141,21 @@ void video_run(const char* title) {
              }
              if (c.readback) { if (c.copy) copy_readback(c.copy); else efb_readback(); busy = true; continue; }
              auto te = Clock::now();
@@ -2118,7 +2299,7 @@ index 80d48fd..8a0ff21 100644
              {
                  std::lock_guard<std::mutex> lk(qmx);
                  q_frames -= c.frames;
-@@ -1638,16 +3016,37 @@ void video_run(const char* title) {
+@@ -1638,16 +3164,37 @@ void video_run(const char* title) {
              }
              q_space.notify_all();
              busy = true;
@@ -2135,8 +2316,8 @@ index 80d48fd..8a0ff21 100644
 +        // swap ran late (two retraces, one present) left a frame too many, and a halfway frame
 +        // was thrown away (Chris's log: 3792 of 30506, the shaking)
 +        static Clock::time_point last_shown;
-+        bool due = r != seen;
-+        if (opt.interpolate) {
++        bool due = r != seen && !pres_on;
++        if (opt.interpolate && !pres_on) {
 +            double since = std::chrono::duration<double, std::milli>(Clock::now() - last_shown).count();
 +            due = !showq.empty() && (since >= 16.6 || showq.size() >= 3);
 +            if (due && g_dd_pending.load() > 0 && since < 50) due = false;
@@ -2152,7 +2333,7 @@ index 80d48fd..8a0ff21 100644
          }
 -        if (!busy) SDL_WaitSemaphoreTimeout(wake, 5);
 +        if (!busy) {
-+            if (opt.interpolate && !showq.empty()) {           // the next frame's time, to the microsecond
++            if (opt.interpolate && !pres_on && !showq.empty()) {           // the next frame's time, to the microsecond
 +                double left = 16.6 - std::chrono::duration<double, std::milli>(Clock::now() - last_shown).count();
 +                if (left > 0) SDL_DelayPrecise((Uint64)(std::min(left, 4.0) * 1e6));
 +            } else SDL_WaitSemaphoreTimeout(wake, 5);

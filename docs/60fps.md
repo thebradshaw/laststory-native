@@ -258,3 +258,24 @@ is 4.
   presents (up to 50 ms), so the game is not held behind frame pacing. log.txt gets "perf: N
   equipment textures composed in X ms (Y ms waiting for the renderer)" once a burst.
 - TLS_HITCH also times draw-done, copy back, unswizzle and compression per composite.
+
+## Build 28: a presenter thread on the screen's refresh
+
+Chris's build 27 log (RX 6650 XT): renderer 0.6 ms a frame, yet 57.9 frames shown a second and
+1033 renderer steps of 15-24 ms with nothing uploaded or linked; his video, measured per frame,
+had runs of even 24 px steps broken by a frame shown twice and the next skipped. The renderer
+showed frames on a 16.6 ms timer of its own (60.24 Hz) against a 59.94 Hz game and a screen of
+its own rate, on the same thread that renders, and the driver held it a refresh at a time.
+
+- With interpolation (and without WIIKIT_OLD_PRESENT=1) a second GL context, shared, on its own
+  thread, owns the window: it takes one frame a refresh from pres_q (slot, texture, a fence the
+  renderer set after the copy), blits it and swaps with vsync, then glFinish so it wakes at the
+  flip. The renderer's context moves to a hidden 1x1 window (with both contexts on the window's
+  drawable Mesa deadlocked after 3 frames).
+- The refresh is learnt from the flips (median of 120 after the first 30): within 3% of the VI
+  field period (59.94 Hz), the presenter calls hw_vi_retrace at each flip and os.cpp's clock
+  stops making its own (g_vi_external): the game's clock is the screen's, nothing drifts. Faster
+  screens hold each frame for the refreshes a 60th covers; flips that do not wait (vsync refused
+  or forced off) fall back to a 59.94 Hz clock.
+- log.txt: the reported mode rate, the measured refresh, and with fewer than 58.5 shown a second,
+  refreshes with no new frame, frames dropped and late refreshes (over 25 ms).
