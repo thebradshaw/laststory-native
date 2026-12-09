@@ -213,7 +213,7 @@ PPCFunc o_strap;
 // the interface's 2D animations, movies, the cinematics' timeline, the
 // title sequence. TLS_NATIVE30=0 runs them every frame.
 bool native_halves = [] { const char* e = std::getenv("TLS_NATIVE30"); return !(e && *e == '0'); }();
-PPCFunc o_mtx, o_shape, o_d2a, o_movie_task, o_thp, o_thp_decode, o_event, o_title, o_player;
+PPCFunc o_mtx, o_texmtx, o_shape, o_d2a, o_movie_task, o_thp, o_thp_decode, o_event, o_title, o_player;
 // TLS_OBJLOG=file: each player-object update, its frame, address and position (+0x600..+0x608)
 FILE* objlog = [] { const char* e = std::getenv("TLS_OBJLOG"); return e ? std::fopen(e, "w") : nullptr; }();
 void player_update(PPCContext& c) {
@@ -536,7 +536,7 @@ void install() {
                 if (tag_kind >= 2)
                     for (int r = 31; r >= 28; --r) k = k * 0x9E3779B97F4A7C15ull ^ c.r[r];
                 uint64_t h = k * 0xFF51AFD7ED558CCDull;
-                tag = (uint32_t)(h >> 32) | 1;
+                tag = ((uint32_t)(h >> 32) & ~2u) | 1;          // (low bits 01: a position matrix)
                 st8(0xCC008000, 0x10);                         // XF load, one word, to 0x1100: the name
                 st32(0xCC008000, 0x1100);
                 st32(0xCC008000, tag);
@@ -553,6 +553,21 @@ void install() {
                 std::fprintf(mtx_log, " %08X\n", ld32(c.r[1] + 0x8C));
             }
             o_mtx(c);
+        });
+    // The texture matrices too (GXLoadTexMtxImm, 3x4 ones to the matrix memory): a reflection's
+    // matrix turns with the camera, and left at the real frame's it slid in steps of 30 a second
+    // over a surface moving at 60 (the shiny rock and floor by the cave's save point). Low bits 11.
+    if (tag_kind)
+        o_texmtx = ppc_hook("GXLoadTexMtxImm", [](PPCContext& c) {
+            if (c.r[5] == 0 && c.r[4] < 0x40) {
+                uint64_t k = (uint64_t)c.lr << 32 ^ c.r[3] ^ (uint64_t)c.r[4] << 20;
+                for (int r = 31; r >= 28; --r) k = k * 0x9E3779B97F4A7C15ull ^ c.r[r];
+                uint32_t tag = (uint32_t)((k * 0xFF51AFD7ED558CCDull) >> 32) | 3;
+                st8(0xCC008000, 0x10);
+                st32(0xCC008000, 0x1100);
+                st32(0xCC008000, tag);
+            }
+            o_texmtx(c);
         });
     o_hbm_create = ppc_hook("HBMRsoCreate", hbm_create);
     o_loading = ppc_hook("LoadingIcon_Show", loading_show);

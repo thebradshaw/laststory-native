@@ -223,3 +223,22 @@ is 4.
   by nearest.
 - Texgen debug: WIIKIT_TGLOG=frame. Position texgens through named rows with a post matrix are the
   shadow/light projections build 23 corrects; normal-sourced texgens (env maps) are left as is.
+
+## Build 26: shadows from the real frame; texture matrices named
+
+- Orthographic 3D passes (xf[0x1026] != 0) in a halfway frame use the real frame's position
+  matrices (xf_real, a copy of each XF load before halfway is applied). They are the shadow casters
+  drawn from the light; the ground reads the shadow image through the real frame's light
+  projection, so casters at halfway poses put the shadow off by half a frame's move (Chris: shadows
+  flickering while characters move).
+- GXLoadTexMtxImm (80618420) is hooked: 3x4 texture matrices loaded to matrix memory get names
+  too (low bits 11, position names are 01). The renderer halfways them like position matrices but
+  keeps their rows out of row_named (the draw and projected-texture tests stay about positions),
+  gives them no camera move when unpaired, always applies the jump check, and refuses a
+  translation change over 0.3 (a scroll that wrapped). Normal-sourced texgens (reflections on the
+  cave rock and the wet floor by the save point) turned with the real frame's camera, so their
+  texture moved in steps of 30 a second over a surface moving at 60 (Chris: textures that seem to
+  update at a slower rate when the camera turns).
+- Headless, at the cave save point: about 1050 named texture matrices a frame pair; about 20 a
+  frame (many instances sharing one name, mostly particles) are refused and stay real.
+- Debug: WIIKIT_FARLOG=frame logs each pairing's two matrices and whether halfway accepted them.
