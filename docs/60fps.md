@@ -242,3 +242,19 @@ is 4.
 - Headless, at the cave save point: about 1050 named texture matrices a frame pair; about 20 a
   frame (many instances sharing one name, mostly particles) are refused and stay real.
 - Debug: WIIKIT_FARLOG=frame logs each pairing's two matrices and whether halfway accepted them.
+
+## Build 27: quarter-way frames; menu waits
+
+- Chris's build 26 video (arena, camera spins), measured frame to frame on the upper scene's pan:
+  steady stretches step 48 px a 60th, others alternate 24/72, i.e. in-between frames a quarter
+  of the way along. Cause: a draw not wholly named (matched to the frame before, or moved with the
+  camera) was lerped from the current XF, whose named matrices VC_XF had already made halfway:
+  halfway of halfway. Those paths now start from xf_real (mid_matrices(a, real=true)). The save
+  point scene uses none of them (camera estimate fails there: too few unnamed draws), which is why
+  headless tests there never showed it.
+- Equip menu: opening it composes ~66 equipment textures (atnTex_Composite), each with a
+  GXDrawDone wait; headless 96% of the time is that wait. g_dd_pending (gx.cpp) counts draw-done
+  points sent and not reached; while one is pending the render loop neither stops at a retrace nor
+  presents (up to 50 ms), so the game is not held behind frame pacing. log.txt gets "perf: N
+  equipment textures composed in X ms (Y ms waiting for the renderer)" once a burst.
+- TLS_HITCH also times draw-done, copy back, unswizzle and compression per composite.

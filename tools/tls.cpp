@@ -383,9 +383,16 @@ void post_retrace(PPCContext& c) {
 // bytes are written into RAM before the game first reads them, or the
 // bodies come out black. (The mask is a texture from the disc: no copy.)
 PPCFunc o_unswizzle, o_composite;
+int64_t g_t_copy = 0, g_t_unswz = 0, g_t_dd = 0, g_t_cmpr = 0;
+PPCFunc o_drawdone, o_cmpr;                  // TLS_HITCH: the parts of a composite's time
+int64_t now_us();
 void unswizzle(PPCContext& c) {                       // (data, format, w, h)
+    int64_t t0 = now_us();
     gx_copy_to_ram(c.r[3] & 0x3FFFFFFF);
+    int64_t t1 = now_us();
     o_unswizzle(c);
+    g_t_copy += t1 - t0;
+    g_t_unswz += now_us() - t1;
 }
 
 // The HOME menu, made for a PC: its "Wii Menu" button (which wiikit takes
@@ -579,14 +586,29 @@ void install() {
     // which wiikit has no Nunchuk for); it learns of controllers from KPAD's
     // connect callback, which wiikit calls for a game of the Classic.
     wpad_set_classic(true);
-    if (hitch_on) {
-        std::thread(hitch_watch).detach();
-        o_composite = ppc_hook("atnTex_Composite", [](PPCContext& c) {
-            int64_t t0 = now_us();
-            o_composite(c);
-            rt_log("hitch: an equipment texture composed in %.1f ms", (now_us() - t0) / 1000.0);
-        });
-    }
+    // Always timed (one log line a burst): the equipment textures composed when a menu opens, and
+    // how much of it was the wait for the renderer's draw-done. TLS_HITCH logs each one.
+    if (hitch_on) std::thread(hitch_watch).detach();
+    o_drawdone = ppc_hook("GXDrawDone", [](PPCContext& c) { int64_t t = now_us(); o_drawdone(c); g_t_dd += now_us() - t; });
+    if (hitch_on) o_cmpr = ppc_hook("atnTex_CompressCopy", [](PPCContext& c) { int64_t t = now_us(); o_cmpr(c); g_t_cmpr += now_us() - t; });
+    o_composite = ppc_hook("atnTex_Composite", [](PPCContext& c) {
+        static int64_t last = 0, b_all = 0, b_dd = 0;
+        static int b_n = 0;
+        int64_t t0 = now_us();
+        if (b_n && t0 - last > 1000000) {
+            rt_log("perf: %d equipment textures composed in %.0f ms (%.0f ms waiting for the renderer)", b_n, b_all / 1000.0, b_dd / 1000.0);
+            b_n = 0; b_all = b_dd = 0;
+        }
+        g_t_copy = g_t_unswz = g_t_dd = g_t_cmpr = 0;
+        o_composite(c);
+        int64_t all = now_us() - t0;
+        last = now_us();
+        ++b_n; b_all += all; b_dd += g_t_dd;
+        if (hitch_on)
+            rt_log("hitch: an equipment texture composed in %.1f ms (draw-done wait %.1f, GPU copy back %.1f, unswizzle %.1f, compress %.1f, the rest %.1f)",
+                   all / 1000.0, g_t_dd / 1000.0, g_t_copy / 1000.0, g_t_unswz / 1000.0, g_t_cmpr / 1000.0,
+                   (all - g_t_dd - g_t_copy - g_t_unswz - g_t_cmpr) / 1000.0);
+    });
     if (!gfxtrace) return;
     o_bp = ppc_hook("atnGfx_BreakPtCallback", [](PPCContext& c) { ring("bp", c); o_bp(c); ring("bp>", c); });
 }

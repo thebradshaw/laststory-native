@@ -6,6 +6,8 @@ atnGfx_PreRetrace
 atnGfx_PostRetrace
 atnTex_Unswizzle
 atnTex_Composite
+atnTex_CompressCopy
+GXDrawDone
 StrapTask_Update
 HBMRsoCreate
 LoadingIcon_Show

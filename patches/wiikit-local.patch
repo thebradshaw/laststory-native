@@ -34,7 +34,7 @@ index 3d2da4e..f07fadc 100644
      X(PFNGLMAPNAMEDBUFFERRANGEPROC, glMapNamedBufferRange)                                          \
      X(PFNGLFENCESYNCPROC, glFenceSync)                                                              \
 diff --git a/runtime/gx.cpp b/runtime/gx.cpp
-index f3b4379..9359fc4 100644
+index f3b4379..b3ad6ea 100644
 --- a/runtime/gx.cpp
 +++ b/runtime/gx.cpp
 @@ -263,7 +263,7 @@ void bind_map(int m) {
@@ -46,6 +46,15 @@ index f3b4379..9359fc4 100644
              s += gxtex_size(fmt, lw, lh);
          }
          static const char* dump = std::getenv("WIIKIT_TEXDUMP");     // debugging: uploads as PNGs
+@@ -460,7 +460,7 @@ void bp_write(uint32_t v) {
+         // when the renderer gets there, as the GP would: the game waits
+         // for it asleep (GXWaitDrawDone), and its other threads (the
+         // disc, the sound stream) run meanwhile
+-        if (video) { put<uint8_t>(VC_DRAWDONE); flush(true); return; }
++        if (video) { g_dd_pending.fetch_add(1); put<uint8_t>(VC_DRAWDONE); flush(true); return; }
+         pe_ctrl |= 8; ++st.done; os_raise();
+         return;
+     case 0x47: pe_token = (uint16_t)val; return;                      // token
 @@ -484,8 +484,15 @@ void bp_write(uint32_t v) {
      if (reg == 0x52) { ++st.copies; efb_copy(bp[reg]); }
  }
@@ -72,6 +81,16 @@ index f3b4379..9359fc4 100644
          xf_load(addr, cnt, p + 5);
          return len;
      }
+@@ -730,7 +740,9 @@ void gx_init() {
+ // AI's, which start each audio frame's mix, above all. So does this wait.
+ // A handler may switch guest threads, and another thread may hand the
+ // record over in the meantime.
++std::atomic<int> g_dd_pending{0};
+ void gx_draw_done_reached() {
++    if (g_dd_pending.load() > 0) g_dd_pending.fetch_sub(1);
+     hw_run_locked([] { pe_ctrl |= 8; ++st.done; os_raise(); });
+ }
+ 
 diff --git a/runtime/gxshader.cpp b/runtime/gxshader.cpp
 index a3614ee..875c34f 100644
 --- a/runtime/gxshader.cpp
@@ -162,8 +181,21 @@ index 7cd1d81..c391997 100644
 +// The same, large textures split over a few threads.
 +void gxtex_decode_parallel(uint32_t fmt, int w, int h, const uint8_t* src, uint8_t* rgba,
 +                           const uint8_t* tlut = nullptr, uint32_t tlut_fmt = 0);
+diff --git a/runtime/rt.h b/runtime/rt.h
+index daf73d5..5232d7e 100644
+--- a/runtime/rt.h
++++ b/runtime/rt.h
+@@ -74,6 +74,8 @@ void gx_submit_pending();                         // after a burst, outside g_hw
+ // game that reads the copy on the CPU (the renderer otherwise keeps copies
+ // on the host GPU only). False if no copy was made to addr (physical).
+ bool gx_copy_to_ram(uint32_t addr);
++#include <atomic>
++extern std::atomic<int> g_dd_pending;           // draw-done points sent to the renderer and not reached yet
+ void gx_draw_done_reached();                      // the renderer: the game's draw-done point is drawn
+ void hw_run_locked(const std::function<void()>& fn);   // run fn holding the hardware lock
+ 
 diff --git a/runtime/video.cpp b/runtime/video.cpp
-index 80d48fd..456f61b 100644
+index 80d48fd..8a0ff21 100644
 --- a/runtime/video.cpp
 +++ b/runtime/video.cpp
 @@ -18,6 +18,7 @@
@@ -2086,8 +2118,15 @@ index 80d48fd..456f61b 100644
              {
                  std::lock_guard<std::mutex> lk(qmx);
                  q_frames -= c.frames;
-@@ -1641,13 +3019,30 @@ void video_run(const char* title) {
-             if (retraces.load() != seen) break;
+@@ -1638,16 +3016,37 @@ void video_run(const char* title) {
+             }
+             q_space.notify_all();
+             busy = true;
+-            if (retraces.load() != seen) break;
++            // the game asleep on a draw-done (GXWaitDrawDone): the queue up to it first, no present
++            // or wait between (the equipment textures, composed one by one with a wait each, as the
++            // menu opens: a vsync'd present ahead of each made the Equip screen lag)
++            if (retraces.load() != seen && g_dd_pending.load() <= 0) break;
          }
          uint32_t r = retraces.load();
 -        if (r != seen) {
@@ -2100,6 +2139,7 @@ index 80d48fd..456f61b 100644
 +        if (opt.interpolate) {
 +            double since = std::chrono::duration<double, std::milli>(Clock::now() - last_shown).count();
 +            due = !showq.empty() && (since >= 16.6 || showq.size() >= 3);
++            if (due && g_dd_pending.load() > 0 && since < 50) due = false;
 +            if (!due && showq.empty() && r != seen && since > 100) due = true;   // nothing new for a while: keep the window alive
 +        }
 +        if (due) {
