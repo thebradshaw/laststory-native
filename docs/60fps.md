@@ -279,3 +279,18 @@ its own rate, on the same thread that renders, and the driver held it a refresh 
   or forced off) fall back to a 59.94 Hz clock.
 - log.txt: the reported mode rate, the measured refresh, and with fewer than 58.5 shown a second,
   refreshes with no new frame, frames dropped and late refreshes (over 25 ms).
+
+## Build 29: the camera's move from named matrices; a frame in hand
+
+Chris's build 28 log: the lock engaged (flips 16.65 ms, 60.06 Hz), Equip composites 104 ms (4 ms
+waiting), yet 1-5 refreshes a second with no new frame and ~460 renderer steps of 15-24 ms. Its
+totals: 0 draws moved with the camera, 0 matched: nearly every draw is named, so estimate_camera
+(which used only unnamed draws) seldom knew the camera. Named copies sharing one name (floor
+pieces drawn through one scratch matrix) were then paired by raw distance, refused on a fast turn
+and left at the real frame's place: in his arena video the floor zigzagged (+11/-4 px alternate
+frames) under an evenly panning scene.
+- estimate_camera: with fewer than 64 unnamed samples, also the position names loaded once in both
+  frames (A * B^-1, median per element). Headless at the save point: camera known in 1157 of 1441
+  halfway frames (before: ~none).
+- Presenter: after a refresh found the queue empty (past the first 600 frames), it keeps one frame
+  in hand from then on (one 60th more latency, no repeats from a late renderer).
