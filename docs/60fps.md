@@ -294,3 +294,13 @@ frames) under an evenly panning scene.
   halfway frames (before: ~none).
 - Presenter: after a refresh found the queue empty (past the first 600 frames), it keeps one frame
   in hand from then on (one 60th more latency, no repeats from a late renderer).
+
+## Build 30: projected textures from each row's own matrices
+
+Chris's build 29 log: 75 repeated refreshes in ~455 s (pacing fine). His arena video, per frame:
+upper scene even, floor pattern +12/-22 px alternating (build 28: +11/-4), so the halfway frame's
+floor texture sat ~17 px off. Build 29 made cam_ok true in most frames, which switched on the
+build 23 post-matrix correction P * cam_half^-1 far more often: its error grew.
+- Now, for a position texgen through a named row with a post matrix, P * Mreal * Mhalf^-1
+  (Mreal from xf_real, Mhalf the halfway row): every vertex gets the real frame's texture
+  coordinates, no camera estimate. WIIKIT_PROJFIX_OLD=1 (settings PROJFIX=old) keeps the old one.
