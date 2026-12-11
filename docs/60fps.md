@@ -304,3 +304,23 @@ build 23 post-matrix correction P * cam_half^-1 far more often: its error grew.
 - Now, for a position texgen through a named row with a post matrix, P * Mreal * Mhalf^-1
   (Mreal from xf_real, Mhalf the halfway row): every vertex gets the real frame's texture
   coordinates, no camera estimate. WIIKIT_PROJFIX_OLD=1 (settings PROJFIX=old) keeps the old one.
+
+## Build 31: post matrices named; texture coordinates halfway between both frames
+
+Chris's build 30 video, measured frame by frame: the scenery pans evenly, the stone floor's
+shapes too, but the floor's rippling light (a bright dappled pattern over the stones) moves
+-12/+6 px in alternate frames: it scrolls by itself every game frame, and the halfway frame
+showed the real frame's scroll (P is the real frame's post matrix), so its whole step landed
+in the in-between frame. Build 30's P * Mreal * Mhalf^-1 pins a texture to the surface: right
+only for a texture that does not move over it.
+- tls.cpp names post matrices too (GXLoadTexMtxImm ids 64-125, tag low bits 11). The halfway
+  frame pairs each with the frame before's (post_prev) and remembers each named position row's
+  pair (row_prev).
+- Projected textures: C = (Pprev * Mprev + Preal * Mreal) / 2, Q = C * Mhalf^-1: every vertex's
+  texture coordinates are halfway between the two frames' own (exact for a surface-fixed
+  texture and for one sliding over it). A named post matrix on a texgen whose row is not a
+  named position: the post matrix halfway (mtx_halfway).
+- A scrolling texture matrix that wrapped round (offset jumping by a whole texture) was left at
+  the real frame's; now the frame before's is moved by the same whole number and halfwayed.
+- log.txt's last video line counts post matrices named / moving and the draws that used both
+  frames. WIIKIT_PROJFIX_OLD=1 (settings PROJFIX=old) still gives build 29's way.

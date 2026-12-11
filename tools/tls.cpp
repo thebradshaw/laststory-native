@@ -566,7 +566,9 @@ void install() {
     // over a surface moving at 60 (the shiny rock and floor by the cave's save point). Low bits 11.
     if (tag_kind)
         o_texmtx = ppc_hook("GXLoadTexMtxImm", [](PPCContext& c) {
-            if (c.r[5] == 0 && c.r[4] < 0x40) {
+            // (and since build 31 the post matrices, ids 64 and up: the second stage of a dual texgen,
+            // where the arena floor's rippling light scrolls)
+            if (c.r[5] == 0 && (c.r[4] < 0x40 || (c.r[4] >= 0x40 && c.r[4] < 0x7E))) {
                 uint64_t k = (uint64_t)c.lr << 32 ^ c.r[3] ^ (uint64_t)c.r[4] << 20;
                 for (int r = 31; r >= 28; --r) k = k * 0x9E3779B97F4A7C15ull ^ c.r[r];
                 uint32_t tag = (uint32_t)((k * 0xFF51AFD7ED558CCDull) >> 32) | 3;
