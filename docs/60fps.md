@@ -337,3 +337,10 @@ jumping, the floor moving only every other shown frame while pillars and walls m
   nearly every draw.
 - F9 (or WIIKIT_SNAP=frame): six frames of prev/mid/real pictures to snap/ and the first halfway
   frame's texgen log (row / post named and paired, maps, EFB copies) in log.txt.
+
+## Build 33: F9 snapshot delayed for a camera spin
+
+Chris's build 32 F9 snapshots (arena) were taken with the camera still: prev, halfway and real
+within 0.2 levels of each other, so nothing to see. F9 now starts 60 frames after the key and
+records 12; the texgen log also gives each draw's position row (named, paired, moved in the
+halfway frame), vertex count and first vertex.
