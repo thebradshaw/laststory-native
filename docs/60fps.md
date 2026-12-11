@@ -324,3 +324,16 @@ only for a texture that does not move over it.
   the real frame's; now the frame before's is moved by the same whole number and halfwayed.
 - log.txt's last video line counts post matrices named / moving and the draws that used both
   frames. WIIKIT_PROJFIX_OLD=1 (settings PROJFIX=old) still gives build 29's way.
+
+## Build 32: shadows from the real frame again; build 31's slowdown; F9 snapshot
+
+Chris's build 31 log and video (arena): renderer ~30 ms per frame pair (build 30: ~10), shadows
+jumping, the floor moving only every other shown frame while pillars and walls move evenly.
+- Texture coordinates that sample an EFB copy (shadow maps, drawn from the real frame's casters)
+  keep the real frame's coordinates (TEV order and indirect stages give the texcoord -> map).
+- The two-frame formula only when the row's previous matrix is known too.
+- Halfway post matrices: skipped when unchanged (the identity, most draws), cached per post slot;
+  post pairing by load order only (no nearest search per load). Build 31 changed the XF UBO on
+  nearly every draw.
+- F9 (or WIIKIT_SNAP=frame): six frames of prev/mid/real pictures to snap/ and the first halfway
+  frame's texgen log (row / post named and paired, maps, EFB copies) in log.txt.
