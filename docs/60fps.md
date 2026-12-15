@@ -344,3 +344,12 @@ Chris's build 32 F9 snapshots (arena) were taken with the camera still: prev, ha
 within 0.2 levels of each other, so nothing to see. F9 now starts 60 frames after the key and
 records 12; the texgen log also gives each draw's position row (named, paired, moved in the
 halfway frame), vertex count and first vertex.
+
+## Build 34: F9 variants
+
+Chris's build 33 spin snapshot (arena): walls/pillars at ratio 0.50 in the halfway frames, the
+floor's left part ~0.9-1.2 (near the real frame's place); every perspective draw's position row
+was named, paired and moved. So a texture layer of the floor stays at the real frame's place.
+F9 now re-draws each of the first six halfway frames five times with one fix off (g_dbg_var:
+1 texgen fixes off, 2 texture matrices not halfway, 3 shadow-map coordinates blended, 4 post
+matrices real, 5 = 1+2), saved as c_v1..c_v5, to find the layer.
