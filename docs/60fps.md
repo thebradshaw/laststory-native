@@ -399,3 +399,13 @@ waited for the GPU (and, with vsync on the presenter, for its flip). Now the ren
 them into a PBO behind a fence (8 slots, lum_start) and the presenter decides when that halfway
 frame comes up (lum_verdict: only if the fence has signalled, else shown unchecked). Lamp room
 headless: 69 of 1959 halfway frames held back, no GL errors.
+
+## Build 40: where the renderer's time goes
+
+Chris (build 39): tavern still heavy. His log: game at 30, renderer 28-32 ms per game frame
+(in-between 10-14). gdb sampling here was useless (llvmpipe waits; GALLIUM_NOOP crashes).
+WIIKIT_PERF now adds "perf: renderer steps" (ProfScope timers: draw(), apply_state, GL draw
+calls, VC_XF, efb_copy, VC_TEXUP, estimate_camera; real | in-between). Tavern here (llvmpipe):
+the port's own work is small (state 0.2, rest of draw 2-4.5, matrices 1-3.5, camera 0.8 ms);
+the GL calls are everything, so on Chris's AMD (Windows OpenGL) the driver's per-call cost is
+the suspect: next is cutting GL calls per draw and the copies' cost, guided by his numbers.
