@@ -376,3 +376,17 @@ W is halfwayed. Unpaired named matrices: Vhalf * Vcur^-1 * M. WIIKIT_NOVIEW=1 / 
 CAMERA=old go back to build 36. Cave test (frames 836-851, turning): mean |ratio - 0.5| per
 patch 0.070 -> 0.059, share within 0.1 of halfway 87% -> 91%; no visible faults.
 Debug: TLS_VIEWSCAN=F1,F2 dumps both frames' memory and loads; /home/user/tools/viewscan.py.
+
+## Build 38: the flash guard
+
+Chris (build 37): floor fixed; light shafts / a lamp's glow flicker on camera turns, plus rare black
+and white flashes. His save (lamp room) reproduced it here: every few in-between frames the shaft
+region came out 5-8 levels brighter (or darker) than both real frames. Not ghosts, not pairing
+(build 38 also pairs same-named matrices by world place, view_repaired), not depth copies:
+taking the in-between frame's colour copies from the real frame removes it, but the full-size
+copy is the in-between picture itself, so that is no fix. Root cause still open (random per
+run; snapshot variants 7-14 and WIIKIT_SNAPVARS=list in video.cpp for the next look).
+Shipped instead: each in-between frame is shrunk to 64x56 with the real frames either side
+(GPU blit + mipmap, read back); if 6% or more cells lie more than 6 levels outside the two real
+frames' range the in-between frame is not shown. In the lamp room 64 of 1615 (4%) were held back.
+FLASHGUARD=0 / WIIKIT_FLASHGUARD=0 turns it off.
