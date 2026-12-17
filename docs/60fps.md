@@ -390,3 +390,12 @@ Shipped instead: each in-between frame is shrunk to 64x56 with the real frames e
 (GPU blit + mipmap, read back); if 6% or more cells lie more than 6 levels outside the two real
 frames' range the in-between frame is not shown. In the lamp room 64 of 1615 (4%) were held back.
 FLASHGUARD=0 / WIIKIT_FLASHGUARD=0 turns it off.
+
+## Build 39: the flash check without waiting
+
+Chris (build 38): lighting much better, but much slower. His log: renderer ~28 ms per frame even
+on a 26-draw screen, game 20-30 fps: build 38's glGetTextureImage of the three shrunk pictures
+waited for the GPU (and, with vsync on the presenter, for its flip). Now the renderer shrinks
+them into a PBO behind a fence (8 slots, lum_start) and the presenter decides when that halfway
+frame comes up (lum_verdict: only if the fence has signalled, else shown unchecked). Lamp room
+headless: 69 of 1959 halfway frames held back, no GL errors.
