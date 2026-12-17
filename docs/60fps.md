@@ -360,3 +360,19 @@ Build 35's WPADProbe name fixed the first crash; Chris's log then crashed in HBM
 unnamed WPAD call (80661300). Chris: drop the Wii menu altogether. video.cpp now strips Home from
 every channel (Remote and Classic bits) and, on a press, shows the Esc box (Resume / Quit);
 the game never sees Home, so HBM is never opened. WIIKIT_NO_DIALOGS=1 logs instead (headless).
+
+## Build 37: the game's own camera
+
+Chris still saw the arena floor choppy while turning and suggested rethinking it from scratch.
+The camera object lives at a fixed address (pointer at -0x6708(r13), 8087EFB8; its view matrix
+at +0x3AC, eye at +0x354, found by dumping memory on two frames of a turning camera and looking
+for the rigid matrix V that makes V^-1 M constant for most loads: 1022 of 1120 moved loads).
+tls.cpp sends V ahead of each frame's first GXLoadPosMtxImm and whenever it changes (an XF load
+of 12 words to 0x1101, VC_VIEW in the renderer). In the halfway frame the k-th view of this
+frame pairs with the frame before's k-th; the in-between camera is the camera's world matrix
+halfwayed (slerp turn, eye on the straight line). A named position matrix goes to
+Vhalf * W, with W = V^-1 M: the same W in both frames (scenery) is used as is, a moving object's
+W is halfwayed. Unpaired named matrices: Vhalf * Vcur^-1 * M. WIIKIT_NOVIEW=1 / TLS_NOVIEW=1 /
+CAMERA=old go back to build 36. Cave test (frames 836-851, turning): mean |ratio - 0.5| per
+patch 0.070 -> 0.059, share within 0.1 of halfway 87% -> 91%; no visible faults.
+Debug: TLS_VIEWSCAN=F1,F2 dumps both frames' memory and loads; /home/user/tools/viewscan.py.

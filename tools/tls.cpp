@@ -519,6 +519,7 @@ void install() {
     // The same object gets the same name every frame, so its two matrices are paired by name
     // instead of guessed from draws.
     // TLS_MTXLOG=file:FIRST:N logs the loads of frames FIRST..FIRST+N.
+    static const bool no_view = std::getenv("TLS_NOVIEW") != nullptr;     // (the camera not sent: build 36's in-between frames)
     static int tag_kind = [] { const char* e = std::getenv("TLS_MTXTAG"); return e ? std::atoi(e) : 2; }();
     static FILE* mtx_log = nullptr;
     static uint32_t mtx_first = 0, mtx_n = 0;
@@ -547,6 +548,47 @@ void install() {
                 st8(0xCC008000, 0x10);                         // XF load, one word, to 0x1100: the name
                 st32(0xCC008000, 0x1100);
                 st32(0xCC008000, tag);
+            }
+            // TLS_VIEWSCAN=F1,F2 (debug): the loads of frames F1 and F2 in full, and the memory as of each
+            if (static const char* vs = std::getenv("TLS_VIEWSCAN"); vs) {
+                static uint32_t f1 = 0, f2 = 0; static bool init = false; static uint32_t dumped = ~0u; static FILE* vf = nullptr;
+                if (!init) { std::sscanf(vs, "%u,%u", &f1, &f2); init = true; }
+                if (g_update == f1 || g_update == f2) {
+                    if (dumped != g_update) {
+                        dumped = g_update;
+                        char nm[64]; std::snprintf(nm, sizeof nm, "viewscan_%u.mem1", g_update);
+                        if (FILE* d = std::fopen(nm, "wb")) { std::fwrite(g_mem + 0x80000000u, 1, 0x1800000, d); std::fclose(d); }
+                        std::snprintf(nm, sizeof nm, "viewscan_%u.mem2", g_update);
+                        if (FILE* d = std::fopen(nm, "wb")) { std::fwrite(g_mem + 0x90000000u, 1, 0x4000000, d); std::fclose(d); }
+                        if (vf) std::fclose(vf);
+                        std::snprintf(nm, sizeof nm, "viewscan_%u.txt", g_update);
+                        vf = std::fopen(nm, "w");
+                    }
+                    if (vf) {
+                        std::fprintf(vf, "%08X %08X %08X", tag, c.lr, c.r[3]);
+                        for (int i = 0; i < 12; ++i) { uint32_t v = ld32(c.r[3] + 4 * i); float x; std::memcpy(&x, &v, 4); std::fprintf(vf, " %.6g", x); }
+                        std::fprintf(vf, "\n");
+                    }
+                }
+            }
+            // The game's camera (build 37): its view matrix at +0x3AC of the camera object (pointer at
+            // -0x6708(r13), 8087EFB8), sent ahead of the frame's first load and again whenever it changes
+            // (an XF load of 12 words to 0x1101). The renderer takes everything that stood still in the
+            // world to where an in-between camera sees it, all from one camera (the floor's pieces
+            // halfwayed one by one did not quite line up: the floor looked choppy while turning).
+            if (tag_kind && !no_view) {
+                static uint32_t last_upd = ~0u, last_v[12];
+                uint32_t cam = ld32(0x8087EFB8), v[12];
+                if (cam >= 0x80000000u && cam < 0x81800000u - 0x400 || cam >= 0x90000000u && cam < 0x94000000u - 0x400) {
+                    for (int i = 0; i < 12; ++i) v[i] = ld32(cam + 0x3AC + 4 * i);
+                    if (g_update != last_upd || std::memcmp(v, last_v, 48) != 0) {
+                        last_upd = g_update;
+                        std::memcpy(last_v, v, 48);
+                        st8(0xCC008000, 0x10);
+                        st32(0xCC008000, 0xB << 16 | 0x1101);   // 12 words
+                        for (int i = 0; i < 12; ++i) st32(0xCC008000, v[i]);
+                    }
+                }
             }
             if (mtx_log && g_update >= mtx_first && g_update < mtx_first + mtx_n) {
                 auto fl = [&](uint32_t off) { uint32_t v = ld32(c.r[3] + off); float x; std::memcpy(&x, &v, 4); return x; };
