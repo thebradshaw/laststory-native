@@ -353,3 +353,10 @@ was named, paired and moved. So a texture layer of the floor stays at the real f
 F9 now re-draws each of the first six halfway frames five times with one fix off (g_dbg_var:
 1 texgen fixes off, 2 texture matrices not halfway, 3 shadow-map coordinates blended, 4 post
 matrices real, 5 = 1+2), saved as c_v1..c_v5, to find the layer.
+
+## Build 36: Home opens the port's pause box
+
+Build 35's WPADProbe name fixed the first crash; Chris's log then crashed in HBMRsoCalc on another
+unnamed WPAD call (80661300). Chris: drop the Wii menu altogether. video.cpp now strips Home from
+every channel (Remote and Classic bits) and, on a press, shows the Esc box (Resume / Quit);
+the game never sees Home, so HBM is never opened. WIIKIT_NO_DIALOGS=1 logs instead (headless).
