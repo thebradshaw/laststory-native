@@ -409,3 +409,12 @@ calls, VC_XF, efb_copy, VC_TEXUP, estimate_camera; real | in-between). Tavern he
 the port's own work is small (state 0.2, rest of draw 2-4.5, matrices 1-3.5, camera 0.8 ms);
 the GL calls are everything, so on Chris's AMD (Windows OpenGL) the driver's per-call cost is
 the suspect: next is cutting GL calls per draw and the copies' cost, guided by his numbers.
+
+## Build 41: binds only when they change
+
+Chris's build 40 tavern log: GL draw calls only 1-3 ms a frame; the rest of draw() 6-7 ms (real)
+and 10-14 ms (in-between), VC_XF 0.7-1.7 | 2.2-5.3 ms. bind_textures called glBindTextureUnit and
+glBindSampler for every used map of every draw; now bind_unit caches per unit (efb_copy's binds
+go through it too). Headless tavern: textures bound 0.2 ms a frame, no GL errors, picture fine.
+The perf line now splits draw() into state / matrices to the GPU / textures bound / vertices /
+GL draw calls / matching and the rest, and counts draws.
