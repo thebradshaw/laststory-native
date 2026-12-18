@@ -1,0 +1,430 @@
+# 60 frames a second
+
+Status: experimental (`TLS_FPS=60`). The default is the disc's 30.
+
+## What the engine does
+
+The engine steps by frames, 30 a second, and flips on every other retrace
+(`atnGfx` `+0xCC`, set at each update by 80479D8C from the settings' rate, read by
+`atnGfx_PreRetrace` and `atnGfx_PostRetrace`).
+
+Its settings (`Config`, the object at `-0x6618(r13)`) hold a rate at `+0x30`, 30 on the disc.
+Only gravity reads it: 51 places, each by its square (`mullw r0,r0,r0`).
+
+## First try: the settings' rate (wrong)
+
+Setting the rate to 60 makes the frames flip at every retrace, and nothing else follows:
+on a GPU the game ran at twice its speed, with sound distortion on the title's confirm
+(reported from the first Windows test build, 2026-11-11).
+
+## Second try: the engine's slow motion
+
+The engine has one global speed: `+0x3A4` of the object at `-0x6718(r13)`, 1.0, less in slow
+motion. 119 places read it through that pointer and 47 store it, in 32 functions; gravity's 51
+sites read it too, and so do the effects (`atnEff_Advance`).
+
+With `TLS_FPS=60`:
+
+- `tools/tls.cpp` clears `+0xCC` before the retrace callbacks read it: a flip at every retrace.
+- `tools/speed60.py` patches the recompiled C++: the 107 reads of the speed outside the
+  functions that store it, and the getter at 802F0988, multiply it by `g_tls_speed` (0.5).
+  The world moves in half steps, twice as often.
+
+What does not follow the speed will run twice as fast. Candidates, to be checked on a GPU:
+menus and 2D animations, cutscenes (the event system has its own frame counters), timers,
+the camera.
+
+## Tested
+
+Linux, software rendering, so no real frame rates: at 60 the game runs from boot into
+Chapter 1's first tutorial without errors. Speeds are unverified until a run on a GPU.
+
+## Attempt 3: frame interpolation (current)
+
+The first two attempts changed the game's own stepping and drifted its
+timing (animation and event timing, reported on hardware). The third leaves
+the game at its own 30 fps and works in the renderer (`--interpolate`, in
+`patches/wiikit-local.patch`): each frame's command record is kept, and once
+the next frame is complete it is replayed a second time as the halfway
+frame. Each draw is matched to the frame before by what it draws (primitive,
+vertex format and count, bound textures, position matrix index; then the
+same without the count), and gets its position, texture, normal and
+projection matrices halfway between the two; vertices moved on the CPU
+(skinning, sprites) are lerped too. Matrices that change too much (a cut)
+and vertex jumps (a particle born again) are drawn as they are. The halfway
+frame has its own EFB and EFB copies and restores the renderer state after,
+so the real frame is untouched. It is shown one retrace before the real
+frame: 17 ms more latency. Headless check in Chapter 1: 99% of draws matched,
+the halfway frame equidistant from its neighbours. Debugging:
+`WIIKIT_INTERPDUMP=DIR,FIRST,COUNT,STRIDE`, `WIIKIT_INTERPDEBUG=FRAME`.
+The slow motion experiment is still there as `TLS_SLOWMO60=1`.
+
+### Build 8: effect flicker
+
+A camera-turn test with a halfway frame every frame showed torch fire, its
+glow on the cave wall and its reflection in water dimmer in roughly one
+halfway frame in six. Two causes, both fixed in `video.cpp`:
+
+- Additive draws (blend on, destination factor ONE: fire, sparks) matched
+  only by kind were often a different particle of the same effect. Their
+  vertices are no longer lerped; they draw as in the real frame.
+  Flickering frames in the test: 32 of 180 before, 0 of 120 after.
+- A halfway frame read an EFB copy it had not made itself from the real
+  frame's latest one, which may be a frame ahead. The first real copy over
+  an address in a frame now keeps the old one aside (`start_copies`) for
+  the halfway frame to read.
+
+Also for lower-spec PCs: textures of 256x256 and up decode across threads
+(`gxtex_decode_parallel`), and a halfway frame is left out while a whole
+game frame already waits (so the game never slows to wait for them).
+`WIIKIT_INTERP_ALWAYS=1` turns that off for tests; `WIIKIT_INTERPDEBUG=A,B`
+logs each halfway draw's match, blend and textures for frames A to B.
+
+### Build 16: one camera move for still scenery
+
+The camera's move between frames (`cam_delta`, the median over unmoved
+scenery) is made rigid and halved exactly (`cam_half`: quaternion half
+angle, translation solving (I + Rh) th = t). Matched draws that sit where
+the camera alone would take them are drawn with `cam_half` instead of their
+own element-wise lerp, so all still scenery moves as one. The pairing check
+predicted the frame before's position with `cam_delta` instead of its
+inverse (`cam_inv`); fixed (refusals in the cave test: 60k to 25k). Cuts:
+a turn over 50 degrees a frame (was about 14).
+
+Native 60 (the game stepping at 60) was tried twice before interpolation
+(see above) and drifted animation and event timing; doing it properly
+means finding every system that counts frames (events, camera, menus,
+timers), a larger job kept as an option.
+
+## Attempt 4: native 60 with frame counters found (build 17)
+
+`TLS_SLOWMO60=1` (the engine's speed halved, a flip every retrace) plus the
+game's own frame counters. `tools/counters60.py` finds every place in
+main.dol that loads a field, steps it by 1 or 2 and stores it back (3,460;
+3,292 reach the recompiled code) and routes the step through
+`tls_count(site, step, old)` (tools/tls.cpp):
+
+- `TLS_COUNTSURVEY=FILE`: per site, hits, frames hit, first and last frame,
+  frames where the old value was 0, the largest old value (written every
+  600 frames).
+- `TLS_COUNTERS60=FILE` (site numbers): those step only on even frames.
+
+Timers are the sites hit about once per object per frame whose value keeps
+growing (not a tally reset to 0 each frame), in game code below 0x80500000
+(the libraries above: halving NW4R's sound counter at 805B5D68 halted the
+game in DVDReadAsync). The opening chapter gives 14: `config/counters60.txt`.
+
+`TLS_COUNTERS=FIRST,N,EVERY[,FILE]` scans MEM1/MEM2 for words stepping
+steadily over N frames; `tls_counters_done` is a breakpoint for
+`build/gdb/watch.py`-style watchpoint tracing of their writers.
+Floats mostly follow the speed already (95 of 96 round-step float counters
+stepped 0.5 at 60).
+
+### Build 18: half-speed characters
+
+Measured with TLS_OBJLOG (the player task's position, +0x600/+0x608): walking at native 60
+covered about 22 units/s against about 43 at 30. Bisecting the 108 patched speed reads with
+TLS_SPEED_FULL found two, 8013CC80 and 80143920: both multiply the speed by the character's own
+time scale (+0x400, 1.0) into the step that moves it, and what they scale is already halved
+upstream, so halving them too moved characters at a quarter per update. They now keep the full
+speed by default (walking measured ~45-50 units/s). The cinematic timeline (Event::Manager),
+movie players (Event::MovieTask, atn::VideoTHP), 2D UI animations (atn::D2A_Task) and the
+title sequence (NewTitleTask) count frames, so they update every other frame at 60
+(TLS_NATIVE30=0 turns that off).
+
+### Build 19: exact movement, movies drawn every frame
+
+Build 18's full-speed reads overshot to double speed (TLS_OBJLOG: ~87 units/s against ~43 at
+30). 8013CB68 (character movement, ~75 callers) gets in f2 a step its callers already scaled by
+the speed and multiplies it by speed x the character's time scale again (8013CC98
+`fmuls f29, f29, f30`): the step goes as the speed squared. speed60.py now multiplies that one
+product by 1/speed (tls_unspeed), keeping f30 halved for everything else: walking 44.3 units/s
+(p50) against 41.7 at 30. TLS_UNSPEED=0 turns it off.
+
+atn::VideoTHP's update both steps the movie and draws it, so skipping it hid the movie on
+alternate frames (the tutorial and flashback flicker). Only THPPlayer_DecodeNext (805B6124: decodes
+the next frame, steps +0x180) now waits every other frame. Matched against a 30 run frame by
+frame, the movie timeline runs 1:1 with game time and the movie shows on every frame.
+Event::MovieTask runs every frame again.
+
+Headless tools added: WIIKIT_PAD_FPS=N (the pad script's seconds are game frames / N, so runs
+repeat), WIIKIT_DUMP_FRAMES=A-B (dump only those game frames; files named
+frame_PRESENT_FRAME.png), TLS_TASKLOG=1.
+
+## Attempt 5: named matrices (build 20)
+
+Back to the game at 30 with a renderer-built in-between frame, but paired by the engine's
+identity instead of guessed from draws. tls.cpp hooks GXLoadPosMtxImm (80618350): before each
+load it writes an XF load of one word to 0x1100 (no such register) carrying a name: hash of the
+caller (LR), the matrix's address, the caller's r31, and how many loads with those three came
+before in the frame. In a gameplay frame ~1022 loads from 11 callers, 399 distinct (caller,
+address) pairs, the same sequence every frame. gx.cpp turns the marker into VC_XFTAG before the
+next position-matrix load; video.cpp keeps each name's matrix for this frame and the one before,
+writes the halfway matrix (quaternion slerp of the rotation, lerp of scale and translation; none
+where it jumped) into XF while replaying the frame as the halfway one, and skips the draw
+matching for draws whose position matrices are all named. Headless (opening chapter): 92% of
+halfway draws placed by name. TLS_MTXTAG=0 turns the names off (old matching), 1 drops r31 from
+the name; TLS_MTXLOG=file:FIRST:N logs the loads.
+
+## Build 21: pairing named copies when their count changes
+
+Build 20 paired the k-th load of a tag with the k-th load in the other frame. When streaming
+changed how many copies of a piece were drawn (camera turning), copies were mispaired and jumped
+halfway across the screen: the wall gaps and flicker Chris saw. Now the same occurrence index is
+used only when both frames loaded the tag equally often; otherwise each matrix takes the nearest
+unused one. Distance is min(camera-compensated, raw) translation (some named matrices are not in
+camera space), limit 0.08*|t| + 2. Unpaired matrices in perspective view space move with half the
+camera change. Headless camera-turn test (padturn.txt, 30 triples around frame 3236): outlier
+pixels mean 243 -> 211, max 1350 -> 494.
+
+## Build 22: characters
+
+Two causes of the character flicker Chris saw in build 21 (limbs and their shadows):
+- Weighted skin vertices are drawn with matrices blended on the CPU from several bones. Those are
+  not rotations (columns not orthogonal), and mtx_halfway's quaternion read them wrong: elbows and
+  shoulders bent into poses neither frame had. Sheared matrices (column dot > 0.02) are now lerped,
+  which is exact for a blend of bones.
+- Unique names (one load in both frames) were still held to the "too far" limit; a limb swinging
+  4-8 units at distance 20 was refused and left at the real frame's pose. Unique names now always
+  pair (mtx_halfway still refuses a jump).
+- The frame before's ghost draws, replayed inside the halfway frame, went through the named-matrix
+  pairing and used up this frame's pairs (1.67M refused pairings -> 32k).
+
+## Build 23: shadows and close-ups
+
+- Projected textures (dual-texture texgen from the position through a named matrix, then a post
+  matrix at 0x500+) carry the real frame's camera in the post matrix. In the halfway frame the
+  position is in the halfway camera's view, so the texture slid by half the camera's move
+  (Chris: shadows jumping). The post matrix is now P * cam_half^-1 for those texgens.
+- Uniquely named matrices skip mtx_halfway's jump check: close to the camera (cutscenes) a
+  character's view-space move per frame exceeds half its distance and was refused.
+- Headless camera-turn test: outlier pixels mean 192 -> 157.
+- Debug: WIIKIT_XFLOG=frame logs every XF load of that frame.
+
+## Build 24: frame pacing
+
+Chris's build 23 log (RX 6650 XT, x2): renderer 7 ms a frame (in-between 3 ms), yet 3792 of
+30506 halfway frames dropped "too many ready" and the window showed 52-58 fps in many seconds.
+present() ran only when the emulated retrace counter changed; when the loop (exec + swap) missed a
+retrace, two retraces gave one present, the queue went past 3 and a halfway frame was thrown away:
+30 fps moments among 60, read as shaking. With interpolation the queue is now shown on its own
+clock (one frame per 16.6 ms, SDL_DelayPrecise between; at once when 3 wait), and the drop limit
+is 4.
+
+## Build 25: neck seams; shared-scratch models
+
+- mtx_halfway now uses the polar decomposition M = R S for every named matrix: R slerped, S
+  (scale and the lean of CPU-blended skin matrices) lerped. Build 22 lerped blended matrices but
+  slerped rigid ones; at a seam (head rigid, neck blended) the two disagree slightly: the neck
+  flicker Chris saw in close-ups.
+- Model_DrawShapeMtx (8009B9E8) is hooked; its r4 (the model) goes into the names of its loads
+  (8009BA28/8009BA5C/8009BB30), which all come from one scratch matrix. Instances of one model are
+  still one name (their draw-list entry, r23 in the caller, is not stable across frames); they pair
+  by nearest.
+- Texgen debug: WIIKIT_TGLOG=frame. Position texgens through named rows with a post matrix are the
+  shadow/light projections build 23 corrects; normal-sourced texgens (env maps) are left as is.
+
+## Build 26: shadows from the real frame; texture matrices named
+
+- Orthographic 3D passes (xf[0x1026] != 0) in a halfway frame use the real frame's position
+  matrices (xf_real, a copy of each XF load before halfway is applied). They are the shadow casters
+  drawn from the light; the ground reads the shadow image through the real frame's light
+  projection, so casters at halfway poses put the shadow off by half a frame's move (Chris: shadows
+  flickering while characters move).
+- GXLoadTexMtxImm (80618420) is hooked: 3x4 texture matrices loaded to matrix memory get names
+  too (low bits 11, position names are 01). The renderer halfways them like position matrices but
+  keeps their rows out of row_named (the draw and projected-texture tests stay about positions),
+  gives them no camera move when unpaired, always applies the jump check, and refuses a
+  translation change over 0.3 (a scroll that wrapped). Normal-sourced texgens (reflections on the
+  cave rock and the wet floor by the save point) turned with the real frame's camera, so their
+  texture moved in steps of 30 a second over a surface moving at 60 (Chris: textures that seem to
+  update at a slower rate when the camera turns).
+- Headless, at the cave save point: about 1050 named texture matrices a frame pair; about 20 a
+  frame (many instances sharing one name, mostly particles) are refused and stay real.
+- Debug: WIIKIT_FARLOG=frame logs each pairing's two matrices and whether halfway accepted them.
+
+## Build 27: quarter-way frames; menu waits
+
+- Chris's build 26 video (arena, camera spins), measured frame to frame on the upper scene's pan:
+  steady stretches step 48 px a 60th, others alternate 24/72, i.e. in-between frames a quarter
+  of the way along. Cause: a draw not wholly named (matched to the frame before, or moved with the
+  camera) was lerped from the current XF, whose named matrices VC_XF had already made halfway:
+  halfway of halfway. Those paths now start from xf_real (mid_matrices(a, real=true)). The save
+  point scene uses none of them (camera estimate fails there: too few unnamed draws), which is why
+  headless tests there never showed it.
+- Equip menu: opening it composes ~66 equipment textures (atnTex_Composite), each with a
+  GXDrawDone wait; headless 96% of the time is that wait. g_dd_pending (gx.cpp) counts draw-done
+  points sent and not reached; while one is pending the render loop neither stops at a retrace nor
+  presents (up to 50 ms), so the game is not held behind frame pacing. log.txt gets "perf: N
+  equipment textures composed in X ms (Y ms waiting for the renderer)" once a burst.
+- TLS_HITCH also times draw-done, copy back, unswizzle and compression per composite.
+
+## Build 28: a presenter thread on the screen's refresh
+
+Chris's build 27 log (RX 6650 XT): renderer 0.6 ms a frame, yet 57.9 frames shown a second and
+1033 renderer steps of 15-24 ms with nothing uploaded or linked; his video, measured per frame,
+had runs of even 24 px steps broken by a frame shown twice and the next skipped. The renderer
+showed frames on a 16.6 ms timer of its own (60.24 Hz) against a 59.94 Hz game and a screen of
+its own rate, on the same thread that renders, and the driver held it a refresh at a time.
+
+- With interpolation (and without WIIKIT_OLD_PRESENT=1) a second GL context, shared, on its own
+  thread, owns the window: it takes one frame a refresh from pres_q (slot, texture, a fence the
+  renderer set after the copy), blits it and swaps with vsync, then glFinish so it wakes at the
+  flip. The renderer's context moves to a hidden 1x1 window (with both contexts on the window's
+  drawable Mesa deadlocked after 3 frames).
+- The refresh is learnt from the flips (median of 120 after the first 30): within 3% of the VI
+  field period (59.94 Hz), the presenter calls hw_vi_retrace at each flip and os.cpp's clock
+  stops making its own (g_vi_external): the game's clock is the screen's, nothing drifts. Faster
+  screens hold each frame for the refreshes a 60th covers; flips that do not wait (vsync refused
+  or forced off) fall back to a 59.94 Hz clock.
+- log.txt: the reported mode rate, the measured refresh, and with fewer than 58.5 shown a second,
+  refreshes with no new frame, frames dropped and late refreshes (over 25 ms).
+
+## Build 29: the camera's move from named matrices; a frame in hand
+
+Chris's build 28 log: the lock engaged (flips 16.65 ms, 60.06 Hz), Equip composites 104 ms (4 ms
+waiting), yet 1-5 refreshes a second with no new frame and ~460 renderer steps of 15-24 ms. Its
+totals: 0 draws moved with the camera, 0 matched: nearly every draw is named, so estimate_camera
+(which used only unnamed draws) seldom knew the camera. Named copies sharing one name (floor
+pieces drawn through one scratch matrix) were then paired by raw distance, refused on a fast turn
+and left at the real frame's place: in his arena video the floor zigzagged (+11/-4 px alternate
+frames) under an evenly panning scene.
+- estimate_camera: with fewer than 64 unnamed samples, also the position names loaded once in both
+  frames (A * B^-1, median per element). Headless at the save point: camera known in 1157 of 1441
+  halfway frames (before: ~none).
+- Presenter: after a refresh found the queue empty (past the first 600 frames), it keeps one frame
+  in hand from then on (one 60th more latency, no repeats from a late renderer).
+
+## Build 30: projected textures from each row's own matrices
+
+Chris's build 29 log: 75 repeated refreshes in ~455 s (pacing fine). His arena video, per frame:
+upper scene even, floor pattern +12/-22 px alternating (build 28: +11/-4), so the halfway frame's
+floor texture sat ~17 px off. Build 29 made cam_ok true in most frames, which switched on the
+build 23 post-matrix correction P * cam_half^-1 far more often: its error grew.
+- Now, for a position texgen through a named row with a post matrix, P * Mreal * Mhalf^-1
+  (Mreal from xf_real, Mhalf the halfway row): every vertex gets the real frame's texture
+  coordinates, no camera estimate. WIIKIT_PROJFIX_OLD=1 (settings PROJFIX=old) keeps the old one.
+
+## Build 31: post matrices named; texture coordinates halfway between both frames
+
+Chris's build 30 video, measured frame by frame: the scenery pans evenly, the stone floor's
+shapes too, but the floor's rippling light (a bright dappled pattern over the stones) moves
+-12/+6 px in alternate frames: it scrolls by itself every game frame, and the halfway frame
+showed the real frame's scroll (P is the real frame's post matrix), so its whole step landed
+in the in-between frame. Build 30's P * Mreal * Mhalf^-1 pins a texture to the surface: right
+only for a texture that does not move over it.
+- tls.cpp names post matrices too (GXLoadTexMtxImm ids 64-125, tag low bits 11). The halfway
+  frame pairs each with the frame before's (post_prev) and remembers each named position row's
+  pair (row_prev).
+- Projected textures: C = (Pprev * Mprev + Preal * Mreal) / 2, Q = C * Mhalf^-1: every vertex's
+  texture coordinates are halfway between the two frames' own (exact for a surface-fixed
+  texture and for one sliding over it). A named post matrix on a texgen whose row is not a
+  named position: the post matrix halfway (mtx_halfway).
+- A scrolling texture matrix that wrapped round (offset jumping by a whole texture) was left at
+  the real frame's; now the frame before's is moved by the same whole number and halfwayed.
+- log.txt's last video line counts post matrices named / moving and the draws that used both
+  frames. WIIKIT_PROJFIX_OLD=1 (settings PROJFIX=old) still gives build 29's way.
+
+## Build 32: shadows from the real frame again; build 31's slowdown; F9 snapshot
+
+Chris's build 31 log and video (arena): renderer ~30 ms per frame pair (build 30: ~10), shadows
+jumping, the floor moving only every other shown frame while pillars and walls move evenly.
+- Texture coordinates that sample an EFB copy (shadow maps, drawn from the real frame's casters)
+  keep the real frame's coordinates (TEV order and indirect stages give the texcoord -> map).
+- The two-frame formula only when the row's previous matrix is known too.
+- Halfway post matrices: skipped when unchanged (the identity, most draws), cached per post slot;
+  post pairing by load order only (no nearest search per load). Build 31 changed the XF UBO on
+  nearly every draw.
+- F9 (or WIIKIT_SNAP=frame): six frames of prev/mid/real pictures to snap/ and the first halfway
+  frame's texgen log (row / post named and paired, maps, EFB copies) in log.txt.
+
+## Build 33: F9 snapshot delayed for a camera spin
+
+Chris's build 32 F9 snapshots (arena) were taken with the camera still: prev, halfway and real
+within 0.2 levels of each other, so nothing to see. F9 now starts 60 frames after the key and
+records 12; the texgen log also gives each draw's position row (named, paired, moved in the
+halfway frame), vertex count and first vertex.
+
+## Build 34: F9 variants
+
+Chris's build 33 spin snapshot (arena): walls/pillars at ratio 0.50 in the halfway frames, the
+floor's left part ~0.9-1.2 (near the real frame's place); every perspective draw's position row
+was named, paired and moved. So a texture layer of the floor stays at the real frame's place.
+F9 now re-draws each of the first six halfway frames five times with one fix off (g_dbg_var:
+1 texgen fixes off, 2 texture matrices not halfway, 3 shadow-map coordinates blended, 4 post
+matrices real, 5 = 1+2), saved as c_v1..c_v5, to find the layer.
+
+## Build 36: Home opens the port's pause box
+
+Build 35's WPADProbe name fixed the first crash; Chris's log then crashed in HBMRsoCalc on another
+unnamed WPAD call (80661300). Chris: drop the Wii menu altogether. video.cpp now strips Home from
+every channel (Remote and Classic bits) and, on a press, shows the Esc box (Resume / Quit);
+the game never sees Home, so HBM is never opened. WIIKIT_NO_DIALOGS=1 logs instead (headless).
+
+## Build 37: the game's own camera
+
+Chris still saw the arena floor choppy while turning and suggested rethinking it from scratch.
+The camera object lives at a fixed address (pointer at -0x6708(r13), 8087EFB8; its view matrix
+at +0x3AC, eye at +0x354, found by dumping memory on two frames of a turning camera and looking
+for the rigid matrix V that makes V^-1 M constant for most loads: 1022 of 1120 moved loads).
+tls.cpp sends V ahead of each frame's first GXLoadPosMtxImm and whenever it changes (an XF load
+of 12 words to 0x1101, VC_VIEW in the renderer). In the halfway frame the k-th view of this
+frame pairs with the frame before's k-th; the in-between camera is the camera's world matrix
+halfwayed (slerp turn, eye on the straight line). A named position matrix goes to
+Vhalf * W, with W = V^-1 M: the same W in both frames (scenery) is used as is, a moving object's
+W is halfwayed. Unpaired named matrices: Vhalf * Vcur^-1 * M. WIIKIT_NOVIEW=1 / TLS_NOVIEW=1 /
+CAMERA=old go back to build 36. Cave test (frames 836-851, turning): mean |ratio - 0.5| per
+patch 0.070 -> 0.059, share within 0.1 of halfway 87% -> 91%; no visible faults.
+Debug: TLS_VIEWSCAN=F1,F2 dumps both frames' memory and loads; /home/user/tools/viewscan.py.
+
+## Build 38: the flash guard
+
+Chris (build 37): floor fixed; light shafts / a lamp's glow flicker on camera turns, plus rare black
+and white flashes. His save (lamp room) reproduced it here: every few in-between frames the shaft
+region came out 5-8 levels brighter (or darker) than both real frames. Not ghosts, not pairing
+(build 38 also pairs same-named matrices by world place, view_repaired), not depth copies:
+taking the in-between frame's colour copies from the real frame removes it, but the full-size
+copy is the in-between picture itself, so that is no fix. Root cause still open (random per
+run; snapshot variants 7-14 and WIIKIT_SNAPVARS=list in video.cpp for the next look).
+Shipped instead: each in-between frame is shrunk to 64x56 with the real frames either side
+(GPU blit + mipmap, read back); if 6% or more cells lie more than 6 levels outside the two real
+frames' range the in-between frame is not shown. In the lamp room 64 of 1615 (4%) were held back.
+FLASHGUARD=0 / WIIKIT_FLASHGUARD=0 turns it off.
+
+## Build 39: the flash check without waiting
+
+Chris (build 38): lighting much better, but much slower. His log: renderer ~28 ms per frame even
+on a 26-draw screen, game 20-30 fps: build 38's glGetTextureImage of the three shrunk pictures
+waited for the GPU (and, with vsync on the presenter, for its flip). Now the renderer shrinks
+them into a PBO behind a fence (8 slots, lum_start) and the presenter decides when that halfway
+frame comes up (lum_verdict: only if the fence has signalled, else shown unchecked). Lamp room
+headless: 69 of 1959 halfway frames held back, no GL errors.
+
+## Build 40: where the renderer's time goes
+
+Chris (build 39): tavern still heavy. His log: game at 30, renderer 28-32 ms per game frame
+(in-between 10-14). gdb sampling here was useless (llvmpipe waits; GALLIUM_NOOP crashes).
+WIIKIT_PERF now adds "perf: renderer steps" (ProfScope timers: draw(), apply_state, GL draw
+calls, VC_XF, efb_copy, VC_TEXUP, estimate_camera; real | in-between). Tavern here (llvmpipe):
+the port's own work is small (state 0.2, rest of draw 2-4.5, matrices 1-3.5, camera 0.8 ms);
+the GL calls are everything, so on Chris's AMD (Windows OpenGL) the driver's per-call cost is
+the suspect: next is cutting GL calls per draw and the copies' cost, guided by his numbers.
+
+## Build 41: binds only when they change
+
+Chris's build 40 tavern log: GL draw calls only 1-3 ms a frame; the rest of draw() 6-7 ms (real)
+and 10-14 ms (in-between), VC_XF 0.7-1.7 | 2.2-5.3 ms. bind_textures called glBindTextureUnit and
+glBindSampler for every used map of every draw; now bind_unit caches per unit (efb_copy's binds
+go through it too). Headless tavern: textures bound 0.2 ms a frame, no GL errors, picture fine.
+The perf line now splits draw() into state / matrices to the GPU / textures bound / vertices /
+GL draw calls / matching and the rest, and counts draws.
+
+## Build 42: no waits on the GPU at the rings
+
+Chris (build 41): better but the shown rate swings (30-52 a second); the cave too since about build
+38. His log: ~2,070 draws per frame, renderer 32 of 33 ms; real-frame "matrices to the GPU" 3.5-5.6
+ms (in-between 1.1): ubo_put's fence wait when the 32 MB ring came round (7 MB a frame, twice).
+UBO ring 32 -> 128 MB, VBO ring 64 -> 192 MB. Build 38's world-pairing search over all of a name's
+loads only for names of at most 16 (n^2). Flash check timed ("flash check" in the perf line). A
+straight 64x56 blit for the check (no mipmaps) was tried and dropped: it held back 16% of halfway
+frames headless (texture detail as flashes) against 4% with the mipmaps.
