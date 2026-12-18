@@ -418,3 +418,13 @@ glBindSampler for every used map of every draw; now bind_unit caches per unit (e
 go through it too). Headless tavern: textures bound 0.2 ms a frame, no GL errors, picture fine.
 The perf line now splits draw() into state / matrices to the GPU / textures bound / vertices /
 GL draw calls / matching and the rest, and counts draws.
+
+## Build 42: no waits on the GPU at the rings
+
+Chris (build 41): better but the shown rate swings (30-52 a second); the cave too since about build
+38. His log: ~2,070 draws per frame, renderer 32 of 33 ms; real-frame "matrices to the GPU" 3.5-5.6
+ms (in-between 1.1): ubo_put's fence wait when the 32 MB ring came round (7 MB a frame, twice).
+UBO ring 32 -> 128 MB, VBO ring 64 -> 192 MB. Build 38's world-pairing search over all of a name's
+loads only for names of at most 16 (n^2). Flash check timed ("flash check" in the perf line). A
+straight 64x56 blit for the check (no mipmaps) was tried and dropped: it held back 16% of halfway
+frames headless (texture detail as flashes) against 4% with the mipmaps.
