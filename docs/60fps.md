@@ -436,3 +436,22 @@ Chris (build 42, FLASHGUARD=0): "the game works much better". His log: shown bel
 ~2,350 draws a frame, renderer 30 ms per game frame, in-between VC_XF 5.6 ms and the rest of draw()
 3.7 ms. Package only: FLASHGUARD=0 default (1 turns the check on). The light-shaft flicker's root
 cause (the in-between frame's own colour copies) is still open.
+
+## Build 44: lighter in-between frames
+
+Chris's build 42 tavern log put the in-between frame's VC_XF matrix work (~5.6 ms) and the
+rest of its draw() (~3.7 ms) as the largest remaining costs.
+
+- video.cpp: the four per-name maps (tags_prev, tags_cur, tags_used, tags_occ) are one map of
+  `TagRec {prev, cur, used, occ, gen}`. A real load is one lookup, an in-between load one
+  lookup; `used`/`occ` reset lazily when `mid_gen` moves on (no per-frame clear); at frame end
+  each record swaps prev/cur and records with nothing left are erased.
+- The world pairing (same_w) tests the translation first and keeps W1 (this load seen from the
+  in-between camera) and the matched W0; the by-view path reuses them, and a world-paired
+  match goes straight to the static case.
+- gx.cpp: VC_DRAW's header gains a u64 of the position-matrix rows its vertices use
+  (7 << row each; all ones if a row reaches past 63), gathered right after decode_vertices.
+  The in-between frame's "all rows named" test is one AND instead of a scan of every vertex
+  (132-byte vertices: ~60 MB read per in-between frame in the tavern).
+- Local tavern save (llvmpipe, scenes differ run to run, so per 1000 in-between draws):
+  matrices 4.33 -> 3.35 ms, rest of draw() 3.76 -> 2.82 ms; real frame unchanged.
