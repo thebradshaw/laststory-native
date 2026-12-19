@@ -428,3 +428,11 @@ UBO ring 32 -> 128 MB, VBO ring 64 -> 192 MB. Build 38's world-pairing search ov
 loads only for names of at most 16 (n^2). Flash check timed ("flash check" in the perf line). A
 straight 64x56 blit for the check (no mipmaps) was tried and dropped: it held back 16% of halfway
 frames headless (texture detail as flashes) against 4% with the mipmaps.
+
+## Build 43: flash check off by default
+
+Chris (build 42, FLASHGUARD=0): "the game works much better". His log: shown below 58.5 in only
+8 of 78 seconds; real-frame matrices to the GPU now 0.8 ms (the ring fix worked). Still heavy:
+~2,350 draws a frame, renderer 30 ms per game frame, in-between VC_XF 5.6 ms and the rest of draw()
+3.7 ms. Package only: FLASHGUARD=0 default (1 turns the check on). The light-shaft flicker's root
+cause (the in-between frame's own colour copies) is still open.
