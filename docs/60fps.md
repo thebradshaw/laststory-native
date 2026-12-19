@@ -455,3 +455,18 @@ rest of its draw() (~3.7 ms) as the largest remaining costs.
   (132-byte vertices: ~60 MB read per in-between frame in the tavern).
 - Local tavern save (llvmpipe, scenes differ run to run, so per 1000 in-between draws):
   matrices 4.33 -> 3.35 ms, rest of draw() 3.76 -> 2.82 ms; real frame unchanged.
+
+## Build 45: the flash repair
+
+Chris (build 44): the picture is better with the flash guard on, the speed better with it off;
+asked whether the flashing pieces could be drawn from one camera. Tried in the lamp room
+(Chris's 5th save, frames 740-979, blocks 160x112 of the 1280x896 dumps more than 6 levels outside
+both real frames; baseline 14 of 240):
+- the in-between scene copy read at in-between coordinates (WIIKIT_SCENETC=1): 12, no clear change;
+- 3D draws read the real frame's full-size colour copy (WIIKIT_SHAFTREAL, default on): 8;
+- 3D draws read all real colour copies (WIIKIT_SHAFTALL=1): worse (25, a lasting dark patch).
+Shipped: flash_fix(), a GPU pass on each in-between frame before it is shown: the three pictures
+shrunk to 64x56 (256x224 + 2 mip levels, linear), each pixel of the in-between frame scaled by
+clamp(m, min(p,r)-tol, max(p,r)+tol)/m of its region (tol 4 levels, WIIKIT_FLASHFIX_TOL; factor
+0.6-1.6). No read-back, nothing held back. Lamp room: 2 of 240 (both just over 6). Timed under
+"flash check". WIIKIT_FLASHFIX=0 / FLASHFIX=0 off.
