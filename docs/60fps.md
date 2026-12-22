@@ -495,3 +495,28 @@ times a frame, so "the real frame's copy" is only the last of them.
 - Tried and dropped: correcting the view by a step the scenery shares (there is none).
 - Loading a save on Chris's PC: 12-24 fps for ~6 s, renderer idle, few MB read. PROFILE=1 in the
   package (WIIKIT_PROFILE=1, Windows only) samples the game's thread; resolve with the same exe.
+
+## Build 47: copies of a room piece, native outfit compression
+
+Chris's clip of build 46 (2026-12-22, the bedroom with the lantern): frames 108, 399, 567 and 1051 each
+hold a grey wall and a dresser standing in the room, one in-between frame each; in 567 the real wall by
+the lantern is missing. Pieces of a level made from one model share one name (the shape is in it, the
+copy is not). Turning, one copy is culled in the frame another comes in: one load each, paired by name
+without a look at the distance, drawn halfway between the two places.
+- Reproduced in the save room next to it with a full camera turn (WIIKIT_WORLDLOG=FILE writes each named
+  load's place in the world and its pair's, 28 words each): 5FED7AED 133 units, A757BD91 44, EAC711D1
+  11, E67B9EF5 3.5, all quite still before and after.
+- Rule: still for two frames and now over 0.6 units (or turned) away: another thing, not paired, drawn
+  at its real place from the in-between camera. A moving thing: only past 3 units + 4 times its last
+  step. People first in view also land far from their last pose; the loads after a leap go with it, so
+  a figure stays whole. Far figures are posed every other frame, hence two frames.
+  WIIKIT_LEAPLOG=1 logs them; WIIKIT_GHOSTCMP=1 saves c_g0 new, c_g4 old.
+- atnTex_CompressCopy (outfit textures to CMPR) is native: same bytes in 111 of 111 textures
+  (TLS_DXTCHECK=1 runs both; TLS_DXTOLD=1 the game's own).
+- Loading: Chris's two slow logs (12-24 fps) each composed 30 outfit textures in 710-982 ms, the smooth
+  one none. Compression was only 1-2 ms each here, so it does not explain it. The burst line in log.txt now
+  gives each part (draw-done, GPU copy back, rows, compression, rest).
+- Seen live (WIIKIT_LEAPLOG): the rule catches all four. Pictures of 30 other frames, old and new, are the
+  same to the byte, and so are those of the leaps there: the pieces were out of sight. The bedroom itself
+  was not reached headless (walking from the save point towards the two doors works: left stick, after
+  the camera turn; the door was not reached yet). WIIKIT_DUMPLEAP=1 dumps only frames with a leap.

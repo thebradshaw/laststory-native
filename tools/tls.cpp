@@ -336,8 +336,10 @@ std::vector<Poke> pokes = [] {
     if (on("TLS_GODRAYS_HALF")) v.push_back({0x80880E2C, 0x42FF0000});
     return v;
 }();
+void burst_frame();
 void swap_frame(PPCContext& c) {
     ++g_update;
+    burst_frame();
     for (const Poke& k : pokes) st32(k.addr, k.value);
     if (survey_file && g_update % 600 == 0) survey_write();
     frame_rate();
@@ -386,6 +388,24 @@ PPCFunc o_unswizzle, o_composite;
 int64_t g_t_copy = 0, g_t_unswz = 0, g_t_dd = 0, g_t_cmpr = 0;
 PPCFunc o_drawdone, o_cmpr;                  // TLS_HITCH: the parts of a composite's time
 int64_t now_us();
+// A burst of composites (a menu opening, a saved game loading), one log line once it is over.
+struct Burst {
+    int64_t last = 0, all = 0, dd = 0, copy = 0, unswz = 0, cmpr = 0, worst = 0;
+    int n = 0;
+    void add(int64_t t) {
+        ++n; all += t; dd += g_t_dd; copy += g_t_copy; unswz += g_t_unswz; cmpr += g_t_cmpr;
+        worst = std::max(worst, t);
+        last = now_us();
+    }
+    void frame() {                                                // each frame's end
+        if (!n || now_us() - last < 1000000) return;
+        rt_log("perf: %d equipment textures composed in %.0f ms, the slowest %.0f (waiting for the renderer %.0f, copied back from the GPU %.0f, "
+               "tiles to rows %.0f, compressed %.0f, the rest %.0f)", n, all / 1000.0, worst / 1000.0, dd / 1000.0, copy / 1000.0, unswz / 1000.0,
+               cmpr / 1000.0, (all - dd - copy - unswz - cmpr) / 1000.0);
+        *this = {};
+    }
+} g_burst;
+void burst_frame() { g_burst.frame(); }
 void unswizzle(PPCContext& c) {                       // (data, format, w, h)
     int64_t t0 = now_us();
     gx_copy_to_ram(c.r[3] & 0x3FFFFFFF);
@@ -393,6 +413,85 @@ void unswizzle(PPCContext& c) {                       // (data, format, w, h)
     o_unswizzle(c);
     g_t_copy += t1 - t0;
     g_t_unswz += now_us() - t1;
+}
+
+// atnTex_CompressCopy done natively (build 47): the same bytes, without running the Wii's own
+// encoder as translated code, block by block (about 16,000 blocks a texture; loading a saved game
+// composes some 30 textures one after the other). src holds A R G B rows; the encoder takes each
+// 4x4 block's darkest and brightest corner as the two colours, and the blocks go to dst in the
+// GX's order (2x2 in each 8x8 tile), their bytes turned for it.
+// TLS_DXTCHECK=1: the game's own encoder runs too and the two results are compared.
+void dxt_block(const uint8_t* src, uint32_t stride, uint8_t* o) {
+    int px[16][3];
+    bool clear[16], three = false;
+    for (int i = 0; i < 16; ++i) {
+        const uint8_t* q = src + (i >> 2) * stride + (i & 3) * 4;
+        px[i][0] = q[1]; px[i][1] = q[2]; px[i][2] = q[3];
+        clear[i] = q[0] < 0x7F;
+        if (i && clear[i]) three = true;                          // (the first pixel is not looked at, as in the original)
+    }
+    int lo[3], hi[3];
+    for (int k = 0; k < 3; ++k) {
+        lo[k] = hi[k] = px[0][k];
+        for (int i = 1; i < 16; ++i) { lo[k] = std::min(lo[k], px[i][k]); hi[k] = std::max(hi[k], px[i][k]); }
+    }
+    auto c565 = [](const int* c) { return (uint32_t)((c[0] << 8 & 0xF800) | (c[1] << 3 & 0x7E0) | c[2] >> 3); };
+    const uint32_t cl = c565(lo), ch = c565(hi);                  // (each channel's lowest and highest: cl <= ch)
+    if (cl == ch) three = true;
+    int pal[4][3];
+    const int n = three ? 3 : 4;
+    for (int k = 0; k < 3; ++k) {
+        if (three) { pal[0][k] = lo[k]; pal[1][k] = hi[k]; pal[2][k] = (lo[k] >> 1) + (hi[k] >> 1); }
+        else { pal[0][k] = hi[k]; pal[1][k] = lo[k]; pal[2][k] = (5 * hi[k] + 3 * lo[k]) >> 3; pal[3][k] = (5 * lo[k] + 3 * hi[k]) >> 3; }
+    }
+    const uint32_t c0 = three ? cl : ch, c1 = three ? ch : cl;
+    o[0] = (uint8_t)(c0 >> 8); o[1] = (uint8_t)c0; o[2] = (uint8_t)(c1 >> 8); o[3] = (uint8_t)c1;
+    for (int r = 0; r < 4; ++r) {
+        uint32_t bits = 0;
+        for (int x = 0; x < 4; ++x) {
+            const int i = r * 4 + x;
+            uint32_t at = 3;
+            if (!three || !clear[i]) {
+                int best = INT_MAX;
+                for (int j = 0; j < n; ++j) {
+                    const int a = px[i][0] - pal[j][0], b = px[i][1] - pal[j][1], c = px[i][2] - pal[j][2], d = a * a + b * b + c * c;
+                    if (d < best) { best = d; at = (uint32_t)j; }
+                }
+            }
+            bits = bits << 2 | at;
+        }
+        o[4 + r] = (uint8_t)bits;
+    }
+}
+
+void compress_copy(PPCContext& c) {                   // (src, dst, w, h)
+    const uint32_t src = c.r[3], dst = c.r[4], w = c.r[5] & 0xFFFF, h = c.r[6] & 0xFFFF;
+    int64_t t0 = now_us();
+    // (whole 8x8 tiles only: the original's order for anything else is its own)
+    if (!w || !h || (w | h) & 7) { o_cmpr(c); g_t_cmpr += now_us() - t0; return; }
+    static const bool check = std::getenv("TLS_DXTCHECK") != nullptr;
+    const uint32_t bw = w / 4, bh = h / 4, size = w * h / 2;
+    static std::vector<uint8_t> out;
+    out.resize(size);
+    const uint8_t* s = static_cast<const uint8_t*>(host(src));
+    for (uint32_t y = 0; y < bh; ++y)
+        for (uint32_t x = 0; x < bw; ++x) {
+            const uint32_t tile = (y / 2) * (bw / 2) + x / 2;
+            dxt_block(s + (size_t)y * 4 * w * 4 + x * 16, w * 4, &out[(tile * 4 + (y & 1) * 2 + (x & 1)) * 8]);
+        }
+    if (check) {
+        o_cmpr(c);
+        uint32_t bad = 0;
+        const uint8_t* d = static_cast<const uint8_t*>(host(dst));
+        for (uint32_t i = 0; i < size; ++i) bad += d[i] != out[i];
+        rt_log("dxtcheck: %ux%u, %u of %u bytes differ", w, h, bad, size);
+    } else {
+        std::memcpy(host(dst), out.data(), size);
+        c.r[3] = dst; c.r[4] = size;
+        c.lr = 0x800D7190u;
+        ppc_call_indirect(c, 0x805ED190u);                        // DCFlushRange, as the original ends
+    }
+    g_t_cmpr += now_us() - t0;
 }
 
 // The HOME menu, made for a PC: its "Wii Menu" button (which wiikit takes
@@ -634,20 +733,15 @@ void install() {
     // how much of it was the wait for the renderer's draw-done. TLS_HITCH logs each one.
     if (hitch_on) std::thread(hitch_watch).detach();
     o_drawdone = ppc_hook("GXDrawDone", [](PPCContext& c) { int64_t t = now_us(); o_drawdone(c); g_t_dd += now_us() - t; });
-    if (hitch_on) o_cmpr = ppc_hook("atnTex_CompressCopy", [](PPCContext& c) { int64_t t = now_us(); o_cmpr(c); g_t_cmpr += now_us() - t; });
+    static const bool dxt_old = std::getenv("TLS_DXTOLD") != nullptr;     // the game's own encoder
+    if (dxt_old) o_cmpr = ppc_hook("atnTex_CompressCopy", [](PPCContext& c) { int64_t t = now_us(); o_cmpr(c); g_t_cmpr += now_us() - t; });
+    else o_cmpr = ppc_hook("atnTex_CompressCopy", compress_copy);
     o_composite = ppc_hook("atnTex_Composite", [](PPCContext& c) {
-        static int64_t last = 0, b_all = 0, b_dd = 0;
-        static int b_n = 0;
         int64_t t0 = now_us();
-        if (b_n && t0 - last > 1000000) {
-            rt_log("perf: %d equipment textures composed in %.0f ms (%.0f ms waiting for the renderer)", b_n, b_all / 1000.0, b_dd / 1000.0);
-            b_n = 0; b_all = b_dd = 0;
-        }
         g_t_copy = g_t_unswz = g_t_dd = g_t_cmpr = 0;
         o_composite(c);
         int64_t all = now_us() - t0;
-        last = now_us();
-        ++b_n; b_all += all; b_dd += g_t_dd;
+        g_burst.add(all);
         if (hitch_on)
             rt_log("hitch: an equipment texture composed in %.1f ms (draw-done wait %.1f, GPU copy back %.1f, unswizzle %.1f, compress %.1f, the rest %.1f)",
                    all / 1000.0, g_t_dd / 1000.0, g_t_copy / 1000.0, g_t_unswz / 1000.0, g_t_cmpr / 1000.0,
