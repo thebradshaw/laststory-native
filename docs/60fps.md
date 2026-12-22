@@ -470,3 +470,28 @@ shrunk to 64x56 (256x224 + 2 mip levels, linear), each pixel of the in-between f
 clamp(m, min(p,r)-tol, max(p,r)+tol)/m of its region (tol 4 levels, WIIKIT_FLASHFIX_TOL; factor
 0.6-1.6). No read-back, nothing held back. Lamp room: 2 of 240 (both just over 6). Timed under
 "flash check". WIIKIT_FLASHFIX=0 / FLASHFIX=0 off.
+
+## Build 46: ghosts by the game's camera, queues of light sheets, build 45's repair off
+
+Chris's clip of build 45 (2026-12-22): at 6.9 s one frame has a second lantern and dresser beside the
+real ones; near 8.5 s lamp glass and wall turn greenish. The earlier flash counts used coarse blocks
+with no allowance for movement: allowing one block, 12 of the 14 "strong flashes" stay with the
+repair on, so it mostly fought movement, and dimming clipped highlights made the tint. WIIKIT_FLASHFIX
+is now off unless 1. WIIKIT_SHAFTREAL / SHAFTALL are gone: one EFB copy address is written several
+times a frame, so "the real frame's copy" is only the last of them.
+- Ghosts (the frame before's draws whose kind this frame lacks) were placed by estimate_camera. Now by
+  Vhalf * Vprev^-1 for the view the replay is in, and skipped when the draw's named matrix is loaded
+  as often this frame (another mesh or batch of the same thing). The replay also left the frame
+  before's xf_real, row_prev, post_prev and row_named behind for the draws after it: put back.
+- Same-named loads that change places (11 light sheets round a save point: the oldest goes, the rest
+  move up, a new one joins; they turn to the camera, so the exact test missed them): matched by
+  position alone (within 0.002 + 1e-4 * size); in a name once seen to do that (TagRec::queue), a load
+  that stands nowhere the frame before had one is new and is not paired.
+- Measured by drawing the same in-between frame both ways in one run (WIIKIT_GHOSTCMP=1 with
+  WIIKIT_INTERPDUMP saves c_g0 new, c_g3 old pairing; runs differ, so comparing two runs says little).
+  Areas of 16x16 outside both real frames' range, +-2 areas of movement allowed. Lamp room: the old
+  ghosts changed 24 of 115 frames; the new pairing 131 -> 22 areas in 50 frames, no frame worse.
+  The clip's own room was not reproduced here. WIIKIT_PAIRLOG=first,last logs the pairings.
+- Tried and dropped: correcting the view by a step the scenery shares (there is none).
+- Loading a save on Chris's PC: 12-24 fps for ~6 s, renderer idle, few MB read. PROFILE=1 in the
+  package (WIIKIT_PROFILE=1, Windows only) samples the game's thread; resolve with the same exe.

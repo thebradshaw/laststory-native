@@ -45,5 +45,10 @@ Keys: F11 fullscreen, F12 a GX trace; `build/keys.txt` maps the keyboard.
 
 ## Licence
 
-MIT, as upstream. It covers this repository's tools and documentation only, not The Last Story,
+GNU General Public License, version 3 (`LICENSE`), since build 46. It covers this repository's
+tools, patches and documentation only, not The Last Story,
 which belongs to its rights holders.
+
+Parts from upstream stay under the MIT licence they came with, and their notices are kept:
+pc-thelaststory (`licenses/pc-thelaststory-MIT.txt`: the tools and `docs/upstream`) and wiikit
+(`licenses/wiikit-MIT.txt`: the submodule, which `patches/` changes).
