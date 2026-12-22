@@ -75,3 +75,5 @@ addr	name	evidence
 80618350	GXLoadPosMtxImm	SDK: load a 3x4 position matrix (r3) into XF slot r4
 8009B9E8	Model_DrawShapeMtx	loads a shape's position matrices (r4 the shape, r6 the matrix array; 8009BA28/8009BA5C/8009BB30 the loads)
 80660CF0	WPADProbe	(chan, u32* type): reads the channel block +0x900/+0x905 like the SDK's WPADProbe; the HOME menu calls it for all four channels and crashed on the unset blocks (wiikit HLEs WPAD)
+80116BD4	atnGfx_SetCamera	copies a camera (eye +8, target +0x14, up +0x20, angle of view +0x50, the matrices 8004B378 works out from +0x58) into the graphics object (-0x670C(r13)) at +0x104; the play camera's modes (80385B48, 8038B650, 80389A00) end with it
+8004B378	atnCamera_Calc	the matrices, planes and corners of a camera from its eye, target, up and angle of view

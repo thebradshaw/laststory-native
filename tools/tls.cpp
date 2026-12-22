@@ -4,6 +4,7 @@
 // tls-hooks.txt, which the recompiler takes with --hooks. What belongs here
 // is what only this game needs.
 #include "rt.h"
+#include "video.h"
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -388,6 +389,68 @@ PPCFunc o_unswizzle, o_composite;
 int64_t g_t_copy = 0, g_t_unswz = 0, g_t_dd = 0, g_t_cmpr = 0;
 PPCFunc o_drawdone, o_cmpr;                  // TLS_HITCH: the parts of a composite's time
 int64_t now_us();
+// Aiming (ZL, then ZR to look closer) moves the camera in a few equal steps, 65 to 45 degrees in five
+// frames, 45 to 27 in four, starting and stopping at full speed, and leaves in two. Build 48: those
+// steps are taken up by an offset that dies away smoothly (a critically damped spring), so the view
+// eases in and out; the player's own turning meanwhile is not held back, and the game's camera itself
+// is not touched: only what it hands to the graphics (atnGfx_SetCamera: eye +8, target +0x14, angle of
+// view +0x50). TLS_AIM_RAW=1: as the game has it.
+PPCFunc o_setcam;
+const bool aim_raw = std::getenv("TLS_AIM_RAW") != nullptr;
+void set_camera(PPCContext& c) {
+    static const uint32_t at[7] = {0x8, 0xC, 0x10, 0x14, 0x18, 0x1C, 0x50};
+    static float was[7], off[7], vel[7];
+    static uint32_t last_frame = 0, held_was = 0;
+    static int window = 0;
+    static bool have = false, active = false;
+    if (aim_raw) return o_setcam(c);
+    const uint32_t gfx = c.r[3], cam = c.r[4], lr = c.lr;
+    float now[7];
+    for (int i = 0; i < 7; ++i) { uint32_t v = ld32(cam + at[i]); std::memcpy(&now[i], &v, 4); }
+    if (g_update != last_frame) {                                 // (once a frame)
+        const uint32_t held = video_classic(0).buttons & 0x0084;   // ZL, ZR
+        if (held != held_was) window = 45;                        // the weapon is drawn first: half a second
+        else if (window) --window;
+        held_was = held;
+        const float zoom = std::fabs(now[6] - was[6]);
+        float move = 0;
+        for (int i = 0; i < 3; ++i) move += (now[i] - was[i]) * (now[i] - was[i]);
+        if (!have || g_update != last_frame + 1 || zoom > 0.4f || move > 100 * 100) {   // a cut
+            active = false;
+            for (int i = 0; i < 7; ++i) off[i] = vel[i] = 0;
+        } else if (window && zoom > 0.01f) {
+            active = true;
+            for (int i = 0; i < 7; ++i) off[i] += was[i] - now[i];
+        }
+        if (active) {
+            const float w = 0.6f, e = std::exp(-w);
+            for (int i = 0; i < 7; ++i) {
+                const float t = vel[i] + w * off[i];
+                off[i] = (off[i] + t) * e;
+                vel[i] = (vel[i] - w * t) * e;
+            }
+            if (std::fabs(off[6]) + std::fabs(vel[6]) < 5e-4f && std::fabs(off[0]) + std::fabs(off[1]) + std::fabs(off[2]) < 0.02f) {
+                active = false;
+                for (int i = 0; i < 7; ++i) off[i] = vel[i] = 0;
+            }
+        }
+        std::memcpy(was, now, sizeof was);
+        have = true;
+        last_frame = g_update;
+    }
+    if (!active) return o_setcam(c);
+    auto put = [&](const float* o) {                              // the fields, then what the game works out from them
+        for (int i = 0; i < 7; ++i) { float f = now[i] + (o ? o[i] : 0.0f); uint32_t v; std::memcpy(&v, &f, 4); st32(cam + at[i], v); }
+        c.r[3] = cam;
+        ppc_call_indirect(c, 0x8004B378u);                        // atnCamera_Calc
+    };
+    put(off);
+    c.r[3] = gfx; c.r[4] = cam; c.lr = lr;
+    o_setcam(c);
+    put(nullptr);
+    c.lr = lr;
+}
+
 // A burst of composites (a menu opening, a saved game loading), one log line once it is over.
 struct Burst {
     int64_t last = 0, all = 0, dd = 0, copy = 0, unswz = 0, cmpr = 0, worst = 0;
@@ -736,10 +799,16 @@ void install() {
     static const bool dxt_old = std::getenv("TLS_DXTOLD") != nullptr;     // the game's own encoder
     if (dxt_old) o_cmpr = ppc_hook("atnTex_CompressCopy", [](PPCContext& c) { int64_t t = now_us(); o_cmpr(c); g_t_cmpr += now_us() - t; });
     else o_cmpr = ppc_hook("atnTex_CompressCopy", compress_copy);
+    o_setcam = ppc_hook("atnGfx_SetCamera", set_camera);
     o_composite = ppc_hook("atnTex_Composite", [](PPCContext& c) {
         int64_t t0 = now_us();
         g_t_copy = g_t_unswz = g_t_dd = g_t_cmpr = 0;
+        // Build 48: an outfit is three of these in a row, the last reading back its own copies and
+        // the second's (each mip level's): all in one trip. TLS_READBACK1=1: one by one, as before.
+        static const bool one_by_one = std::getenv("TLS_READBACK1") != nullptr;
+        gx_copy_batch(!one_by_one);
         o_composite(c);
+        gx_copy_batch(false);
         int64_t all = now_us() - t0;
         g_burst.add(all);
         if (hitch_on)

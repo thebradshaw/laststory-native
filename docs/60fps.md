@@ -520,3 +520,29 @@ without a look at the distance, drawn halfway between the two places.
   same to the byte, and so are those of the leaps there: the pieces were out of sight. The bedroom itself
   was not reached headless (walking from the save point towards the two doors works: left stick, after
   the camera turn; the door was not reached yet). WIIKIT_DUMPLEAP=1 dumps only frames with a leap.
+
+## Build 48: outfits read back in one trip, programs made ready early, zooms halfway
+
+Chris's build 47 log (2026-12-22):
+- Loading a save, 12-27 fps for ~7 s: 111 outfit textures composed in 3634 ms, 3450 of it copying back
+  from the GPU. An outfit is three atnTex_Composite objects queued together (800D8FEC: at +0x318, +0x368,
+  +0x10; done flag at +4); only the last goes through the CPU, reading back its own copy and the second's
+  (the alpha mask) for each mip level, every one its own wait for the GPU: ~94 ms an outfit.
+  Now gx_copy_batch marks the copies made while composing, and the first read brings them all back into
+  one buffer after one fence. TLS_READBACK1=1: one by one. WIIKIT_READCHECK=1 compares the two.
+- A conversation opening: steps of 598, 281, 233 and 228 ms within two seconds, nearly all in "state",
+  i.e. glUseProgram: the driver finishing programs at first use, linked or from the cache. The link
+  thread now draws an empty triangle with each program: the cache's in the background from the start, new
+  ones before they are handed over, all together once no other is being linked (0.7 s at most).
+  WIIKIT_NOWARM=1: not. log.txt says when the driver still holds the renderer over 10 ms and for what.
+- Aiming in steps: the game's camera zooms 65 to 45 degrees in five equal steps (ZL) and 45 to 27 in four
+  (ZR), leaving in two, and the in-between frames kept the real frame's angle of view, so the zoom ran at
+  30 while the camera's place moved at 60. Projections are now paired between the frames like the views
+  (prjs_cur) and the half-angles' tangents go halfway (WIIKIT_NOZOOM=1: not).
+- tools/tls.cpp set_camera eases it: atnGfx_SetCamera (80116BD4) copies the camera the play modes worked
+  out (eye +8, target +0x14, angle +0x50, matrices from 8004B378) into the graphics object. While a
+  trigger was pressed or let go within 45 frames and the angle steps, the step goes into an offset that dies away as a critically
+  damped spring (0.6 a frame, ~10 frames in all); the game's own fields are put back after.
+  AIM=original in the package (TLS_AIM_RAW=1): as the game has it.
+- Pad scripts can hold the triggers: "[z" / "]z" ZL, "Z" ZR, "l", "r". WIIKIT_CAMLOG=1 logs each real frame's
+  camera. A run without --interpolate at --scale 1 reaches the save in under a minute.

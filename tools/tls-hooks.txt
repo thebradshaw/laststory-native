@@ -21,3 +21,4 @@ THPPlayer_DecodeNext
 GXLoadPosMtxImm
 GXLoadTexMtxImm
 Model_DrawShapeMtx
+atnGfx_SetCamera
