@@ -546,3 +546,33 @@ Chris's build 47 log (2026-12-22):
   AIM=original in the package (TLS_AIM_RAW=1): as the game has it.
 - Pad scripts can hold the triggers: "[z" / "]z" ZL, "Z" ZR, "l", "r". WIIKIT_CAMLOG=1 logs each real frame's
   camera. A run without --interpolate at --scale 1 reaches the save in under a minute.
+
+## Build 49: baked light paired by what it is, effects built outside the game
+
+Chris's build 48 log and video (2026-12-22), walking about Lazulis City:
+- The hiccups: all 37 stalls came while the driver was linking a new program. The link thread and its shared
+  context do not help: on this driver (AMD) a link on any thread blocks the renderer's glUseProgram.
+  A process of its own does not share that lock. wiiboot now starts itself again as `--link-shaders`
+  (3 helpers at 8 cores or more, 2 at 4, else 1; below normal priority): a program's sources go in by a
+  pipe, its binary comes back, and the game's link thread only loads it. No helper, or one that fails:
+  linked in the game, as before. The shipped sources without a binary for this driver go to the helpers
+  at start, too. WIIKIT_LINK_HELPERS=N (0: none). log.txt: "new effects built outside the game".
+- The blue awning by the door, part black for single frames (video 28 to 32 s). Every surface with baked
+  light loads its place on the shared light sheet (a scale and an offset, 1/14 and 10/14, say) as a post
+  matrix, all by one name, in the order drawn. The halfway frame paired them by number: one piece culled in
+  the frame another came in, and all between were lit from halfway to a neighbour's place (the awning:
+  0.0742, 0.7033 for 0.0714, 0.7143). Now one that the frame before had too stands still (a hash set per
+  name, no search); the rest pair by order among themselves, and a mere scale and offset only if it
+  moved in the frame before as well, keeps its scale and goes a small step (a scrolling texture does).
+  WIIKIT_GHOSTCMP=0,5 saves c_g0 new, c_g5 as build 48.
+- Finding it: cutscenes run on the wall clock, so a slowed CLOCK_MONOTONIC (LD_PRELOAD) gives the shot
+  enough frames headless. Pad token "*0" / "*1" / "*2" (no in-between frames / on / also debugging pictures);
+  WIIKIT_PADFILE=file is read again as it grows. WIIKIT_AREALOG=x0,y0,x1,y1 logs the draws that start in
+  that part of the screen; WIIKIT_AREADUMP=file saves all each was drawn with (matrices, uniforms,
+  textures, vertices), real and halfway: comparing the two named the wrong matrix at once.
+- Checked here: on the rooftop shot (the same in-between frames, both ways) build 48's way goes dark on the
+  awning in about one of four or five, the new way in none; in the cave, 74 in-between frames of a camera turn are the same
+  to the pixel. The arena's scrolling floor light was not replayed. With an empty cache every new program came
+  from the helpers; with both killed in play the game went on, linking in its own process. Not run on
+  Windows here (no working Wine), nor timed on the AMD driver.
+- 145 more shader sources ship with the package (tavern, city intro, Central Plaza): 335.
