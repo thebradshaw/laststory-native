@@ -328,7 +328,7 @@ index 7cd1d81..c391997 100644
 +void gxtex_decode_parallel(uint32_t fmt, int w, int h, const uint8_t* src, uint8_t* rgba,
 +                           const uint8_t* tlut = nullptr, uint32_t tlut_fmt = 0);
 diff --git a/runtime/os.cpp b/runtime/os.cpp
-index 0030031..fcde98f 100644
+index 0030031..ebc6cef 100644
 --- a/runtime/os.cpp
 +++ b/runtime/os.cpp
 @@ -44,6 +44,8 @@
@@ -349,6 +349,22 @@ index 0030031..fcde98f 100644
              vi_period = hw_vi_field_period();
              next_vi += vi_period;
              if (next_vi <= now) next_vi = now + vi_period;
+@@ -379,6 +381,15 @@ LONG WINAPI on_crash(EXCEPTION_POINTERS* ep) {
+         if (a >= base && a - base < (uint64_t(1) << 32))
+             rt_die("guest %s at %08X, outside guest memory",
+                    r->ExceptionInformation[0] ? "write" : "read", (uint32_t)(a - base));
++        // where: this program's own code addresses, as offsets into it (look them up in the exe that shipped)
++        const uintptr_t self = (uintptr_t)GetModuleHandleW(nullptr);
++        rt_log("wiikit: host %s of %p by code at +%llx, thread %lu", r->ExceptionInformation[0] ? "write" : "read", (void*)a,
++               (unsigned long long)((uintptr_t)r->ExceptionAddress - self), GetCurrentThreadId());
++        void* at[32];
++        char line[32 * 12 + 1] = "";
++        const int got = CaptureStackBackTrace(0, 32, at, nullptr);
++        for (int i = 0, k = 0; i < got; ++i) k += std::snprintf(line + k, sizeof line - k, " +%llx", (unsigned long long)((uintptr_t)at[i] - self) & 0xFFFFFFFFull);
++        rt_log("wiikit: called from%s", line);
+         rt_die("host access violation at %p", (void*)a);
+     }
+     if (r->ExceptionCode == EXCEPTION_STACK_OVERFLOW) rt_die("host stack overflow");
 diff --git a/runtime/rt.h b/runtime/rt.h
 index daf73d5..72f95c8 100644
 --- a/runtime/rt.h
@@ -365,7 +381,7 @@ index daf73d5..72f95c8 100644
  void hw_run_locked(const std::function<void()>& fn);   // run fn holding the hardware lock
  
 diff --git a/runtime/video.cpp b/runtime/video.cpp
-index 80d48fd..f792b37 100644
+index 80d48fd..d156e78 100644
 --- a/runtime/video.cpp
 +++ b/runtime/video.cpp
 @@ -18,6 +18,7 @@
@@ -2734,7 +2750,7 @@ index 80d48fd..f792b37 100644
 +                                    // (translation first: most candidates differ there, and it
 +                                    // needs a third of the multiply)
 +                                    for (int r = 0; r < 3; ++r) {
-+                                        const uint32_t* q = pv[i].data() + r * 4;
++                                        const uint32_t* q = pv[i].data();
 +                                        float t = view_inv_prev[r * 4] * f32(q[3]) + view_inv_prev[r * 4 + 1] * f32(q[7]) + view_inv_prev[r * 4 + 2] * f32(q[11]) + view_inv_prev[r * 4 + 3];
 +                                        if (std::fabs(t - W1c[r * 4 + 3]) > 1e-4f * mag) return false;
 +                                    }

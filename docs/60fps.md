@@ -576,3 +576,20 @@ Chris's build 48 log and video (2026-12-22), walking about Lazulis City:
   from the helpers; with both killed in play the game went on, linking in its own process. Not run on
   Windows here (no working Wine), nor timed on the AMD driver.
 - 145 more shader sources ship with the package (tavern, city intro, Central Plaza): 335.
+
+## Build 50: a read past the end of a name's matrices
+
+Chris's build 49 log (2026-12-22): no stall behind the driver any more (build 48: 37), 19 of 198 seconds under
+58.5 shown; then "host access violation at 0000021bb3b5d00c", in a scene that looks round in first person.
+- Since build 44, the test for "stands at the same place in the world" (same_w, translation first) stepped the
+  matrix pointer by the row twice: for row 1 its last word is 12 bytes past the matrix, for row 2, 28. On the
+  last matrix of a list that ends with a memory page it is a crash (page start + 0x0C, as in the log), and
+  everywhere else the test compared the wrong numbers and nearly always said no. Nothing to do with the view.
+- Found by an AddressSanitizer build of the runtime alone (clang -fsanitize=address,bounds with
+  -D_GLIBCXX_ASSERTIONS, linked to the ordinary librecomp.a; needs libclang-rt-18-dev): it stops there
+  within a minute of a run with --interpolate. Worth running before each build.
+- A crash now logs the code address as an offset into the exe and the calls that led there: look them up
+  with nm on the exe that shipped.
+- Checked: that build plays from the city save through both aiming steps, a cutscene and the Central Plaza
+  with nothing found; 213 in-between frames (cave, city, camera turning) are the same to the pixel before and
+  after. Chris's own scene was not reached here.
