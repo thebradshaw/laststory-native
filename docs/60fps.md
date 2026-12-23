@@ -593,3 +593,22 @@ Chris's build 49 log (2026-12-22): no stall behind the driver any more (build 48
 - Checked: that build plays from the city save through both aiming steps, a cutscene and the Central Plaza
   with nothing found; 213 in-between frames (cave, city, camera turning) are the same to the pixel before and
   after. Chris's own scene was not reached here.
+
+## Build 51: people no longer come into view piece by piece
+
+Chris's build 50 video: a cutscene in the town opens on an empty street, Zael and Dagran without heads; some
+people appear after 2.5 s, the rest after 5. The log of that moment: 54 programs new to that PC, 24.4 s of
+linking shared by three helpers. A draw whose program was not ready was left out (since build 11).
+
+- The stand-in: one program that does what any generated one does, reading the XF and BP registers at run
+  time (after Dolphin's ubershaders; `gx_uber_gen` in gxshader.cpp, its registers in uniform block 3). A draw
+  whose own program is still being linked is made with it. It is linked before play, once per driver, and kept
+  in the shader cache. `WIIKIT_STANDIN=0`: left out as before; `2`: everything drawn with it.
+- Programs asked for in play are linked one at a time (`WIIKIT_LINK_PLAY`): with three helpers at once the
+  renderer's own work took twice as long and the game ran at 5 to 19 frames a second until they were through.
+- `WIIKIT_LINK_DELAY=MS` makes the helpers as slow as AMD's driver, to see such a scene here.
+- Checked: 166 in-between frames (title, cave, city, tavern) drawn both ways, the same but for a stray pixel off by
+  no more than two levels. The city save with an empty cache and 5 s a program: before, an empty sky for the
+  whole run; now complete from the first frame. The AddressSanitizer build walked the city with programs
+  arriving late and found nothing. The cutscene itself was not reached here (its first person search was), and
+  nothing was timed on the AMD driver.
