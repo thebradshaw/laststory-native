@@ -676,3 +676,12 @@ animation: its name, the scale, and the point it shrinks towards.
 - BATTLESTART=70 (TLS_BATTLESTART, percent): BATTLE START is the action prompt's label (ID_ICON_SUB_BATTLE), as
   large as SAVE or OPEN on the disc. Text_Draw (80067480) draws every such string; tls.cpp shrinks it and BATTLE
   RESUME about the middle. Checked at a save point with SAVE renamed to each of them.
+
+## Build 56: the crossbow's buttons
+
+- CROSSBOW=R (default): while the aiming mark (ui_seek.d2a) is drawn, R and ZR press the game's A (shoot) and A its ZR
+  (look closer). A button keeps the job it was pressed for until it is let go, so letting go of ZL with A held does
+  not press A in the world. CROSSBOW=A (TLS_CROSSBOW_A=1): as the game has it. In tls.cpp, crossbow_buttons.
+- Checked at the cave's save point against the game's own controls: the same shot on R as on A before, the closer view
+  on A. The SHOOT prompt still shows A: that belongs to the button pictures, not done yet.
+- WIIKIT_PAD: "[a" holds A, "]a" lets it go.

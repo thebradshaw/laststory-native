@@ -352,6 +352,7 @@ std::vector<D2aScale> d2a_scales = [] {
     return v;
 }();
 std::unordered_map<uint32_t, std::string> d2a_paths;
+uint32_t g_aim_frame = 0;                                // when the crossbow's mark (ui_seek.d2a) was last drawn
 const D2aScale* d2a_now = nullptr;                      // the scale of the one being drawn
 const char* d2a_drawn = nullptr;                        // and its name
 const bool d2a_log = std::getenv("TLS_D2ALOG") != nullptr;   // (all of them, and where each element lands)
@@ -369,6 +370,7 @@ void d2a_draw(PPCContext& c) {
     if (it != d2a_paths.end()) {
         for (const D2aScale& k : d2a_scales) if (it->second.find(k.name) != std::string::npos) d2a_now = &k;
         d2a_drawn = it->second.c_str();
+        if (it->second == "ui_seek.d2a") g_aim_frame = g_update;
     }
     o_d2a_draw(c);
     d2a_now = nullptr;
@@ -501,6 +503,25 @@ int64_t now_us();
 // eases in and out; the player's own turning meanwhile is not held back, and the game's camera itself
 // is not touched: only what it hands to the graphics (atnGfx_SetCamera: eye +8, target +0x14, angle of
 // view +0x50). TLS_AIM_RAW=1: as the game has it.
+// The crossbow's buttons (build 56): the game shoots with A and looks closer with R or ZR; here R and ZR
+// shoot and A looks closer, while the aiming mark (ui_seek.d2a) is on the screen. A button keeps the job
+// it was pressed for until it is let go. TLS_CROSSBOW_A=1: as the game has it.
+bool aiming() { return g_aim_frame && g_update - g_aim_frame <= 2; }
+const bool crossbow_a = std::getenv("TLS_CROSSBOW_A") != nullptr;
+void crossbow_buttons(int chan, ClassicState& s) {
+    static const uint32_t bit[3] = {0x0010, 0x0004, 0x0200}, job[3] = {0x0004, 0x0010, 0x0010};   // A, ZR, R
+    static uint32_t was[4] = {};
+    static bool other[4][3] = {};
+    if (chan < 0 || chan > 3) return;
+    uint32_t out = s.buttons & ~0x0214u;
+    for (int i = 0; i < 3; ++i) {
+        if (!(s.buttons & bit[i])) continue;
+        if (!(was[chan] & bit[i])) other[chan][i] = aiming();
+        out |= other[chan][i] ? job[i] : bit[i];
+    }
+    was[chan] = s.buttons;
+    s.buttons = out;
+}
 PPCFunc o_setcam;
 const bool aim_raw = std::getenv("TLS_AIM_RAW") != nullptr;
 void set_camera(PPCContext& c) {
@@ -514,7 +535,7 @@ void set_camera(PPCContext& c) {
     float now[7];
     for (int i = 0; i < 7; ++i) { uint32_t v = ld32(cam + at[i]); std::memcpy(&now[i], &v, 4); }
     if (g_update != last_frame) {                                 // (once a frame)
-        const uint32_t held = video_classic(0).buttons & 0x0084;   // ZL, ZR
+        const uint32_t held = video_classic(0).buttons & (aiming() ? 0x0294 : 0x0084);   // ZL, ZR; R and A while aiming
         if (held != held_was) window = 45;                        // the weapon is drawn first: half a second
         else if (window) --window;
         held_was = held;
@@ -804,6 +825,7 @@ void install() {
     o_d2a_draw = ppc_hook("D2ATask_Draw", d2a_draw);
     o_d2a_place = ppc_hook("D2ACommon_Placement", d2a_place);
     o_text = ppc_hook("Text_Draw", text_draw);
+    if (!crossbow_a) wpad_set_classic_filter(crossbow_buttons);
     if (tag_kind || mtx_log)
         o_mtx = ppc_hook("GXLoadPosMtxImm", [](PPCContext& c) {
             uint32_t tag = 0;
