@@ -5,7 +5,9 @@
 // is what only this game needs.
 #include "rt.h"
 #include "video.h"
+#include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstdlib>
 #include <cmath>
@@ -337,6 +339,27 @@ std::vector<Poke> pokes = [] {
     if (on("TLS_GODRAYS_HALF")) v.push_back({0x80880E2C, 0x42FF0000});
     return v;
 }();
+// TLS_BLOOM=0 to 100: the bloom's strength in percent (0: the pass left out). The game's own settings,
+// set per area, are put back after each use, so the areas keep their differences.
+const uint32_t kFxSettings = kSda - 0x6718;         // the settings block (its address): +0x54 bloom on, +0x68 its strength
+const int bloom_percent = [] { const char* e = std::getenv("TLS_BLOOM"); return e && *e ? std::clamp(std::atoi(e), 0, 100) : 100; }();
+PPCFunc o_fx_queue, o_bloom;
+void with_setting(PPCContext& c, PPCFunc f, uint32_t at, uint32_t value) {
+    const uint32_t keep = ld32(at);
+    st32(at, value);
+    f(c);
+    st32(at, keep);
+}
+void fx_queue(PPCContext& c) { with_setting(c, o_fx_queue, ld32(kFxSettings) + 0x54, 0); }
+void bloom_draw(PPCContext& c) {
+    const uint32_t at = ld32(kFxSettings) + 0x68;
+    static uint32_t said = 0;
+    if (ld32(at) != said) {
+        said = ld32(at);
+        rt_log("bloom: this area adds it %u times at %.2f; shown at %d percent", ld32(at - 4), std::bit_cast<float>(said), bloom_percent);
+    }
+    with_setting(c, o_bloom, at, std::bit_cast<uint32_t>(std::bit_cast<float>(ld32(at)) * (float)bloom_percent / 100.0f));
+}
 void burst_frame();
 void swap_frame(PPCContext& c) {
     ++g_update;
@@ -662,6 +685,8 @@ void install() {
     o_unswizzle = ppc_hook("atnTex_Unswizzle", unswizzle);
     o_swap = ppc_hook("atnGfx_SwapFrame", swap_frame);
     o_strap = ppc_hook("StrapTask_Update", strap_update);
+    if (bloom_percent == 0) o_fx_queue = ppc_hook("PostFxManager_Queue", fx_queue);
+    else if (bloom_percent < 100) o_bloom = ppc_hook("PostFxBloom_Draw", bloom_draw);
     o_d2a = ppc_hook("D2ATask_Update", every_other<&o_d2a>);
     // Event::MovieTask also draws the movie: it runs every frame (atn::VideoTHP, the decoder, keeps the 30)
     if (tasklog) o_movie_task = ppc_hook("EventMovieTask_Update", [](PPCContext& c) {

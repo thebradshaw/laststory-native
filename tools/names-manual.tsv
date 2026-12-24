@@ -77,3 +77,5 @@ addr	name	evidence
 80660CF0	WPADProbe	(chan, u32* type): reads the channel block +0x900/+0x905 like the SDK's WPADProbe; the HOME menu calls it for all four channels and crashed on the unset blocks (wiikit HLEs WPAD)
 80116BD4	atnGfx_SetCamera	copies a camera (eye +8, target +0x14, up +0x20, angle of view +0x50, the matrices 8004B378 works out from +0x58) into the graphics object (-0x670C(r13)) at +0x104; the play camera's modes (80385B48, 8038B650, 80389A00) end with it
 8004B378	atnCamera_Calc	the matrices, planes and corners of a camera from its eye, target, up and angle of view
+800A9558	PostFxManager_Queue	puts the post effects of a frame up for drawing; the bloom only if the settings block (-0x6718(r13)) has +0x54 set
+800A9E64	PostFxBloom_Draw	atn::PostFxBloom (vtable 80778CE8): bright parts copied small, blurred both ways, added on +0x64 times with the strength +0x68

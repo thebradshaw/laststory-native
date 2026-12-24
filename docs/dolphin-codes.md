@@ -13,9 +13,12 @@ Chris pasted it on 2026-12-03. Gecko `04` codes write a 32-bit word at `0x800000
 | DOF=soft | 80C9495C, 80C94960, 80794DA0, 80794DA4 | 3EC00000 (0.375) | 3FC00000 (1.5) | depth-of-field radius a quarter (sergx12) |
 | GODRAYS=half | 80880E2C | 42FF0000 (127.5) | 437F0000 (255) | light shafts at half intensity (sergx12) |
 
-Bloom: the page has no code; Dolphin renders bloom at native resolution (or disables it) with a
-graphics mod, because at higher internal resolution the bloom copies spread out. Ours is the
-renderer's job (EFB copies of the bloom pass at 1x).
+Bloom: the page has no code (Dolphin uses a graphics mod), but the engine has its own switch. The settings block
+at -0x6718(r13) holds the debug menu's "Bloom" page: +0x54 enabled, +0x64 "Strength" (how many times the glow is
+added on), +0x68 "Strength Scale", +0x6C/+0x70 blur width and height, +0x8C.. three colours with bias and scale.
+Each area sets them. BLOOM=0 to 100 in settings.txt (TLS_BLOOM, percent): below 100 the scale is multiplied for
+the length of the pass (800A9E64, atn::PostFxBloom); at 0 the pass is not put up at all (800A9558).
+The areas seen so far (tavern, city, cave) add it once at 1.00.
 
 ## 60 FPS (native; for reference: our 60 is now the in-between frame, the game stays at 30)
 

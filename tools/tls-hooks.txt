@@ -22,3 +22,5 @@ GXLoadPosMtxImm
 GXLoadTexMtxImm
 Model_DrawShapeMtx
 atnGfx_SetCamera
+PostFxManager_Queue
+PostFxBloom_Draw

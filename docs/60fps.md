@@ -642,3 +642,8 @@ The lanterns' flicker (Chris, build 51): their glow takes a new value every game
 after about 19. The title screen's lantern does the same in the recording of the original (frame to frame
 correlation 0.70, here 0.67; swing 4.1, here 4.7), so it is not too fast. The town's lanterns were not compared
 with a recording.
+
+## Build 53: the bloom setting
+
+BLOOM=100 (as the game has it) to 0 (none): the engine's own bloom pass, by its own switch and strength. See
+docs/dolphin-codes.md.
