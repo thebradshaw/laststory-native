@@ -658,3 +658,21 @@ animation: its name, the scale, and the point it shrinks towards.
 - log.txt names an animation as it comes on screen ("d2a: ... on screen", once per half minute it was away);
   TLS_D2ALOG=1 logs every one made and where every element lands. BATTLE START was not found by name: none of the
   files is called so, and the first fight of the tutorial does not show it.
+
+## Build 55: the undub patch, and the BATTLE START label
+
+- UNDUB=1 (WIIKIT_OVERLAY=undub): a file under undub/files replaces the disc's file of the same name. disc.cpp gives
+  each a place past the disc's last file and changes the FST the game sees, so it may be of any size. The
+  extracted game is untouched. Nothing of the patch is in this repository.
+- 3-undub-setup.bat (in the test package) builds that folder from the player's own copy of "The Last Story UNDUB
+  patch v1.2": its voices copied, its xdelta patches applied to copies of 18 movies, pack/filesystem.pk/.pkh and
+  preload/boot.pk/.pkh with the patch's own xdelta3.exe, which checks the result. Run under Wine: the same
+  bytes as the patch applied by hand. 2-play.bat asks for undub/ready.txt, written last.
+- Checked in the first scene by comparing the game's sound with the voice files: the Japanese lines play with it
+  on, the English ones with it off. A patched movie plays. The patch also brings back the Japanese names
+  (Dagran is Quark, Syrenne is Seiren).
+- disc.cpp keeps at most 64 files open. It kept every file open before, and a Windows program may have 512:
+  a long session with many voice lines would have run out, and new files would have read as zeros.
+- BATTLESTART=70 (TLS_BATTLESTART, percent): BATTLE START is the action prompt's label (ID_ICON_SUB_BATTLE), as
+  large as SAVE or OPEN on the disc. Text_Draw (80067480) draws every such string; tls.cpp shrinks it and BATTLE
+  RESUME about the middle. Checked at a save point with SAVE renamed to each of them.

@@ -395,6 +395,33 @@ void d2a_place(PPCContext& c) {
                          f(2) * d2a_now->scale, f(3) * d2a_now->scale};
     for (int i = 0; i < 4; ++i) st32(out + 4 * i, std::bit_cast<uint32_t>(to[i]));
 }
+// TLS_BATTLESTART=0 to 100: the size, in percent, of the action prompt's label where it is a long one,
+// BATTLE START or BATTLE RESUME (default 70; the game writes them as large as SAVE or OPEN)
+const int battle_percent = [] { const char* e = std::getenv("TLS_BATTLESTART"); return e && *e ? std::clamp(std::atoi(e), 0, 100) : 70; }();
+PPCFunc o_text;
+bool text_is(uint32_t at, const char* s) {               // the game's text is UTF-16
+    for (;; ++s, at += 2) {
+        if (ld16(at) != (uint8_t)*s) return false;
+        if (!*s) return true;
+    }
+}
+void text_draw(PPCContext& c) {
+    const uint32_t t = c.r[3], str = ld32(t + 0x10);
+    // (the label is centred by its caller, which sets where it starts: these are the widths, in letter widths)
+    const float width = !str || ld16(str) != 'B' ? 0 : text_is(str, "BATTLE START") ? 9.33f : text_is(str, "BATTLE RESUME") ? 10.3f : 0;
+    if (!width || battle_percent == 100) { o_text(c); return; }
+    const float k = battle_percent / 100.0f;
+    const uint32_t at[] = {0x14, 0x18, 0x1C, 0x20, 0x64, 0x68};   // x, y (its top), letter width and height, the shadow
+    uint32_t keep[6];
+    float v[6];
+    for (int i = 0; i < 6; ++i) v[i] = std::bit_cast<float>(keep[i] = ld32(t + at[i]));
+    v[0] += v[2] * width * (1 - k) / 2;
+    v[1] += v[3] * (1 - k);                              // it stays as near the button
+    for (int i = 2; i < 6; ++i) v[i] *= k;
+    for (int i = 0; i < 6; ++i) st32(t + at[i], std::bit_cast<uint32_t>(v[i]));
+    o_text(c);
+    for (int i = 0; i < 6; ++i) st32(t + at[i], keep[i]);
+}
 // TLS_BLOOM=0 to 100: the bloom's strength in percent (0: the pass left out). The game's own settings,
 // set per area, are put back after each use, so the areas keep their differences.
 const uint32_t kFxSettings = kSda - 0x6718;         // the settings block (its address): +0x54 bloom on, +0x68 its strength
@@ -776,6 +803,7 @@ void install() {
     o_d2a_init = ppc_hook("D2ATask_Init", d2a_init);
     o_d2a_draw = ppc_hook("D2ATask_Draw", d2a_draw);
     o_d2a_place = ppc_hook("D2ACommon_Placement", d2a_place);
+    o_text = ppc_hook("Text_Draw", text_draw);
     if (tag_kind || mtx_log)
         o_mtx = ppc_hook("GXLoadPosMtxImm", [](PPCContext& c) {
             uint32_t tag = 0;

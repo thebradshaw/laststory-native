@@ -19,6 +19,166 @@ index 4050960..b50d298 100644
  SDL_AudioStream* stream = nullptr;
  bool dbg = std::getenv("WIIKIT_AUDIODBG") != nullptr;
  double smoothed = 0;                                 // queued seconds, low-passed
+diff --git a/runtime/disc.cpp b/runtime/disc.cpp
+index 356b1e4..1b5c07f 100644
+--- a/runtime/disc.cpp
++++ b/runtime/disc.cpp
+@@ -7,11 +7,19 @@
+ // the FST puts it. Reads anywhere else return zeros. A GameCube disc is laid
+ // out the same way, as a whole, but its offsets are in bytes where a Wii
+ // partition's are shifted right by 2.
++//
++// WIIKIT_OVERLAY=DIR: a file under DIR/files replaces the disc's file of the
++// same name (upper and lower case alike). It is given a place of its own past
++// the disc's last file, and the FST the game sees is changed to say so, so it
++// may be of any size. The extracted tree is not touched.
+ #include "disc.h"
+ #include "rt.h"
+ #include <algorithm>
+ #include <cstring>
++#include <filesystem>
++#include <list>
+ #include <map>
++#include <utility>
+ #include <vector>
+ #ifndef _WIN32
+ #define _fseeki64 fseeko
+@@ -22,7 +30,10 @@ namespace {
+ 
+ struct Region { uint64_t off, size; std::string path; };
+ std::vector<Region> g_regions;
+-std::map<std::string, FILE*> g_files;
++// Files held open, the last used first. A Windows process may have 512 of them
++// open at most, and a long game reads more streams than that.
++constexpr size_t kOpenFiles = 64;
++std::list<std::pair<std::string, FILE*>> g_files;
+ std::vector<uint8_t> g_boot, g_fst;
+ int g_shift = 2;                                     // offsets in boot.bin and the FST: >> 2 on the Wii
+ 
+@@ -49,6 +60,53 @@ uint64_t file_size(const std::string& path) {
+     return n;
+ }
+ 
++void set32(uint8_t* p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
++
++std::string lower(std::string s) {
++    for (char& c : s) if (c >= 'A' && c <= 'Z') c += 32;
++    return s;
++}
++
++struct Over { std::string path; uint64_t size; };
++std::map<std::string, Over> g_over;                  // the overlay's files, by the disc's path in lower case
++
++void overlay_list(const char* dir) {
++    namespace fs = std::filesystem;
++    g_over.clear();
++    if (!dir || !*dir) return;
++    const fs::path top = fs::path(dir) / "files";
++    const size_t skip = top.generic_string().size() + 1;
++    std::error_code ec;
++    for (fs::recursive_directory_iterator it(top, ec), end; !ec && it != end; it.increment(ec)) {
++        std::error_code e2;
++        if (!it->is_regular_file(e2)) continue;
++        const uint64_t n = it->file_size(e2);
++        if (e2 || !n || n > 0xFFFFFFFFu) continue;
++        const std::string path = it->path().generic_string();
++        g_over[lower(path.substr(skip))] = {path, n};
++    }
++    if (ec) rt_log("disc: overlay %s: %s", dir, ec.message().c_str());
++}
++
++FILE* opened(const std::string& path) {
++    for (auto it = g_files.begin(); it != g_files.end(); ++it)
++        if (it->first == path) {
++            g_files.splice(g_files.begin(), g_files, it);
++            return it->second;
++        }
++    // WIIKIT_DISCLOG=1: each file when it is opened; =all: every read
++    static const char* log = std::getenv("WIIKIT_DISCLOG");
++    if (log && std::strcmp(log, "all")) rt_log("disc: %s", path.c_str());
++    FILE* f = std::fopen(path.c_str(), "rb");
++    if (!f) return nullptr;
++    if (g_files.size() >= kOpenFiles) {
++        std::fclose(g_files.back().second);
++        g_files.pop_back();
++    }
++    g_files.emplace_front(path, f);
++    return f;
++}
++
+ void add(uint64_t off, const std::string& path, uint64_t n) {
+     if (n) g_regions.push_back({off, n, path});
+ }
+@@ -56,17 +114,38 @@ void add(uint64_t off, const std::string& path) { add(off, path, file_size(path)
+ 
+ // walk the FST: directories hold [first child, one past the last entry]
+ void walk(const std::string& root) {
+-    const uint8_t* f = g_fst.data();
++    uint8_t* f = g_fst.data();
+     uint32_t total = be32(f + 8);
+     const char* names = (const char*)f + total * 12;
+     std::vector<std::pair<uint32_t, std::string>> stack{{total, ""}};
++    std::vector<std::pair<uint32_t, const Over*>> moved;
++    uint64_t end = 0;                                // past the last file on the disc
+     for (uint32_t i = 1; i < total; ++i) {
+-        const uint8_t* e = f + i * 12;
++        uint8_t* e = f + i * 12;
+         while (i >= stack.back().first) stack.pop_back();
+         std::string name = names + (be32(e) & 0xFFFFFF);
+-        if (e[0]) stack.push_back({be32(e + 8), stack.back().second + name + "/"});
+-        else add((uint64_t)be32(e + 4) << g_shift, root + "/files/" + stack.back().second + name, be32(e + 8));   // opened when read
++        if (e[0]) {
++            stack.push_back({be32(e + 8), stack.back().second + name + "/"});
++            continue;
++        }
++        const std::string rel = stack.back().second + name;
++        const uint64_t off = (uint64_t)be32(e + 4) << g_shift;
++        end = std::max(end, off + be32(e + 8));
++        auto o = g_over.empty() ? g_over.end() : g_over.find(lower(rel));
++        if (o != g_over.end()) moved.push_back({i, &o->second});
++        else add(off, root + "/files/" + rel, be32(e + 8));   // opened when read
+     }
++    for (auto& [i, o] : moved) {
++        end = (end + 0x7FFF) & ~0x7FFFull;
++        if ((end + o->size) >> g_shift > 0xFFFFFFFFu) rt_die("disc: no room for the overlay's %s", o->path.c_str());
++        set32(f + i * 12 + 4, (uint32_t)(end >> g_shift));
++        set32(f + i * 12 + 8, (uint32_t)o->size);
++        add(end, o->path, o->size);
++        end += o->size;
++    }
++    static bool said = false;                        // the disc is opened twice at a start
++    if (!g_over.empty() && !std::exchange(said, true))
++        rt_log("disc: %zu files replaced from the overlay, %zu of its files are not on the disc", moved.size(), g_over.size() - moved.size());
+ }
+ 
+ }  // namespace
+@@ -77,6 +156,7 @@ bool disc_open(const char* dir) {
+     g_boot = slurp(root + "/sys/boot.bin");
+     g_fst = slurp(root + "/sys/fst.bin");
+     if (g_boot.size() < 0x440 || g_fst.size() < 12) return false;
++    overlay_list(std::getenv("WIIKIT_OVERLAY"));
+     g_shift = disc_is_gamecube() ? 0 : 2;
+     add(0, root + "/sys/boot.bin");
+     add(0x440, root + "/sys/bi2.bin");
+@@ -97,15 +177,10 @@ size_t disc_read(uint64_t off, void* dst, size_t n) {
+     for (; it != g_regions.end() && it->off < off + n; ++it) {
+         uint64_t a = std::max(off, it->off), b = std::min(off + n, it->off + it->size);
+         if (a >= b) continue;
+-        FILE*& f = g_files[it->path];
+-        // WIIKIT_DISCLOG=1: each file when first read; =all: every read
+-        static const char* log = std::getenv("WIIKIT_DISCLOG");
+-        if (log && !std::strcmp(log, "all"))
++        static const bool all = std::getenv("WIIKIT_DISCLOG") && !std::strcmp(std::getenv("WIIKIT_DISCLOG"), "all");
++        if (all)
+             rt_log("disc: %s +%llX %llX", it->path.c_str(), (unsigned long long)(a - it->off), (unsigned long long)(b - a));
+-        if (!f) {
+-            if (log && std::strcmp(log, "all")) rt_log("disc: %s", it->path.c_str());
+-            f = std::fopen(it->path.c_str(), "rb");
+-        }
++        FILE* f = opened(it->path);
+         if (!f) continue;
+         _fseeki64(f, (int64_t)(a - it->off), SEEK_SET);
+         size_t got = std::fread(out + (a - off), 1, (size_t)(b - a), f);
 diff --git a/runtime/gl.h b/runtime/gl.h
 index 3d2da4e..0784937 100644
 --- a/runtime/gl.h
