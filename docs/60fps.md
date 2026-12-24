@@ -612,3 +612,33 @@ linking shared by three helpers. A draw whose program was not ready was left out
   whole run; now complete from the first frame. The AddressSanitizer build walked the city with programs
   arriving late and found nothing. The cutscene itself was not reached here (its first person search was), and
   nothing was timed on the AMD driver.
+
+## Build 52: the same pictures for less work
+
+Chris asked for a review of what was built so far for speed. Measured without a graphics card's part in it:
+`WIIKIT_NORASTER=1` draws nothing, `=2` leaves out the GL draw calls too, so what remains is the port's own
+work; perf on the renderer thread in the Central Plaza (about 2,000 to 2,400 draws a frame).
+
+- Everything was compiled with -O1. The runtime and tls.cpp now with -O2 (tools/tls.cmake). The recompiled game
+  code stays at -O1: -O2 made no difference to the game thread there.
+- A draw's vertices were copied three times by the renderer: into the frame's record, into the vertex ring for
+  the real frame and again for the in-between one. The record now holds on to the game thread's own buffers
+  (`Seg`), and the in-between frame draws the vertices the real one put in the ring (`DrawRec::vbo_seq`, at most
+  two quarters back). Only a draw whose vertices go halfway themselves brings its own.
+- Half of draw()'s own time went into walking the pieces' headers to add up their vertices, each step a wait for
+  memory. gx.cpp now puts the sum in VC_DRAW's header.
+- The in-between frame takes each draw's key from the real frame's record, and a draw by names uses XF as it
+  stands; no copy of its matrices is made only to be compared.
+- log.txt's step timers (`ProfScope`) read the system's clock twice each, a tenth of the renderer's time: now
+  the CPU's counter, one matrix load in 16, and nothing without WIIKIT_PERF.
+- WIIKIT_GHOSTCMP=0,7 saves c_g0 new, c_g7 with nothing taken over from the real frame's draws.
+- Measured there, scenes of equal size (2,200 to 2,600 draws): the renderer's work for a game frame and its in-between
+  frame went from 69.6 to about 41 ms on the test machine (flash check on in both, as the package leaves it off).
+- Checked: 379 in-between frames (title, cave, city, tavern) drawn both ways, the same to the pixel; the
+  AddressSanitizer build in the city save, nothing found; the tavern without --interpolate. Not run on Windows or
+  timed on Chris's PC.
+
+The lanterns' flicker (Chris, build 51): their glow takes a new value every game frame, 30 a second, and repeats
+after about 19. The title screen's lantern does the same in the recording of the original (frame to frame
+correlation 0.70, here 0.67; swing 4.1, here 4.7), so it is not too fast. The town's lanterns were not compared
+with a recording.
