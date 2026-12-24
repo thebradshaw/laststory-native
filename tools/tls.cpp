@@ -339,6 +339,62 @@ std::vector<Poke> pokes = [] {
     if (on("TLS_GODRAYS_HALF")) v.push_back({0x80880E2C, 0x42FF0000});
     return v;
 }();
+// The 2D animations (data/d2anime/*.d2a) drawn at another size: which one a D2A_Task plays is noted as
+// it is made; while it draws, its elements are placed anew about a point of the screen (D2ACommon_Placement).
+struct D2aScale { const char* name; float scale, x, y; };
+// (x, y: the middle of what is seen of it, on the game's 640 x 448 screen)
+// TLS_COPYRIGHT=0 to 100: the title screen's copyright line, percent of its size (default 60)
+std::vector<D2aScale> d2a_scales = [] {
+    std::vector<D2aScale> v;
+    const char* e = std::getenv("TLS_COPYRIGHT");
+    const int size = e && *e ? std::clamp(std::atoi(e), 0, 100) : 60;
+    if (size < 100) v.push_back({"title_logo_nm.", size / 100.0f, 325, 394});
+    return v;
+}();
+std::unordered_map<uint32_t, std::string> d2a_paths;
+const D2aScale* d2a_now = nullptr;                      // the scale of the one being drawn
+const char* d2a_drawn = nullptr;                        // and its name
+const bool d2a_log = std::getenv("TLS_D2ALOG") != nullptr;   // (all of them, and where each element lands)
+PPCFunc o_d2a_init, o_d2a_draw, o_d2a_place;
+void d2a_init(PPCContext& c) {
+    std::string path;
+    for (uint32_t a = c.r[5], n = 0; a && n < 200; ++a, ++n) { char ch = (char)ld8(a); if (!ch) break; path += ch; }
+    path = path.substr(path.rfind('/') + 1);
+    if (d2a_log) rt_log("d2a: frame %u made %s", g_update, path.c_str());
+    d2a_paths[c.r[3]] = path;
+    o_d2a_init(c);
+}
+void d2a_draw(PPCContext& c) {
+    auto it = d2a_paths.find(c.r[3]);
+    if (it != d2a_paths.end()) {
+        for (const D2aScale& k : d2a_scales) if (it->second.find(k.name) != std::string::npos) d2a_now = &k;
+        d2a_drawn = it->second.c_str();
+    }
+    o_d2a_draw(c);
+    d2a_now = nullptr;
+    d2a_drawn = nullptr;
+}
+void d2a_place(PPCContext& c) {
+    static int depth = 0;                              // (it calls itself for the element's parent)
+    const uint32_t out = c.r[4];
+    ++depth;
+    o_d2a_place(c);
+    if (--depth || (!d2a_now && !d2a_drawn)) return;
+    auto f = [&](int i) { return std::bit_cast<float>(ld32(out + 4 * i)); };
+    if (d2a_drawn) {
+        // log.txt names an animation as it comes on screen, not seen for half a minute (one a player
+        // speaks of, by the time it showed)
+        static std::unordered_map<std::string, uint32_t> last;
+        auto [it, fresh] = last.try_emplace(d2a_drawn, g_update);
+        if (fresh || g_update - it->second > 900) rt_log("d2a: %s on screen, frame %u", d2a_drawn, g_update);
+        it->second = g_update;
+    }
+    if (d2a_log && d2a_drawn) rt_log("d2a: frame %u %s at %.1f %.1f scale %.3f %.3f %.3f", g_update, d2a_drawn, f(0), f(1), f(2), f(3), f(4));
+    if (!d2a_now) return;
+    const float to[4] = {d2a_now->x + (f(0) - d2a_now->x) * d2a_now->scale, d2a_now->y + (f(1) - d2a_now->y) * d2a_now->scale,
+                         f(2) * d2a_now->scale, f(3) * d2a_now->scale};
+    for (int i = 0; i < 4; ++i) st32(out + 4 * i, std::bit_cast<uint32_t>(to[i]));
+}
 // TLS_BLOOM=0 to 100: the bloom's strength in percent (0: the pass left out). The game's own settings,
 // set per area, are put back after each use, so the areas keep their differences.
 const uint32_t kFxSettings = kSda - 0x6718;         // the settings block (its address): +0x54 bloom on, +0x68 its strength
@@ -717,6 +773,9 @@ void install() {
     }
     if (tag_kind || mtx_log)
         o_shape = ppc_hook("Model_DrawShapeMtx", [](PPCContext& c) { g_shape = c.r[4]; o_shape(c); g_shape = 0; });
+    o_d2a_init = ppc_hook("D2ATask_Init", d2a_init);
+    o_d2a_draw = ppc_hook("D2ATask_Draw", d2a_draw);
+    o_d2a_place = ppc_hook("D2ACommon_Placement", d2a_place);
     if (tag_kind || mtx_log)
         o_mtx = ppc_hook("GXLoadPosMtxImm", [](PPCContext& c) {
             uint32_t tag = 0;

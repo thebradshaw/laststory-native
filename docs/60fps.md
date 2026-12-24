@@ -647,3 +647,14 @@ with a recording.
 
 BLOOM=100 (as the game has it) to 0 (none): the engine's own bloom pass, by its own switch and strength. See
 docs/dolphin-codes.md.
+
+## Build 54: 2D animations at another size
+
+The interface's pieces are .d2a animations, each played by an atn::D2A_Task. tls.cpp notes which one a task plays
+(D2ATask_Init) and, while it draws (D2ATask_Draw), can place its elements anew: D2ACommon_Placement gives each
+element's position and size on the game's 640 x 448 screen, parents taken in. One line in `d2a_scales` per
+animation: its name, the scale, and the point it shrinks towards.
+- COPYRIGHT=60 (percent; 100 as on the disc, 0 hidden): the title's copyright line, title_logo_nm.d2a.
+- log.txt names an animation as it comes on screen ("d2a: ... on screen", once per half minute it was away);
+  TLS_D2ALOG=1 logs every one made and where every element lands. BATTLE START was not found by name: none of the
+  files is called so, and the first fight of the tutorial does not show it.

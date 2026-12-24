@@ -79,3 +79,6 @@ addr	name	evidence
 8004B378	atnCamera_Calc	the matrices, planes and corners of a camera from its eye, target, up and angle of view
 800A9558	PostFxManager_Queue	puts the post effects of a frame up for drawing; the bloom only if the settings block (-0x6718(r13)) has +0x54 set
 800A9E64	PostFxBloom_Draw	atn::PostFxBloom (vtable 80778CE8): bright parts copied small, blurred both ways, added on +0x64 times with the strength +0x68
+801F407C	D2ATask_Init	atn::D2A_Task's constructor: r5 the path of its .d2a animation
+801F4514	D2ATask_Draw	atn::D2A_Task's draw (vtable 80782C08 [3])
+801ED928	D2ACommon_Placement	an element of a .d2a animation on the screen, its parents taken in: r4 out x, y, scale x, scale y, z; r5 colour; r6 turn; r7 tint (calls itself for the parent)
