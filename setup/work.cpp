@@ -212,8 +212,9 @@ void undub(Job& job, const fs::path& given) {
 // ---- settings ----------------------------------------------------------------------------------
 const std::vector<const char*> kPages = {"Picture", "Effects", "Controls", "Extras", "Testing"};
 const std::vector<Setting> kSettings = {
-    {"FPS", "Frame rate", "60 draws an extra frame between each two of the game's own 30. The game's timing stays untouched.", {{"60", "60"}, {"30", "30, as on the Wii"}, {"native", "60 by the game itself (experimental)"}}, 0},
+    {"FPS", "Frame rate", "Draws extra frames between the game's own 30; its timing stays untouched. 120 is experimental: it needs a 120 Hz screen and a fast PC, and drops to 60 where the PC falls behind.", {{"60", "60"}, {"120", "120 (experimental)"}, {"30", "30, as on the Wii"}, {"native", "60 by the game itself (experimental)"}}, 0},
     {"SCALE", "Resolution", "Automatic matches your screen, up to 4K.", {{"0", "Automatic"}, {"1", "Wii"}, {"2", "1080p"}, {"3", "1440p"}, {"4", "4K"}}, 0},
+    {"HDTEX", "HD textures", "Matrix2525's HD GUI+ pack: sharper menus, text, maps, skies and more. Uses about 600 MB of graphics memory.", {{"1", "On"}, {"0", "Off"}}, 0},
     {"FULLSCREEN", "Full screen", "F11 also switches it while playing.", {{"0", "Off"}, {"1", "On"}}, 0},
     {"VSYNC", "Wait for the screen", "Holds each frame for the screen's refresh. Leave it off if the game slows down.", {{"0", "Off"}, {"1", "On"}}, 0},
 
@@ -288,6 +289,7 @@ bool Settings::save() const {
 // ---- the disc ----------------------------------------------------------------------------------
 bool game_ready() { std::error_code e; return fs::exists(kGame / "sys" / "main.dol", e); }
 bool undub_ready() { std::error_code e; return fs::exists(kUndub / "ready.txt", e); }
+bool hd_ready() { std::error_code e; return fs::is_directory("hdtextures", e); }
 
 std::string disc_problem(const fs::path& image) {
     std::ifstream f(image, std::ios::binary);
@@ -363,6 +365,7 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
     set("TLS_COPYRIGHT", s.get("COPYRIGHT"));
     set("TLS_BATTLESTART", s.get("BATTLESTART"));
     if (is("UNDUB", "1") && undub_ready()) set("WIIKIT_OVERLAY", "undub");
+    if (is("HDTEX", "1") && hd_ready()) set("WIIKIT_HDTEX", "hdtextures");
     if (is("FPS", "native")) {
         set("TLS_SLOWMO60", "1");
         set("TLS_COUNTERS60", utf8(fs::path("config") / "counters60.txt"));
@@ -380,6 +383,7 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
         a.push_back(std::to_string(at.w) + "x" + std::to_string(at.h));
     }
     if (is("FPS", "60")) a.push_back("--interpolate");
+    if (is("FPS", "120")) a.push_back("--hfr");
     if (is("VSYNC", "1")) a.push_back("--vsync");
     std::vector<const char*> args;
     for (const auto& x : a) args.push_back(x.c_str());

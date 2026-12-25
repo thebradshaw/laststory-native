@@ -481,6 +481,7 @@ void draw_page() {
         write(Serif, 78, "SETUP", 640, 396, kInk, Mid, 1, 5);
         push(640, 512, "PUSH");
         write(Sans, 14, "An unofficial PC port. It needs your own USA disc.", 640, 640, kGrey);
+        if (hd_ready()) write(Sans, 14, "HD textures by Matrix2525 (The Last Story HD GUI+)", 640, 664, kGrey);
         spot(0, 0, 1280, 720, 0);
         break;
     }
@@ -540,7 +541,7 @@ void draw_page() {
         const float step = 58, y0 = 214;
         for (size_t i = 0; i < r.size(); ++i) {
             const float y = y0 + step * (float)i;
-            const bool on = (int)i == sel, off = !SDL_strcmp(r[i]->name, "UNDUB") && !undub_ready();
+            const bool on = (int)i == sel, off = (!SDL_strcmp(r[i]->name, "UNDUB") && !undub_ready()) || (!SDL_strcmp(r[i]->name, "HDTEX") && !hd_ready());
             std::string v = settings.get(r[i]->name), shown = v;
             for (const Choice& c : r[i]->choices) if (!SDL_strcasecmp(c.value, v.c_str())) shown = c.shown;
             if (on) { marker(262, y - 7); rule(250, 1030, y + 18, kGrey, 0.5f); }
@@ -753,7 +754,7 @@ int main(int argc, char** argv) {
         std::filesystem::current_path(std::filesystem::path((const char8_t*)base), e);
     }
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
-    SDL_SetAppMetadata("The Last Story SETUP", "64", nullptr);
+    SDL_SetAppMetadata("The Last Story SETUP", "65", nullptr);
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SETUP", SDL_GetError(), nullptr); return 1; }
     settings.load();
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;

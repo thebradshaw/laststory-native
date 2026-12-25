@@ -34,6 +34,7 @@ struct Settings {
 // ---- the disc image and the undub patch: long jobs on a thread of their own
 bool game_ready();
 bool undub_ready();
+bool hd_ready();                                     // the HD texture pack is there
 std::string disc_problem(const std::filesystem::path& image);    // empty: this is the right disc
 
 struct Job {

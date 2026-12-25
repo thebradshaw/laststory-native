@@ -56,6 +56,9 @@ pc-thelaststory (`licenses/pc-thelaststory-MIT.txt`: the tools and `docs/upstrea
 The Xbox pad in the tutorials' films (`tools/pad_art.h`) is made from a drawing by Kat21 in
 [controlleroverlays](https://github.com/datkat21/controlleroverlays) (GPL-3.0).
 
+HD textures: the port reads texture packs in Dolphin's layout (`docs/60fps.md`, build 65). The launcher credits
+**Matrix2525**, who made "The Last Story HD GUI+ Texture Pack", which it was written for. The pack is not in this repository.
+
 The launcher (`setup/`) uses the fonts Cormorant SC and Jura (SIL Open Font License, texts in
 `setup/fonts`), and `stb_truetype.h` and `stb_vorbis.c` by Sean Barrett (public domain). Its music is an original
 piece made by `setup/music/make-music.py` with instruments from Versilian Studios'

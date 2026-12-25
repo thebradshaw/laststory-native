@@ -739,3 +739,29 @@ An original piece for the title music's background (harp, held strings, deep bas
 with the title screen. Chris heard three: strings and no tune ("too much string section"), a piano tune over it ("too much
 piano"), and the background alone, harp in front. Both programs recorded through a hand-over: the title music begins
 5.6 s before the picture here, so SETUP fades out and waits a second in silence before it starts the game.
+
+## Build 65: HD textures and 120 fps (experimental)
+
+**HD textures** (`HDTEX=1`, `WIIKIT_HDTEX=folder`; wiikit's hdtex.cpp). A pack in Dolphin's custom texture layout:
+`tex1_WxH[_m]_HASH_FORMAT.dds`, HASH the XXH64 of the texture's largest level as it lies in memory. Written for Matrix2525's
+"The Last Story HD GUI+" (442 pictures, DXT3, four times the size). The pack is not in this repository: its pictures are
+reworked from the game's and it states no terms of use.
+
+- Only textures of a size and format the pack has are hashed, when they are uploaded. The record then carries VC_TEXHD, and the
+  renderer binds the pack's picture in the game texture's place once it is on the graphics card (the game's own until then).
+- One thread reads the whole pack from the start, what the game has asked for first, and makes the smaller levels (the pack has
+  none): colors weighed by alpha, encoded as DXT3 again. 557 MB with them; 6.5 s here. The renderer uploads about 4 MB per piece
+  of record. DXT1 and DXT5 files work with the levels they have. Names with a palette hash are not followed (the pack has none).
+- The port's Xbox button sheets (icons.cpp) win over the pack's; with ICONS=original the pack's show.
+- `WIIKIT_HDTEX_LOG=1` lists what matches: 57 from the title into the city save.
+
+**120 fps** (`FPS=120`, `--hfr`). Three in-between frames instead of one, at a quarter, half and three quarters (`mid_t`; every
+place that took a halfway now takes `between()`; the camera's part by halving its move twice). What a name did in earlier
+frames is brought up to date by the first of the three only (`mid_again`). The presenter takes a turn every 120th of a second; on a 120 Hz
+screen every second refresh is one of the game's retraces.
+
+- Needs a screen of 115 Hz or more, else one in-between frame as with FPS=60. The same for a while (30 frames, doubling to 900)
+  when the renderer's work would not fit in 27 ms, a frame waits, or the graphics card is two frames behind; log.txt says why.
+- Measured in the cave with the camera turning: 0.23, 0.52 and 0.77 of the way by phase correlation in 17 places. With the GL
+  calls left out (`WIIKIT_NORASTER=2 WIIKIT_SCREEN_HZ=120`) about 117 to 120 shown a second, the game at 30, and the way down
+  to one frame and back when this slow CPU falls behind. Not seen on a real 120 Hz screen.
