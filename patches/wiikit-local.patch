@@ -225,7 +225,7 @@ index 3d2da4e..be14ba4 100644
      X(PFNGLCREATESAMPLERSPROC, glCreateSamplers)                                                    \
      X(PFNGLSAMPLERPARAMETERIPROC, glSamplerParameteri)                                              \
 diff --git a/runtime/gx.cpp b/runtime/gx.cpp
-index f3b4379..e7307cf 100644
+index f3b4379..5434dc9 100644
 --- a/runtime/gx.cpp
 +++ b/runtime/gx.cpp
 @@ -26,6 +26,7 @@
@@ -294,7 +294,7 @@ index f3b4379..e7307cf 100644
 +        }
 +        e.own = k > 0;
 +        if (!k && hdtex_count())
-+            if (int hd = hdtex_find(fmt, w, h, src, gxtex_size(fmt, w, h)); hd >= 0) {
++            if (int hd = hdtex_find(fmt, w, h, src, gxtex_size(fmt, w, h), pal, pal ? tmem.size() - (size_t)(pal - &tmem[0]) : 0); hd >= 0) {
 +                put<uint8_t>(VC_TEXHD);
 +                put<uint32_t>(e.id);
 +                put<uint32_t>((uint32_t)hd);
@@ -816,10 +816,10 @@ index 7cd1d81..c391997 100644
 +                           const uint8_t* tlut = nullptr, uint32_t tlut_fmt = 0);
 diff --git a/runtime/hdtex.cpp b/runtime/hdtex.cpp
 new file mode 100644
-index 0000000..574ee59
+index 0000000..49093b7
 --- /dev/null
 +++ b/runtime/hdtex.cpp
-@@ -0,0 +1,307 @@
+@@ -0,0 +1,435 @@
 +// HD texture packs (hdtex.h).
 +#include "hdtex.h"
 +#include "rt.h"
@@ -866,20 +866,28 @@ index 0000000..574ee59
 +    return h ^ h >> 32;
 +}
 +
-+struct Entry { std::filesystem::path path; int w, h; uint32_t fmt; };
++struct Entry { std::filesystem::path path; int w, h; uint32_t fmt; uint64_t key; std::vector<std::filesystem::path> smaller; };
 +std::vector<Entry> pack;
-+std::unordered_map<uint64_t, int> by_hash;
++std::unordered_map<uint64_t, int> by_hash;         // by key(): the texture's hash and its palette's
++uint64_t pack_bytes = 0;
++constexpr uint64_t ANY_PALETTE = 0x8E3C5B2F19D7A643ull;                  // a $ in the name's place for it
++uint64_t key(uint64_t tex, uint64_t palette) { return tex ^ rotl(palette * 0x9E3779B97F4A7C15ull, 23); }
 +std::set<uint64_t> shapes;                         // the sizes and formats the pack has: only those are hashed
 +uint64_t shape(uint32_t fmt, int w, int h) { return (uint64_t)fmt << 32 | (uint64_t)w << 16 | (uint64_t)h; }
 +
 +std::mutex mx;
 +std::condition_variable cv;
 +std::deque<int> wanted;                            // the game has just asked for these
-+std::vector<uint8_t> begun;
++enum : uint8_t { IDLE, BEGUN, BAD };
++std::vector<uint8_t> state;
++std::vector<int> early;                            // to be made ready before anyone asks, in this order
++std::string seen_file;                             // the pictures used in earlier sessions, one key a line
++std::vector<uint8_t> seen;
 +std::deque<HdPicture> ready;
 +size_t ready_bytes = 0;
 +std::atomic<int> n_ready{0};
 +constexpr size_t READY_MAX = 64u << 20;            // what may wait for the renderer
++bool whole = false;                                // the pack is small enough to be loaded from end to end
 +
 +using Rgba = std::vector<uint8_t>;
 +
@@ -979,54 +987,82 @@ index 0000000..574ee59
 +    return o;
 +}
 +
-+bool load(int index, HdPicture& out) {
-+    std::ifstream f(pack[(size_t)index].path, std::ios::binary);
-+    std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
++constexpr uint32_t GL_DXT1 = 0x83F1, GL_DXT3 = 0x83F2, GL_DXT5 = 0x83F3, GL_BC7 = 0x8E8C, GL_RGBA8_ = 0x8058;
++int full_levels(int w, int h) { int n = 1; while ((w >> n) || (h >> n)) ++n; return n; }
++
++// one DDS file: its levels as they are (plain 32-bit pictures as RGBA)
++bool read_dds(const std::filesystem::path& path, HdPicture& out) {
++    std::ifstream f(path, std::ios::binary | std::ios::ate);
++    if (!f) return false;
++    std::vector<uint8_t> d((size_t)std::max<std::streamoff>(0, f.tellg()));
++    f.seekg(0);
++    if (d.size() < 128 || !f.read((char*)d.data(), (std::streamsize)d.size()) || std::memcmp(d.data(), "DDS ", 4)) return false;
 +    auto u32 = [&](size_t at) { uint32_t v; std::memcpy(&v, &d[at], 4); return v; };
-+    if (d.size() < 128 || std::memcmp(d.data(), "DDS ", 4)) return false;
-+    const int h = (int)u32(12), w = (int)u32(16);
-+    size_t at = 128, block;
-+    if (w < 1 || h < 1 || w > 8192 || h > 8192) return false;
-+    uint32_t kind = 0;
-+    if (!std::memcmp(&d[84], "DXT1", 4)) kind = 1;
-+    else if (!std::memcmp(&d[84], "DXT3", 4)) kind = 3;
-+    else if (!std::memcmp(&d[84], "DXT5", 4)) kind = 5;
++    const uint32_t h = u32(12), w = u32(16);
++    if (w < 1 || h < 1 || w > 16384 || h > 16384) return false;
++    size_t at = 128;
++    uint32_t gl = 0;
++    bool bgra = false;
++    if (!std::memcmp(&d[84], "DXT1", 4)) gl = GL_DXT1;
++    else if (!std::memcmp(&d[84], "DXT3", 4)) gl = GL_DXT3;
++    else if (!std::memcmp(&d[84], "DXT5", 4)) gl = GL_DXT5;
 +    else if (!std::memcmp(&d[84], "DX10", 4) && d.size() >= 148) {
-+        const uint32_t g = u32(128);
-+        kind = g == 71 ? 1 : g == 74 ? 3 : g == 77 ? 5 : 0;
 +        at = 148;
-+    }
-+    if (!kind) return false;
-+    out.gl_format = kind == 1 ? 0x83F1 : kind == 3 ? 0x83F2 : 0x83F3;
-+    block = kind == 1 ? 8 : 16;
-+    out.index = index;
-+    out.w = w;
-+    out.h = h;
-+    int full = 1;
-+    while ((w >> full) || (h >> full)) ++full;
-+    auto bytes = [&](int l) { return (size_t)((std::max(1, w >> l) + 3) / 4) * (size_t)((std::max(1, h >> l) + 3) / 4) * block; };
-+    // the levels the file has
-+    const int listed = (int)std::clamp<uint32_t>(u32(28), 1, (uint32_t)full);
++        switch (u32(128)) {                        // DXGI formats, the sRGB ones read as they are too
++        case 71: case 72: gl = GL_DXT1; break;
++        case 74: case 75: gl = GL_DXT3; break;
++        case 77: case 78: gl = GL_DXT5; break;
++        case 98: case 99: gl = GL_BC7; break;
++        case 28: case 29: gl = GL_RGBA8_; break;
++        case 87: case 91: gl = GL_RGBA8_; bgra = true; break;
++        default: break;
++        }
++    } else if ((u32(80) & 0x40) && u32(88) == 32 && u32(96) == 0xFF00) { gl = GL_RGBA8_; bgra = u32(92) == 0xFF0000; }
++    if (!gl) return false;
++    out.gl_format = gl;
++    out.w = (int)w;
++    out.h = (int)h;
++    const int listed = (int)std::clamp<uint32_t>(u32(28), 1, (uint32_t)full_levels(out.w, out.h));
 +    size_t n = 0;
-+    int have = 0;
-+    for (; have < listed && at + n + bytes(have) <= d.size(); ++have) { out.at.push_back(n); n += bytes(have); }
-+    if (!have) return false;
-+    out.data.assign(d.begin() + (ptrdiff_t)at, d.begin() + (ptrdiff_t)(at + n));
-+    out.levels = have;
-+    if (have == 1 && kind == 3) {                  // the others made here
++    for (int l = 0; l < listed && at + n + out.bytes(l) <= d.size(); ++l) { out.at.push_back(n); n += out.bytes(l); }
++    if (out.at.empty()) return false;
++    out.levels = (int)out.at.size();
++    d.erase(d.begin(), d.begin() + (ptrdiff_t)at);
++    d.resize(n);
++    if (bgra) for (size_t i = 0; i < n; i += 4) std::swap(d[i], d[i + 2]);
++    out.data = std::move(d);
++    return true;
++}
++
++bool load(int index, HdPicture& out) {
++    const Entry& e = pack[(size_t)index];
++    if (!read_dds(e.path, out)) return false;
++    out.index = index;
++    const int w = out.w, h = out.h, full = full_levels(w, h);
++    // smaller levels in files of their own (_mip1, _mip2 ...)
++    for (size_t i = (size_t)out.levels - 1; i < e.smaller.size() && !e.smaller[i].empty() && out.levels < full; ++i) {
++        HdPicture m;
++        if (!read_dds(e.smaller[i], m) || m.gl_format != out.gl_format || m.w != std::max(1, w >> out.levels) || m.h != std::max(1, h >> out.levels)) break;
++        out.at.push_back(out.data.size());
++        out.data.insert(out.data.end(), m.data.begin(), m.data.begin() + (ptrdiff_t)m.bytes(0));
++        ++out.levels;
++    }
++    if (out.levels == 1 && (out.gl_format == GL_DXT3 || out.gl_format == GL_RGBA8_)) {     // made here
++        const bool packed = out.gl_format == GL_DXT3;
 +        size_t all = 0;
-+        for (int l = 0; l < full; ++l) all += bytes(l);
++        for (int l = 0; l < full; ++l) all += out.bytes(l);
 +        out.data.reserve(all);
-+        int lw = w, lh = h, stride = (w + 3) / 4 * 4;
-+        Rgba px = decode_dxt3(out.data.data(), (w + 3) / 4, (h + 3) / 4);
++        int lw = w, lh = h, stride = packed ? (w + 3) / 4 * 4 : w;
++        Rgba px = packed ? decode_dxt3(out.data.data(), (w + 3) / 4, (h + 3) / 4) : out.data;
 +        for (int l = 1; l < full; ++l) {
 +            const int nw = std::max(1, w >> l), nh = std::max(1, h >> l);
 +            px = half(px, lw, stride, lh, nw, nh);
 +            lw = stride = nw;
 +            lh = nh;
-+            out.at.push_back(out.data.size());
 +            size_t o = out.data.size();
-+            out.data.resize(o + bytes(l));
++            out.at.push_back(o);
++            if (!packed) { out.data.insert(out.data.end(), px.begin(), px.end()); continue; }
++            out.data.resize(o + out.bytes(l));
 +            uint8_t b[16][4];
 +            for (int y = 0; y < nh; y += 4)
 +                for (int x = 0; x < nw; x += 4, o += 16) {
@@ -1041,78 +1077,170 @@ index 0000000..574ee59
 +    return true;
 +}
 +
++std::atomic<size_t> made_bytes{0}, made{0}, bad{0};
 +void loader() {
-+    const auto t0 = std::chrono::steady_clock::now();
-+    size_t next = 0, bytes = 0, bad = 0;
++    static const auto t0 = std::chrono::steady_clock::now();
++    static size_t next = 0;                        // in early, for all of these threads
++    static int at_work = 0;
++    static bool said = false;
 +    for (;;) {
 +        int i = -1;
 +        {
 +            std::unique_lock<std::mutex> lk(mx);
-+            cv.wait(lk, [] { return ready_bytes < READY_MAX; });
-+            while (!wanted.empty() && i < 0) {
-+                if (!begun[(size_t)wanted.front()]) i = wanted.front();
-+                wanted.pop_front();
++            for (;;) {
++                if (ready_bytes < READY_MAX) {
++                    while (!wanted.empty() && i < 0) {
++                        if (state[(size_t)wanted.front()] == IDLE) i = wanted.front();
++                        wanted.pop_front();
++                    }
++                    while (i < 0 && next < early.size()) { if (state[(size_t)early[next]] == IDLE) i = early[next]; ++next; }
++                    if (i >= 0) break;
++                    if (!at_work && !said && !early.empty()) {
++                        said = true;
++                        rt_log("hd textures: %zu pictures (%zu MB) ready after %.1f s%s", made.load(), made_bytes.load() >> 20,
++                               std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), bad ? " (some could not be read)" : "");
++                    }
++                }
++                cv.wait(lk);
 +            }
-+            while (i < 0 && next < pack.size()) { if (!begun[next]) i = (int)next; ++next; }
-+            if (i < 0) break;
-+            begun[(size_t)i] = 1;
++            state[(size_t)i] = BEGUN;
++            ++at_work;
 +        }
 +        HdPicture p;
-+        if (!load(i, p)) {
-+            if (!bad++) rt_log("hd textures: %s is not a DXT1, DXT3 or DXT5 picture", pack[(size_t)i].path.filename().string().c_str());
-+            continue;
-+        }
-+        bytes += p.data.size();
++        const bool ok = load(i, p);
++        if (!ok && !bad++) rt_log("hd textures: %s is not a DDS picture the port can read", pack[(size_t)i].path.filename().string().c_str());
 +        std::lock_guard<std::mutex> lk(mx);
++        --at_work;
++        if (!ok) { state[(size_t)i] = BAD; continue; }
++        made_bytes += p.data.size();
++        ++made;
 +        ready_bytes += p.data.size();
 +        ready.push_back(std::move(p));
 +        ++n_ready;
 +    }
-+    rt_log("hd textures: %zu pictures (%zu MB) ready after %.1f s%s", pack.size() - bad, bytes >> 20,
-+           std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), bad ? " (some could not be read)" : "");
++}
++
++// the part of a palette a texture uses, as Dolphin hashes it: from its lowest colour to its highest
++uint64_t palette_hash(uint32_t fmt, const uint8_t* src, size_t n, const uint8_t* pal, size_t pal_n) {
++    uint32_t lo = 0xFFFF, hi = 0;
++    auto see = [&](uint32_t v) { lo = std::min(lo, v); hi = std::max(hi, v); };
++    if (fmt == 8) for (size_t i = 0; i < n; ++i) { see(src[i] & 15); see(src[i] >> 4); }
++    else if (fmt == 9) for (size_t i = 0; i < n; ++i) see(src[i]);
++    else for (size_t i = 0; i + 1 < n; i += 2) see((uint32_t)(src[i] << 8 | src[i + 1]) & 0x3FFF);
++    if (lo > hi || (size_t)(hi + 1) * 2 > pal_n) return 0;
++    return xxh64(pal + lo * 2, (size_t)(hi + 1 - lo) * 2);
 +}
 +}  // namespace
 +
-+void hdtex_open(const std::string& dir) {
++void hdtex_open(const std::filesystem::path& dir) {
 +    namespace fs = std::filesystem;
 +    if (dir.empty()) return;
 +    std::error_code ec;
-+    for (fs::recursive_directory_iterator it(fs::path(dir), fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
-+        if (!it->is_regular_file(ec)) continue;
++    const size_t before = pack.size();
++    struct Smaller { uint64_t key; int level; fs::path path; };
++    std::vector<Smaller> smaller;
++    const auto same = fs::directory_options::skip_permission_denied | fs::directory_options::follow_directory_symlink;
++    for (fs::recursive_directory_iterator it(dir, same, ec), end; !ec && it != end; it.increment(ec)) {
++        std::error_code e2;
 +        const fs::path& p = it->path();
-+        if (p.extension() != ".dds" && p.extension() != ".DDS") continue;
-+        const std::string name = p.stem().string();
-+        int w = 0, h = 0, used = 0, end_at = 0;
-+        unsigned long long hash = 0;
-+        unsigned fmt = 0;
++        if ((p.extension() != ".dds" && p.extension() != ".DDS") || !it->is_regular_file(e2)) continue;
++        const auto u8 = p.stem().u8string();
++        const std::string name(u8.begin(), u8.end());
++        int w = 0, h = 0, used = 0;
 +        if (std::sscanf(name.c_str(), "tex1_%dx%d_%n", &w, &h, &used) < 2 || !used) continue;
-+        const char* s = name.c_str() + used;
-+        if (!std::strncmp(s, "m_", 2)) s += 2;
-+        // (a name with a palette's hash as well, or a level's number, is not followed)
-+        if (std::sscanf(s, "%16llx_%u%n", &hash, &fmt, &end_at) < 2 || s[end_at]) continue;
-+        if (!by_hash.try_emplace(hash, (int)pack.size()).second) continue;
-+        pack.push_back({p, w, h, fmt});
++        // [m_]HASH[_PALETTE]_FORMAT[_mipN][_arb], the palette's a hash or $
++        std::vector<std::string> part;
++        for (size_t i = (size_t)used; i <= name.size();) { const size_t e = std::min(name.find('_', i), name.size()); part.push_back(name.substr(i, e - i)); i = e + 1; }
++        if (!part.empty() && part.front() == "m") part.erase(part.begin());
++        if (!part.empty() && part.back() == "arb") part.pop_back();
++        int level = 0;
++        if (!part.empty() && part.back().starts_with("mip")) { level = std::atoi(part.back().c_str() + 3); part.pop_back(); }
++        if (part.size() < 2 || part.size() > 3 || part[0].size() != 16) continue;
++        const uint64_t hash = std::strtoull(part[0].c_str(), nullptr, 16);
++        const uint64_t palette = part.size() == 2 ? 0 : part[1] == "$" ? ANY_PALETTE : std::strtoull(part[1].c_str(), nullptr, 16);
++        const uint32_t fmt = (uint32_t)std::atoi(part.back().c_str());
++        const uint64_t k = key(hash, palette);
++        if (level > 0) { if (level < 16) smaller.push_back({k, level, p}); continue; }
++        if (!by_hash.try_emplace(k, (int)pack.size()).second) continue;
++        pack.push_back({p, w, h, fmt, k, {}});
++        pack_bytes += it->file_size(e2);
 +        shapes.insert(shape(fmt, w, h));
 +    }
-+    rt_log("hd textures: %zu pictures found in %s", pack.size(), dir.c_str());
++    for (const Smaller& m : smaller)
++        if (auto i = by_hash.find(m.key); i != by_hash.end() && (size_t)i->second >= before) {
++            auto& v = pack[(size_t)i->second].smaller;
++            if (v.size() < (size_t)m.level) v.resize((size_t)m.level);
++            v[(size_t)m.level - 1] = m.path;
++        }
++    const auto said = dir.u8string();
++    rt_log("hd textures: %zu pictures found in %s", pack.size() - before, std::string(said.begin(), said.end()).c_str());
++}
++
++void hdtex_start(uint64_t budget, const std::string& seen_in) {
 +    if (pack.empty()) return;
-+    begun.assign(pack.size(), 0);
-+    std::thread(loader).detach();
++    state.assign(pack.size(), IDLE);
++    seen.assign(pack.size(), 0);
++    whole = pack_bytes * 4 / 3 < std::min<uint64_t>(budget * 4 / 5, 3ull << 30);
++    if (whole) for (size_t i = 0; i < pack.size(); ++i) early.push_back((int)i);
++    else {
++        // too much to load from end to end: what earlier sessions used, up to half of what there is
++        // room for; the rest when the game asks
++        seen_file = seen_in;
++        uint64_t sum = 0;
++        std::ifstream f(seen_file);
++        for (std::string l; std::getline(f, l);)
++            if (auto i = by_hash.find(std::strtoull(l.c_str(), nullptr, 16)); i != by_hash.end() && !seen[(size_t)i->second]) {
++                seen[(size_t)i->second] = 1;
++                std::error_code e;
++                const uint64_t n = std::filesystem::file_size(pack[(size_t)i->second].path, e);
++                if (e || sum + n > budget / 2) continue;
++                sum += n;
++                early.push_back(i->second);
++            }
++    }
++    rt_log("hd textures: %zu pictures, %llu MB: %s (up to %llu MB of graphics memory)", pack.size(), (unsigned long long)(pack_bytes >> 20),
++           whole ? "all loaded from the start" : "loaded as the game needs them", (unsigned long long)(budget >> 20));
++    for (int i = 0; i < 2; ++i) std::thread(loader).detach();
 +}
 +
 +int hdtex_count() { return (int)pack.size(); }
 +
-+int hdtex_find(uint32_t fmt, int w, int h, const uint8_t* src, size_t n) {
++int hdtex_find(uint32_t fmt, int w, int h, const uint8_t* src, size_t n, const uint8_t* pal, size_t pal_n) {
 +    if (pack.empty() || !shapes.count(shape(fmt, w, h))) return -1;
-+    auto it = by_hash.find(xxh64(src, n));
++    const uint64_t hash = xxh64(src, n);
++    auto it = by_hash.end();
++    if (pal) {
++        it = by_hash.find(key(hash, palette_hash(fmt, src, n, pal, pal_n)));
++        if (it == by_hash.end()) it = by_hash.find(key(hash, ANY_PALETTE));
++    }
++    if (it == by_hash.end()) it = by_hash.find(key(hash, 0));
 +    if (it == by_hash.end()) return -1;
-+    const Entry& e = pack[(size_t)it->second];
++    const int i = it->second;
++    const Entry& e = pack[(size_t)i];
 +    if (e.w != w || e.h != h || e.fmt != fmt) return -1;
 +    static const bool log = std::getenv("WIIKIT_HDTEX_LOG") != nullptr;    // debugging: each one the game uses
 +    if (log) rt_log("hd textures: used %s", e.path.filename().string().c_str());
++    hdtex_want(i);
++    if (!seen_file.empty() && !seen[(size_t)i]) {  // (a few hundred a session, each once ever)
++        seen[(size_t)i] = 1;
++        static FILE* f = std::fopen(seen_file.c_str(), "a");
++        if (f) { std::fprintf(f, "%016llx\n", (unsigned long long)e.key); std::fflush(f); }
++    }
++    return i;
++}
++
++void hdtex_want(int i) {
++    {
++        std::lock_guard<std::mutex> lk(mx);
++        if (state[(size_t)i] != IDLE) return;
++        wanted.push_back(i);
++    }
++    cv.notify_one();
++}
++
++void hdtex_forget(int i) {
 +    std::lock_guard<std::mutex> lk(mx);
-+    if (!begun[(size_t)it->second]) wanted.push_back(it->second);
-+    return it->second;
++    if (state[(size_t)i] == BEGUN) state[(size_t)i] = IDLE;
 +}
 +
 +bool hdtex_take(HdPicture& out) {
@@ -1124,37 +1252,48 @@ index 0000000..574ee59
 +        ready_bytes -= out.data.size();
 +        --n_ready;
 +    }
-+    cv.notify_one();
++    cv.notify_all();
 +    return true;
 +}
 diff --git a/runtime/hdtex.h b/runtime/hdtex.h
 new file mode 100644
-index 0000000..5352ed9
+index 0000000..0c667fa
 --- /dev/null
 +++ b/runtime/hdtex.h
-@@ -0,0 +1,23 @@
-+// HD texture packs in Dolphin's custom texture layout: DDS files anywhere below one folder, named
-+// tex1_WxH[_m]_HASH_FORMAT.dds, where HASH is the XXH64 of the game texture's largest level as it lies
-+// in the Wii's memory. The files are read and given their smaller levels by a thread of its own, all of
-+// them from the start on, those the game asks for first; until one is ready the game's own is drawn.
+@@ -0,0 +1,34 @@
++// HD texture packs in Dolphin's custom texture layout: DDS files anywhere below a folder, named
++// tex1_WxH[_m]_HASH[_PALETTE]_FORMAT.dds, where HASH is the XXH64 of the game texture's largest level as
++// it lies in the Wii's memory and PALETTE that of the colours it uses. Files are read, and given their
++// smaller levels where they have none, by threads of their own: a pack that fits in the graphics card's
++// memory from the start on, a larger one as the game needs it. Until a picture is ready the game's own is
++// drawn.
 +#pragma once
-+#include <cstdint>
++#include <algorithm>
 +#include <cstddef>
++#include <cstdint>
++#include <filesystem>
 +#include <string>
 +#include <vector>
 +
 +struct HdPicture {
 +    int index = -1;
 +    int w = 0, h = 0, levels = 0;
-+    uint32_t gl_format = 0;                        // GL_COMPRESSED_RGBA_S3TC_DXTn_EXT
++    uint32_t gl_format = 0;                        // DXT1, 3, 5, BC7 or GL_RGBA8
 +    std::vector<uint8_t> data;                     // every level, the largest first
 +    std::vector<size_t> at;                        // each level's offset, and the end
++    bool blocks() const { return gl_format != 0x8058; }
++    int rows(int l) const { const int n = std::max(1, h >> l); return blocks() ? (n + 3) / 4 : n; }              // of blocks or pixels
++    size_t row_bytes(int l) const { const int n = std::max(1, w >> l); return blocks() ? (size_t)((n + 3) / 4) * (gl_format == 0x83F1 ? 8 : 16) : (size_t)n * 4; }
++    size_t bytes(int l) const { return row_bytes(l) * (size_t)rows(l); }
 +};
 +
-+void hdtex_open(const std::string& dir);           // before the game starts; an empty or missing folder: nothing
-+int hdtex_count();                                 // pictures in the pack; 0 without one
-+// the picture for this texture (its format, size and largest level's bytes), or -1; it is made ready first
-+int hdtex_find(uint32_t fmt, int w, int h, const uint8_t* src, size_t n);
++void hdtex_open(const std::filesystem::path& dir); // before the game starts; of several, the first to have a picture gives it
++int hdtex_count();                                 // pictures in the packs; 0 without one
++void hdtex_start(uint64_t budget, const std::string& seen_file);   // the renderer, once it knows how much memory they may take
++// the picture for this texture (its format, size, largest level's bytes and palette if any), or -1; it is made ready next
++int hdtex_find(uint32_t fmt, int w, int h, const uint8_t* src, size_t n, const uint8_t* pal, size_t pal_n);
++void hdtex_want(int index);                        // the renderer: drawn, and not on the graphics card
++void hdtex_forget(int index);                      // the renderer: taken off the graphics card
 +bool hdtex_take(HdPicture& out);                   // the renderer: the next picture made ready, if any
 diff --git a/runtime/os.cpp b/runtime/os.cpp
 index 0030031..ebc6cef 100644
@@ -1230,7 +1369,7 @@ index 1f97bc4..8356254 100644
  target_link_libraries(wiikit_hw PUBLIC SDL3::SDL3)
  foreach(t wiikit_core wiikit_stub wiikit_hw)
 diff --git a/runtime/video.cpp b/runtime/video.cpp
-index 80d48fd..1c99970 100644
+index 80d48fd..604acce 100644
 --- a/runtime/video.cpp
 +++ b/runtime/video.cpp
 @@ -14,10 +14,12 @@
@@ -1345,7 +1484,7 @@ index 80d48fd..1c99970 100644
  size_t vbo_off = 0;
  // The vertex buffer is a ring mapped once, persistently: draws copy their
  // vertices straight into it. glBufferSubData into a buffer the GPU is still
-@@ -96,13 +135,66 @@ GLsync vbo_fence[4] = {};
+@@ -96,13 +135,69 @@ GLsync vbo_fence[4] = {};
  constexpr size_t VBO_QUARTER = VBO_CAP / 4;
  PSUniforms ps_last;
  bool ps_valid = false;
@@ -1396,6 +1535,9 @@ index 80d48fd..1c99970 100644
 -struct Tex { GLuint name = 0; int w = 0, h = 0, levels = 0; };
 +struct Tex { GLuint name = 0; int w = 0, h = 0, levels = 0; bool own = false; int hd = -1; };   // own: the port's own picture; hd: its picture in the HD pack
 +std::vector<GLuint> hd_names;                      // the HD pack's pictures on the graphics card, 0 while not there yet
++std::vector<uint32_t> hd_last;                     // the frame each was last drawn in
++std::vector<uint32_t> hd_size;                     // and the bytes it takes
++uint64_t hd_used = 0, hd_budget = 0;
  std::unordered_map<uint32_t, Tex> texs;            // decoded textures, by id
  std::unordered_map<uint32_t, Tex> efb_copies;      // EFB copies to texture, by address
  std::unordered_map<uint32_t, Tex> xfbs;            // EFB copies to the XFB, by address
@@ -1413,7 +1555,7 @@ index 80d48fd..1c99970 100644
  uint64_t map_src[8];                               // per map: texture id, or 1 << 32 | EFB copy address
  uint32_t last_xfb = 0;
  std::unordered_map<std::string, GLuint> programs;       // by the registers that shape the code (gx_shader_key)
-@@ -114,6 +206,233 @@ std::unordered_map<std::string, GLuint> programs_by_source;
+@@ -114,6 +209,233 @@ std::unordered_map<std::string, GLuint> programs_by_source;
  struct Counters { uint64_t frames, presents, draws, programs, linked, cached; } cnt;
  bool dump_ps = false;                              // WIIKIT_SHADERDUMP: log the next uniforms
  
@@ -1647,7 +1789,7 @@ index 80d48fd..1c99970 100644
  int32_t s11(uint32_t v) { return (int32_t)((v & 0x7FF) << 21) >> 21; }
  int32_t s10(uint32_t v) { return (int32_t)((v & 0x3FF) << 22) >> 22; }
  float fx(uint32_t a) { float f; std::memcpy(&f, &xf[a], 4); return f; }
-@@ -189,14 +508,8 @@ std::string cache_path(uint64_t hash) {
+@@ -189,14 +511,8 @@ std::string cache_path(uint64_t hash) {
      return opt.shader_cache + name;
  }
  
@@ -1664,7 +1806,7 @@ index 80d48fd..1c99970 100644
      if (data.size() <= 4) return 0;
      GLenum format;
      std::memcpy(&format, data.data(), 4);
-@@ -208,31 +521,192 @@ GLuint load_program(uint64_t hash) {
+@@ -208,31 +524,192 @@ GLuint load_program(uint64_t hash) {
      return p;
  }
  
@@ -1866,7 +2008,7 @@ index 80d48fd..1c99970 100644
  void APIENTRY gl_debug(GLenum, GLenum type, GLuint, GLenum severity, GLsizei, const GLchar* msg, const void*) {
      if (severity == GL_DEBUG_SEVERITY_NOTIFICATION) return;
      rt_log("gl: %s%s", type == GL_DEBUG_TYPE_ERROR ? "error: " : "", msg);
-@@ -246,6 +720,78 @@ void main() {
+@@ -246,6 +723,78 @@ void main() {
  }
  )";
  
@@ -1945,7 +2087,7 @@ index 80d48fd..1c99970 100644
  // what a copy to each texture copy format (Dolphin's EFBCopyFormat numbering)
  // reads back as when the game samples it
  const char* COPY_FS = R"(#version 450 core
-@@ -296,8 +842,22 @@ void main() {
+@@ -296,8 +845,22 @@ void main() {
  }
  )";
  
@@ -1968,7 +2110,7 @@ index 80d48fd..1c99970 100644
      bool has_alpha = (bp[0x43] & 7) == 1;
      bool cu = bp[0x41] >> 3 & 1, au = bp[0x41] >> 4 & 1, zu = bp[0x40] >> 4 & 1;
      if (!cu && !au && !zu) return;
-@@ -319,6 +879,7 @@ long efb_dump_frame = std::getenv("WIIKIT_EFBDUMP") ? std::atol(std::getenv("WII
+@@ -319,6 +882,7 @@ long efb_dump_frame = std::getenv("WIIKIT_EFBDUMP") ? std::atol(std::getenv("WII
  long efb_dump_every = std::getenv("WIIKIT_EFBDUMP_EVERY") ? std::atol(std::getenv("WIIKIT_EFBDUMP_EVERY")) : 0;
  bool efb_dumping() { return (long)cnt.frames == efb_dump_frame; }
  void efb_dump(const char* tag) {
@@ -1976,7 +2118,7 @@ index 80d48fd..1c99970 100644
      static int k = 0;
      std::vector<uint8_t> px((size_t)EFB_W * S * EFB_H * S * 4);   // top row first, as the EFB is kept
      glGetTextureImage(efb_col, 0, GL_RGBA, GL_UNSIGNED_BYTE, (GLsizei)px.size(), px.data());
-@@ -327,30 +888,53 @@ void efb_dump(const char* tag) {
+@@ -327,30 +891,53 @@ void efb_dump(const char* tag) {
      write_png(name, EFB_W * S, EFB_H * S, px.data());
  }
  
@@ -2036,7 +2178,7 @@ index 80d48fd..1c99970 100644
          glNamedFramebufferTexture(copy_fbo, GL_COLOR_ATTACHMENT0, t.name, 0);
          glBindFramebuffer(GL_FRAMEBUFFER, copy_fbo);
          glViewport(0, 0, tw * S, th * S);
-@@ -363,10 +947,8 @@ void efb_copy(uint32_t v) {
+@@ -363,10 +950,8 @@ void efb_copy(uint32_t v) {
          glProgramUniform4i(copy_prog, copy_rect_loc, x * S, y * S, half, 0);
          glProgramUniform4i(copy_prog, copy_mode_loc, (int)fmt, (bp[0x43] & 7) == 3, (int)(v >> 15 & 1),
                             (bp[0x43] & 7) == 1);
@@ -2049,7 +2191,7 @@ index 80d48fd..1c99970 100644
          glBindVertexArray(empty_vao);
          glDrawArrays(GL_TRIANGLES, 0, 3);
          glBindVertexArray(vao);
-@@ -386,10 +968,390 @@ void bp_set(uint32_t v) {
+@@ -386,10 +971,390 @@ void bp_set(uint32_t v) {
  }
  
  // ---- draws --------------------------------------------------------------------------------------
@@ -2440,7 +2582,7 @@ index 80d48fd..1c99970 100644
      std::string vs, fs;
      gx_shader_gen(bp, xf, vflags, vs, fs);
      std::string source = vs + '\0' + fs;
-@@ -400,7 +1362,20 @@ GLuint program_for(uint8_t vflags) {
+@@ -400,7 +1365,20 @@ GLuint program_for(uint8_t vflags) {
      uint64_t hash = source_hash(source);
      GLuint p = load_program(hash);
      if (p) ++cnt.cached;
@@ -2461,7 +2603,7 @@ index 80d48fd..1c99970 100644
      programs_by_source.emplace(std::move(source), p);
      if (const char* dir = std::getenv("WIIKIT_SHADERDUMP")) {           // debugging: the sources
          std::string path = std::string(dir) + "/prog_" + std::to_string(cnt.programs) + ".glsl";
-@@ -481,8 +1456,9 @@ void set_ps_uniforms() {
+@@ -481,8 +1459,9 @@ void set_ps_uniforms() {
          for (int i = 0; i < 6; ++i) t += " im" + std::to_string(i) + "(" + std::to_string(u.indmtx[i][0]) + "," + std::to_string(u.indmtx[i][1]) + "," + std::to_string(u.indmtx[i][2]) + "," + std::to_string(u.indmtx[i][3]) + ")";
          rt_log("%s", t.c_str());
      }
@@ -2473,7 +2615,7 @@ index 80d48fd..1c99970 100644
      ps_last = u;
      ps_valid = true;
  }
-@@ -495,14 +1471,30 @@ void bind_textures() {
+@@ -495,14 +1474,36 @@ void bind_textures() {
      for (int m = 0; m < 8; ++m) {
          if (!(used >> m & 1)) continue;
          GLuint name = 0;
@@ -2500,13 +2642,19 @@ index 80d48fd..1c99970 100644
          } else {
              auto it = texs.find((uint32_t)map_src[m]);
 -            if (it != texs.end()) name = it->second.name;
-+            if (it != texs.end()) { name = it->second.name; own = it->second.own; if (it->second.hd >= 0 && hd_names[(size_t)it->second.hd]) { name = hd_names[(size_t)it->second.hd]; hd = true; } }
++            if (it != texs.end()) { name = it->second.name; own = it->second.own; 
++                if (const int i = it->second.hd; i >= 0) {
++                    if (hd_names[(size_t)i]) { name = hd_names[(size_t)i]; hd = true; }
++                    else if (hd_last[(size_t)i] != (uint32_t)cnt.frames) hdtex_want(i);    // (taken off the card meanwhile: once a frame)
++                    hd_last[(size_t)i] = (uint32_t)cnt.frames;
++                }
++            }
          }
 -        glBindTextureUnit(m, name);
          int off = (m & 3) + (m >= 4 ? 0x20 : 0);
          uint32_t m0 = bp[0x80 + off], m1 = bp[0x84 + off];
          if (!sampler_set[m] || sampler_mode[m][0] != m0 || sampler_mode[m][1] != m1) {
-@@ -514,21 +1506,685 @@ void bind_textures() {
+@@ -514,21 +1515,685 @@ void bind_textures() {
              glSamplerParameterf(s, GL_TEXTURE_LOD_BIAS, (float)(int8_t)(m0 >> 9 & 0xFF) / 32.0f);
              glSamplerParameterf(s, GL_TEXTURE_MIN_LOD, (float)(m1 & 0xFF) / 16.0f);
              glSamplerParameterf(s, GL_TEXTURE_MAX_LOD, (float)(m1 >> 8 & 0xFF) / 16.0f);
@@ -2524,9 +2672,9 @@ index 80d48fd..1c99970 100644
          }
 -        glBindSampler(m, samplers[m]);
 +        bind_unit(m, name, own ? own_sampler : hd ? hd_samplers[m] : samplers[m]);
-+    }
-+}
-+
+     }
+ }
+ 
 +uint64_t mix64(uint64_t h, uint64_t v) {
 +    h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
 +    return h * 0xFF51AFD7ED558CCDull;
@@ -2892,7 +3040,7 @@ index 80d48fd..1c99970 100644
 +                d = std::max(d, std::fabs(va->pos[c] - vb->pos[c]));
 +            }
 +        }
-     }
++    }
 +    float size = std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]});
 +    if (!(d <= 1.0f * size)) return false;                     // a jump (a particle born again): not lerped
 +    const int q4 = (int)std::lround(mid_t * 4);
@@ -2966,8 +3114,8 @@ index 80d48fd..1c99970 100644
 +    if (!mtx_halfway(a0, a1, ah, true)) return false;
 +    for (int j = 0; j < 12; ++j) ch[j] = f32(ah[j]);
 +    return aff_inv(ch, vh);
- }
- 
++}
++
  // A VC_DRAW's pieces (each n, then n vertices), drawn with one call.
 -void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces) {
 -    uint32_t n = 0;
@@ -3198,7 +3346,7 @@ index 80d48fd..1c99970 100644
      }
      uint32_t cull = bp[0x00] >> 14 & 3;
      bool tri = prim < 0xA8;
-@@ -536,68 +2192,287 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
+@@ -536,68 +2201,287 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
      GLuint prog = program_for(vflags);
      if (!prog) return;
      ++cnt.draws;
@@ -3304,9 +3452,7 @@ index 80d48fd..1c99970 100644
 +                   w < 62 ? (int)((row_prev_ok >> w & 7) == 7) : -1, bp[0x41], bp[0x40], (uint32_t)map_src[0], (uint32_t)map_src[1], v.pos[0], v.pos[1], v.pos[2], v.col[0][0], v.col[0][1], v.col[0][2], v.col[0][3],
 +                   xf[0x100E], xf[0x100C], m[0], m[3], m[7], m[11], xf_real[w * 4 + 3], xf_real[w * 4 + 7], xf_real[w * 4 + 11]);
 +        }
-     }
--    set_ps_uniforms();
--    bind_textures();
++    }
 +
 +    // XF for the draw: the record's, with the halfway frame's matrices over
 +    // it; each of the two blocks put in the ring only when it changed
@@ -3502,7 +3648,9 @@ index 80d48fd..1c99970 100644
 +            }
 +            if (xa_epoch == ubo_epoch && xb_epoch == ubo_epoch && ps_epoch == ubo_epoch) break;
 +        }
-+    }
+     }
+-    set_ps_uniforms();
+-    bind_textures();
 +    { ProfScope prof_t_(PR_TEX); bind_textures(); }
 +    if (area_hit)                                              // WIIKIT_AREADUMP=file: all it is drawn with
 +        if (static FILE* f = [] { const char* e = std::getenv("WIIKIT_AREADUMP"); return e ? std::fopen(e, "wb") : nullptr; }(); f) {
@@ -3519,7 +3667,7 @@ index 80d48fd..1c99970 100644
  
      if (efb_dumping() && std::getenv("WIIKIT_DRAWLOG")) {         // debugging: where each draw lands
          static FILE* lf = std::fopen("drawlog.txt", "w");
-@@ -619,11 +2494,26 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
+@@ -619,11 +2503,26 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
                       v0.mtx[0], v0.pos[0], v0.pos[1], v0.pos[2], pos[0], pos[1], pos[2], c[0] / c[3], c[1] / c[3], c[3],
                       (bp[0x00] >> 10 & 15) + 1, xf[0x1009] & 3);
      }
@@ -3548,7 +3696,7 @@ index 80d48fd..1c99970 100644
          q = (q + 1) % 4;
          vbo_off = (q * VBO_QUARTER + sizeof(GVtx) - 1) / sizeof(GVtx) * sizeof(GVtx);
          if (vbo_fence[q]) {
-@@ -632,13 +2522,20 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
+@@ -632,13 +2531,20 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
              vbo_fence[q] = nullptr;
          }
      }
@@ -3571,7 +3719,7 @@ index 80d48fd..1c99970 100644
          std::memcpy(&k, pieces, 4);
          std::memcpy(vbo_ptr + vbo_off + (size_t)at * sizeof(GVtx), pieces + 4, (size_t)k * sizeof(GVtx));
          firsts.push_back(base + (GLint)at);
-@@ -646,7 +2543,16 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
+@@ -646,7 +2552,16 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
          pieces += 4 + (size_t)k * sizeof(GVtx);
          at += k;
      }
@@ -3589,7 +3737,7 @@ index 80d48fd..1c99970 100644
      GLenum mode;
      switch (prim) {
      case 0x80: case 0x88:                                      // quads: a static index buffer of their triangles
-@@ -703,35 +2609,498 @@ void efb_readback() {
+@@ -703,35 +2618,498 @@ void efb_readback() {
      rb_cv.notify_all();
  }
  
@@ -4102,7 +4250,7 @@ index 80d48fd..1c99970 100644
              xf_lo = std::min<uint32_t>(xf_lo, a);
              xf_hi = std::max<uint32_t>(xf_hi, a + n);
              break;
-@@ -739,34 +3108,504 @@ void exec(const std::vector<uint8_t>& data) {
+@@ -739,34 +3117,539 @@ void exec(const std::vector<uint8_t>& data) {
          case VC_DRAW: {
              uint8_t prim = rd<uint8_t>(p), fl = rd<uint8_t>(p);
              uint32_t pieces = rd<uint32_t>(p);
@@ -4170,26 +4318,61 @@ index 80d48fd..1c99970 100644
 +    rec_from = p;
 +}
 +
-+// The HD pack's pictures onto the graphics card as they are made ready, a few at a time (about 4 MB
-+// for each piece of record) so that no frame waits for them.
++// The HD packs' pictures onto the graphics card as they are made ready, a large one in slices: about
++// 4 MB for each piece of record, so that no frame waits for them. Over the budget, those not drawn
++// for the longest time make room.
 +void hd_upload() {
 +    if (hd_names.empty()) return;
++    static HdPicture p;
++    static GLuint t = 0;
++    static int level = 0, row = 0;
 +    static size_t done = 0;
 +    size_t bytes = 0;
-+    HdPicture p;
-+    while (bytes < (4u << 20) && hdtex_take(p)) {
-+        GLuint t = 0;
-+        glCreateTextures(GL_TEXTURE_2D, 1, &t);
-+        glTextureStorage2D(t, p.levels, p.gl_format, p.w, p.h);
-+        for (int l = 0; l < p.levels; ++l)
-+            glCompressedTextureSubImage2D(t, l, 0, 0, std::max(1, p.w >> l), std::max(1, p.h >> l), p.gl_format,
-+                                          (GLsizei)(p.at[(size_t)l + 1] - p.at[(size_t)l]), &p.data[p.at[(size_t)l]]);
-+        hd_names[(size_t)p.index] = t;
-+        bytes += p.data.size();
-+        ++done;
-+        p = HdPicture{};
-+        if (done == hd_names.size()) rt_log("video: every HD picture is on the graphics card");
++    while (bytes < (4u << 20)) {
++        if (!t) {
++            p = HdPicture{};
++            if (!hdtex_take(p)) break;
++            glCreateTextures(GL_TEXTURE_2D, 1, &t);
++            glTextureStorage2D(t, p.levels, p.gl_format, p.w, p.h);
++            level = row = 0;
++        }
++        const size_t line = p.row_bytes(level);
++        const int all = p.rows(level), n = (int)std::min<size_t>((size_t)(all - row), std::max<size_t>(1, (1u << 20) / line));
++        const int lw = std::max(1, p.w >> level), lh = std::max(1, p.h >> level);
++        const uint8_t* from = &p.data[p.at[(size_t)level] + (size_t)row * line];
++        if (p.blocks()) glCompressedTextureSubImage2D(t, level, 0, row * 4, lw, std::min(n * 4, lh - row * 4), p.gl_format, (GLsizei)(line * (size_t)n), from);
++        else glTextureSubImage2D(t, level, 0, row, lw, n, GL_RGBA, GL_UNSIGNED_BYTE, from);
++        bytes += line * (size_t)n;
++        if ((row += n) < all) continue;
++        row = 0;
++        if (++level < p.levels) continue;
++        const size_t i = (size_t)p.index;
++        hd_names[i] = t;
++        t = 0;
++        hd_size[i] = (uint32_t)p.data.size();
++        hd_used += hd_size[i];
++        hd_last[i] = std::max(hd_last[i], (uint32_t)cnt.frames);
++        if (++done == hd_names.size()) rt_log("video: every HD picture is on the graphics card");
 +    }
++    static uint64_t looked = 0;
++    if (hd_used <= hd_budget || cnt.frames < looked + 30) return;
++    looked = cnt.frames;
++    std::vector<std::pair<uint32_t, size_t>> old;
++    for (size_t i = 0; i < hd_names.size(); ++i)
++        if (hd_names[i] && hd_last[i] + 120 < cnt.frames) old.push_back({hd_last[i], i});
++    std::sort(old.begin(), old.end());
++    size_t gone = 0;
++    for (const auto& [when, i] : old) {
++        if (hd_used <= hd_budget / 10 * 9) break;
++        for (GLuint& u : unit_tex) if (u == hd_names[i]) u = 0;   // (GL unbinds what it deletes)
++        glDeleteTextures(1, &hd_names[i]);
++        hd_names[i] = 0;
++        hd_used -= hd_size[i];
++        hdtex_forget((int)i);
++        ++gone;
++    }
++    static const bool log = std::getenv("WIIKIT_HDTEX_LOG") != nullptr;
++    if (gone && log) rt_log("video: %zu HD pictures made room, %llu MB of %llu in use", gone, (unsigned long long)(hd_used >> 20), (unsigned long long)(hd_budget >> 20));
 +}
 +
 +void exec(const Buf& buf) {
@@ -4615,7 +4798,7 @@ index 80d48fd..1c99970 100644
  }
  
  // ---- presenting -----------------------------------------------------------------------------------
-@@ -862,6 +3701,7 @@ constexpr uint32_t kStick = 1u << 16;               // L up, down, left, right,
+@@ -862,6 +3745,7 @@ constexpr uint32_t kStick = 1u << 16;               // L up, down, left, right,
  std::vector<Binding> bindings;
  int keys_input = INPUT_MODE_AUTO;                        // the key file's Input
  bool face_by_label = false;                         // the key file's Face Buttons = Label
@@ -4623,7 +4806,7 @@ index 80d48fd..1c99970 100644
  float dead_zone = 0.15f;                            // the key file's Dead Zone: of the sticks' travel, radial
  
  const char* DEFAULT_KEYS =
-@@ -890,7 +3730,8 @@ const char* DEFAULT_KEYS =
+@@ -890,7 +3774,8 @@ const char* DEFAULT_KEYS =
      "# wiiboot --input says the same).\n"
      "# The pad: its triggers are ZL and ZR, its shoulders L and R, Start +, Back -, its guide button Home.\n"
      "# Face Buttons = Position: the right one is A, the bottom one B, the top one X, the left one Y (the\n"
@@ -4633,7 +4816,7 @@ index 80d48fd..1c99970 100644
      "# Dead Zone: how far the pad's sticks move before they count, of their travel.\n"
      "Input        = Auto\n"
      "Face Buttons = Position\n"
-@@ -978,9 +3819,10 @@ bool parse_keys(const std::string& text, const std::string& path, bool remote, b
+@@ -978,9 +3863,10 @@ bool parse_keys(const std::string& text, const std::string& path, bool remote, b
                  continue;
              }
              if (SDL_strcasecmp(lhs.c_str(), "Face Buttons") == 0) {
@@ -4647,7 +4830,7 @@ index 80d48fd..1c99970 100644
                  continue;
              }
              if (SDL_strcasecmp(lhs.c_str(), "Dead Zone") == 0) {
-@@ -1107,6 +3949,7 @@ ClassicState classic_from_pad(SDL_Gamepad* g) {
+@@ -1107,6 +3993,7 @@ ClassicState classic_from_pad(SDL_Gamepad* g) {
      for (auto& f : face) {
          if (!SDL_GetGamepadButton(g, f.b)) continue;
          uint32_t bit = f.pos;
@@ -4655,7 +4838,7 @@ index 80d48fd..1c99970 100644
          if (face_by_label) switch (SDL_GetGamepadButtonLabel(g, f.b)) {
              case SDL_GAMEPAD_BUTTON_LABEL_A: case SDL_GAMEPAD_BUTTON_LABEL_CROSS: bit = CL_A; break;
              case SDL_GAMEPAD_BUTTON_LABEL_B: case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE: bit = CL_B; break;
-@@ -1220,16 +4063,38 @@ void update_pad() {
+@@ -1220,16 +4107,38 @@ void update_pad() {
          hidden = p.pointer;
          if (hidden) SDL_HideCursor(); else SDL_ShowCursor();
      }
@@ -4698,7 +4881,7 @@ index 80d48fd..1c99970 100644
          for (const char* q = script; *q;) {
              char* e;
              double at = std::strtod(q, &e);
-@@ -1239,6 +4104,19 @@ void update_pad() {
+@@ -1239,6 +4148,19 @@ void update_pad() {
                  float x = std::strtof(q + 1, &e), y = std::strtof(e + 1, &e);
                  if (t >= at) { sx = x; sy = y; spointer = true; }
                  q = e;
@@ -4718,7 +4901,7 @@ index 80d48fd..1c99970 100644
              } else {
                  for (; *q && *q != ' '; ++q) {
                      static const char names[] = "AB12+-HUDLR";
-@@ -1251,6 +4129,7 @@ void update_pad() {
+@@ -1251,6 +4173,7 @@ void update_pad() {
              }
              while (*q == ' ') ++q;
          }
@@ -4726,7 +4909,7 @@ index 80d48fd..1c99970 100644
          if (spointer && !p.pointer) { p.x = sx; p.y = sy; p.pointer = true; }
      }
      p.buttons |= scripted;
-@@ -1265,6 +4144,7 @@ void update_pad() {
+@@ -1265,6 +4188,7 @@ void update_pad() {
                                                    {0x0008, CL_UP}, {0x0004, CL_DOWN}, {0x0001, CL_LEFT}, {0x0002, CL_RIGHT}};
          for (auto& m : from_remote)
              if (scripted & m[0]) cl |= m[1];
@@ -4734,7 +4917,7 @@ index 80d48fd..1c99970 100644
          ClassicState& k = c[0];
          k.connected = true;
          k.buttons = cl & 0xFFFF;
-@@ -1275,18 +4155,185 @@ void update_pad() {
+@@ -1275,18 +4199,185 @@ void update_pad() {
          k.ry = dir(4) - dir(5);
          if (k.lx && k.ly) { k.lx *= 0.7071f; k.ly *= 0.7071f; }
          if (k.rx && k.ry) { k.rx *= 0.7071f; k.ry *= 0.7071f; }
@@ -4920,7 +5103,7 @@ index 80d48fd..1c99970 100644
      ++cnt.presents;
      int ww = 0, wh = 0;
      SDL_GetWindowSizeInPixels(win, &ww, &wh);
-@@ -1295,10 +4342,22 @@ void present() {
+@@ -1295,10 +4386,22 @@ void present() {
      glColorMask(1, 1, 1, 1);
      glClearColor(0, 0, 0, 1);
      glClear(GL_COLOR_BUFFER_BIT);
@@ -4947,7 +5130,7 @@ index 80d48fd..1c99970 100644
          Rect r = picture_rect((float)ww, (float)wh);
          int dx = (int)std::lround(r.x), dy = (int)std::lround(r.y);
          int dw = (int)std::lround(r.w), dh = (int)std::lround(r.h);
-@@ -1306,15 +4365,23 @@ void present() {
+@@ -1306,15 +4409,23 @@ void present() {
          glBlitNamedFramebuffer(copy_fbo, 0, 0, 0, t.w, t.h, dx, dy + dh, dx + dw, dy,   // top row first
                                 GL_COLOR_BUFFER_BIT, GL_LINEAR);
      }
@@ -4973,7 +5156,7 @@ index 80d48fd..1c99970 100644
      SDL_GL_SwapWindow(win);
  }
  
-@@ -1337,6 +4404,23 @@ void setup() {
+@@ -1337,6 +4448,23 @@ void setup() {
      glNamedFramebufferTexture(efb_fbo, GL_DEPTH_ATTACHMENT, efb_dep, 0);
      if (glCheckNamedFramebufferStatus(efb_fbo, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
          rt_die("video: the EFB framebuffer is incomplete");
@@ -4997,7 +5180,7 @@ index 80d48fd..1c99970 100644
      glCreateFramebuffers(1, &copy_fbo);
      glBindFramebuffer(GL_FRAMEBUFFER, efb_fbo);
      glClearColor(0, 0, 0, 1);
-@@ -1379,18 +4463,29 @@ void setup() {
+@@ -1379,18 +4507,42 @@ void setup() {
      }
      glBindVertexArray(vao);
  
@@ -5017,7 +5200,20 @@ index 80d48fd..1c99970 100644
      glCreateSamplers(8, samplers);
 +    glCreateSamplers(1, &own_sampler);
 +    glCreateSamplers(8, hd_samplers);
-+    hd_names.assign((size_t)hdtex_count(), 0);
++    if (hdtex_count()) {
++        hd_names.assign((size_t)hdtex_count(), 0);
++        hd_last.assign(hd_names.size(), 0);
++        hd_size.assign(hd_names.size(), 0);
++        // over half of what the card has free (AMD's and NVIDIA's own way of telling, in KB); 2 GB where neither does
++        GLint free_kb[4] = {};
++        while (glGetError()) {}
++        glGetIntegerv(0x87FC, free_kb);                      // GL_TEXTURE_FREE_MEMORY_ATI
++        if (glGetError() || free_kb[0] <= 0) { free_kb[0] = 0; glGetIntegerv(0x9049, free_kb); }   // GL_GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX
++        if (glGetError()) free_kb[0] = 0;
++        hd_budget = free_kb[0] > 0 ? std::clamp<uint64_t>((uint64_t)free_kb[0] * 1024 / 100 * 55, 768ull << 20, 8ull << 30) : 2ull << 30;
++        if (const char* e = std::getenv("WIIKIT_HDTEX_MB")) hd_budget = (uint64_t)std::atoll(e) << 20;
++        hdtex_start(hd_budget, opt.shader_cache.empty() ? std::string() : opt.shader_cache + "/hdtextures-seen.txt");
++    }
 +    glSamplerParameteri(own_sampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 +    glSamplerParameteri(own_sampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 +    glSamplerParameteri(own_sampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -5033,7 +5229,7 @@ index 80d48fd..1c99970 100644
  }
  
  }  // namespace
-@@ -1454,15 +4549,19 @@ bool video_efb_read(std::vector<uint32_t>& argb, std::vector<uint32_t>& z) {
+@@ -1454,15 +4606,19 @@ bool video_efb_read(std::vector<uint32_t>& argb, std::vector<uint32_t>& z) {
  }
  
  bool video_copy_read(uint32_t addr, int w, int h, std::vector<uint8_t>& rgba) {
@@ -5057,7 +5253,7 @@ index 80d48fd..1c99970 100644
      }
      if (wake) SDL_SignalSemaphore(wake);
      while (!rb_ready) {                              // taking interrupts meanwhile, as video_efb_read
-@@ -1504,6 +4603,42 @@ void video_retrace() {
+@@ -1504,6 +4660,42 @@ void video_retrace() {
      if (wake) SDL_SignalSemaphore(wake);
  }
  
@@ -5100,7 +5296,7 @@ index 80d48fd..1c99970 100644
  // ---- the window --------------------------------------------------------------------------------
  void video_run(const char* title) {
      if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) rt_die("video: SDL_Init: %s", SDL_GetError());
-@@ -1520,12 +4655,17 @@ void video_run(const char* title) {
+@@ -1520,12 +4712,17 @@ void video_run(const char* title) {
      SDL_WindowFlags wflags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
      if (opt.fullscreen) wflags |= SDL_WINDOW_FULLSCREEN;
      win = SDL_CreateWindow(title, w0, h0, wflags);
@@ -5119,7 +5315,7 @@ index 80d48fd..1c99970 100644
      rt_log("video: %s, %s", (const char*)glGetString(GL_RENDERER), (const char*)glGetString(GL_VERSION));
      if (debug) {
          glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
-@@ -1544,8 +4684,26 @@ void video_run(const char* title) {
+@@ -1544,8 +4741,26 @@ void video_run(const char* title) {
      }
      rt_log("video: internal resolution x%d (EFB %d x %d)", S, EFB_W * S, EFB_H * S);
      setup();
@@ -5146,7 +5342,7 @@ index 80d48fd..1c99970 100644
      uint64_t frames_then = 0;
      uint32_t seen = retraces.load();
      std::string base_title = title;
-@@ -1562,6 +4720,11 @@ void video_run(const char* title) {
+@@ -1562,6 +4777,11 @@ void video_run(const char* title) {
                   ((e.key.scancode == SDL_SCANCODE_RETURN || e.key.scancode == SDL_SCANCODE_KP_ENTER) &&
                    (e.key.mod & SDL_KMOD_ALT))))
                  SDL_SetWindowFullscreen(win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN));
@@ -5158,7 +5354,7 @@ index 80d48fd..1c99970 100644
              // F12: the next frame's GX commands to a file (debugging, as WIIKIT_GXTRACE)
              if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F12 && !e.key.repeat)
                  gx_trace_next_frame();
-@@ -1579,13 +4742,45 @@ void video_run(const char* title) {
+@@ -1579,13 +4799,45 @@ void video_run(const char* title) {
                  if (SDL_ShowMessageBox(&box, &choice) && choice == 1) quit = true;
              }
          }
@@ -5204,7 +5400,7 @@ index 80d48fd..1c99970 100644
              gx_report();
              std::fflush(stdout);
              std::_Exit(0);
-@@ -1604,16 +4799,59 @@ void video_run(const char* title) {
+@@ -1604,16 +4856,59 @@ void video_run(const char* title) {
          if (now - t_title >= std::chrono::seconds(1)) {
              double s = std::chrono::duration<double>(now - t_title).count();
              char buf[256];
@@ -5267,7 +5463,7 @@ index 80d48fd..1c99970 100644
              frames_then = cnt.frames;
              t_title = now;
          }
-@@ -1626,28 +4864,79 @@ void video_run(const char* title) {
+@@ -1626,28 +4921,79 @@ void video_run(const char* title) {
                  c = std::move(q.front());
                  q.pop_front();
              }
@@ -5411,7 +5607,7 @@ index ecfb499..1495300 100644
 +int video_link_helper();                    // wiiboot --link-shaders: links programs for a game being played
  void video_run(const char* title);
 diff --git a/runtime/wiiboot.cpp b/runtime/wiiboot.cpp
-index 250d419..aaa661a 100644
+index 250d419..ddc24fa 100644
 --- a/runtime/wiiboot.cpp
 +++ b/runtime/wiiboot.cpp
 @@ -1,7 +1,7 @@
@@ -5423,7 +5619,7 @@ index 250d419..aaa661a 100644
  //                         [--dump-every N] [--quit-after SECONDS] [--aspect 16:9|4:3]
  //                         [--language en|fr|es|de|it|nl|ja] [--fullscreen] [--window WxH] [--keys FILE]
  //                         [--input auto|pad|keyboard]
-@@ -29,6 +29,7 @@
+@@ -29,9 +29,12 @@
  #include "mem.h"
  #include "rt.h"
  #include "video.h"
@@ -5431,7 +5627,12 @@ index 250d419..aaa661a 100644
  #include <algorithm>
  #include <chrono>
  #include <cstdlib>
-@@ -40,13 +41,14 @@ int main(int argc, char** argv) {
++#include <filesystem>
++#include <fstream>
+ #include <cstring>
+ #include <string>
+ #include <thread>
+@@ -40,13 +43,14 @@ int main(int argc, char** argv) {
      if (argc < 2) {
          std::fprintf(stderr, "usage: wiiboot EXTRACT_DIR [--nand DIR] [--fonts DIR] [--symbols symbols.tsv] "
                               "[--mmio-log] [--watch SECONDS]\n"
@@ -5447,7 +5648,7 @@ index 250d419..aaa661a 100644
      int watch = 0;
      bool audio = true;
      VideoOptions vo;
-@@ -61,6 +63,10 @@ int main(int argc, char** argv) {
+@@ -61,6 +65,10 @@ int main(int argc, char** argv) {
          else if (!std::strcmp(argv[i], "--no-video")) vo.enabled = false;
          else if (!std::strcmp(argv[i], "--no-audio")) audio = false;
          else if (!std::strcmp(argv[i], "--scale") && i + 1 < argc) vo.scale = std::atoi(argv[++i]);
@@ -5458,7 +5659,7 @@ index 250d419..aaa661a 100644
          else if (!std::strcmp(argv[i], "--frames-ahead") && i + 1 < argc) vo.frames_ahead = std::max(1, std::atoi(argv[++i]));
          else if (!std::strcmp(argv[i], "--dump") && i + 1 < argc) vo.dump_dir = argv[++i];
          else if (!std::strcmp(argv[i], "--dump-every") && i + 1 < argc) vo.dump_every = std::max(1, std::atoi(argv[++i]));
-@@ -97,11 +103,12 @@ int main(int argc, char** argv) {
+@@ -97,11 +105,20 @@ int main(int argc, char** argv) {
      std::setvbuf(stdout, nullptr, _IOLBF, 1 << 16);
      if (!mem_init()) rt_die("cannot reserve the guest address space");
      if (vo.keys.empty()) vo.keys = root + "/../keys.txt";
@@ -5468,6 +5669,14 @@ index 250d419..aaa661a 100644
      if (!gamecube) vo.widescreen = sysconf_prepare(nand.c_str(), so);
      uint32_t entry = boot_disc(root.c_str(), g_sysconf_eurgb60);
      video_configure(vo);
++    if (const char* e = std::getenv("WIIKIT_HDTEX_OWN")) {       // a file that names the player's own pack's folder (UTF-8); it comes first
++        std::ifstream f(e);
++        std::string l;
++        std::getline(f, l);
++        if (l.starts_with("\xEF\xBB\xBF")) l.erase(0, 3);
++        while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
++        if (!l.empty()) hdtex_open(std::filesystem::path(std::u8string(l.begin(), l.end())));
++    }
 +    if (const char* e = std::getenv("WIIKIT_HDTEX")) hdtex_open(e);
      gx_init();
      hw_init();

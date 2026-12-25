@@ -34,17 +34,20 @@ struct Settings {
 // ---- the disc image and the undub patch: long jobs on a thread of their own
 bool game_ready();
 bool undub_ready();
-bool hd_ready();                                     // the HD texture pack is there
+bool hd_ready();                                     // the HD texture pack that comes with the port is there
+std::string own_pack();                              // the player's own texture pack's folder; empty: none, or it is gone
 std::string disc_problem(const std::filesystem::path& image);    // empty: this is the right disc
 
 struct Job {
     std::atomic<float> done{0};                      // 0 to 1
     std::atomic<bool> finished{false}, stop{false};
+    size_t count = 0;                                // how many pictures a texture pack has
     std::string problem;                             // read it once finished; empty: it worked
     std::thread thread;
     ~Job() { stop = true; if (thread.joinable()) thread.join(); }
 };
 void unpack_disc(Job& job, const std::filesystem::path& image);
+void add_pack(Job& job, const std::filesystem::path& pack);      // a folder, or an archive Windows can unpack
 void build_undub(Job& job, const std::filesystem::path& patch);
 
 // ---- the game

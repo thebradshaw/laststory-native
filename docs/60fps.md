@@ -751,7 +751,7 @@ reworked from the game's and it states no terms of use.
   renderer binds the pack's picture in the game texture's place once it is on the graphics card (the game's own until then).
 - One thread reads the whole pack from the start, what the game has asked for first, and makes the smaller levels (the pack has
   none): colors weighed by alpha, encoded as DXT3 again. 557 MB with them; 6.5 s here. The renderer uploads about 4 MB per piece
-  of record. DXT1 and DXT5 files work with the levels they have. Names with a palette hash are not followed (the pack has none).
+  of record. DXT1 and DXT5 files work with the levels they have. (Build 66 reads more, below.)
 - The port's Xbox button sheets (icons.cpp) win over the pack's; with ICONS=original the pack's show.
 - `WIIKIT_HDTEX_LOG=1` lists what matches: 57 from the title into the city save.
 
@@ -765,3 +765,18 @@ screen every second refresh is one of the game's retraces.
 - Measured in the cave with the camera turning: 0.23, 0.52 and 0.77 of the way by phase correlation in 17 places. With the GL
   calls left out (`WIIKIT_NORASTER=2 WIIKIT_SCREEN_HZ=120`) about 117 to 120 shown a second, the game at 30, and the way down
   to one frame and back when this slow CPU falls behind. Not seen on a real 120 Hz screen.
+
+## Build 66: the player's own texture packs
+
+SETUP's Texture pack page takes a folder (or an archive that Windows' tar can unpack) and writes its place to
+`texture-pack.txt`; `HDTEX=own` passes that as `WIIKIT_HDTEX_OWN`. The own pack comes first, the included one fills in the rest.
+
+- Asked for by Chris with a UHD pack in mind (lunarEcho21's: 6.9 GB packed, about 10.7 GB unpacked by its page). So hdtex.cpp
+  loads a pack from end to end only where it fits in 80% of its budget (3 GB at most). Else a picture is read when the game
+  first uploads its texture; those not drawn for the longest go when the budget is spent, and come back when drawn again.
+- The budget is 55% of the graphics memory the card reports free (768 MB to 8 GB; 2 GB where it does not say;
+  `WIIKIT_HDTEX_MB` sets it). `hdtextures-seen.txt` in the shader cache lists what was used, to be loaded first the next time.
+- Read as well now: BC7, plain 32-bit DDS, smaller levels in `_mipN` files, names with a palette's hash or `$` for it. The
+  palette hash follows Dolphin's scheme from memory: no pack with such names was here to check it.
+- Tested with a made-up pack of 1.2 GB (BC7, plain colors, a folder name with an umlaut) and a budget of 60 MB: shown in
+  place, removed and loaded again, Matrix2525's in the gaps. The real UHD packs were not tried.

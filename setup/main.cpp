@@ -266,7 +266,7 @@ void button(const char* pad, const char* key, const std::string& what, float& x,
     x -= 34;
 }
 
-enum Screen { Title, Menu, Disc, Working, Options, Undub, Message, Leaving, Playing };
+enum Screen { Title, Menu, Disc, Working, Options, Undub, Pack, Message, Leaving, Playing };
 Screen screen = Title, next = Title;
 float turning = 0;                                   // above 0: the old page fades; below: the new one comes
 int sel = 0, tab = 0, tab_next = 0;
@@ -274,7 +274,7 @@ float tab_turning = 0;                               // the same between the pag
 bool quit = false;
 Settings settings;
 std::unique_ptr<Job> job;
-enum Work { Unpacking, Voices } work;
+enum Work { Unpacking, Voices, Textures } work;
 std::string working, message_title, message;
 Screen after = Menu;                                 // where a message leads
 SDL_Process* game;
@@ -316,6 +316,11 @@ void take(const std::string& file) {
         job = std::make_unique<Job>();
         work = Voices; working = "Adding the Japanese voices";
         build_undub(*job, p);
+        turn(Working);
+    } else if (screen == Pack) {
+        job = std::make_unique<Job>();
+        work = Textures; working = "Adding the texture pack";
+        add_pack(*job, p);
         turn(Working);
     }
 }
@@ -372,6 +377,25 @@ void music_button() {                                // in the corner of every p
     spot(1160, 30, 80, 48, -1, Music);
 }
 
+const std::string& my_pack() {                       // looked for once a second: these pages ask at every frame
+    static std::string is;
+    static double at = -9;
+    if (now - at > 1) { at = now; is = own_pack(); }
+    return is;
+}
+std::string short_name(const std::string& folder) {  // its last part, not too long for a line
+    const std::filesystem::path p((const char8_t*)folder.c_str());
+    const auto n = (p.has_filename() ? p.filename() : p.parent_path().filename()).u8string();
+    std::string s(n.begin(), n.end());
+    if (s.size() > 44) { s.resize(41); while (!s.empty() && ((unsigned char)s.back() & 0xC0) == 0x80) s.pop_back(); if (!s.empty() && (unsigned char)s.back() >= 0xC0) s.pop_back(); s += "..."; }
+    return s;
+}
+// whether a setting's choice can be had: the voices need the patch, the textures their folder
+bool offered(const Setting& s, const std::string& value) {
+    if (!SDL_strcmp(s.name, "UNDUB")) return value == "0" || undub_ready();
+    if (!SDL_strcmp(s.name, "HDTEX")) return value == "0" || (value == "own" ? !my_pack().empty() : hd_ready());
+    return true;
+}
 struct Item { std::string name, note; std::function<void()> act; };
 std::vector<Item> menu() {
     std::vector<Item> m;
@@ -381,6 +405,8 @@ std::vector<Item> menu() {
     if (game_ready()) {
         m.push_back({"Japanese voices", undub_ready() ? (settings.get("UNDUB") == "1" ? "Ready, switched on" : "Ready, switched off") : "Needs the undub patch",
                      [] { if (undub_ready()) { settings.values["UNDUB"] = settings.get("UNDUB") == "1" ? "0" : "1"; settings.save(); } else turn(Undub); }});
+        const std::string own = my_pack();
+        m.push_back({"Texture pack", own.empty() ? "Add one of your own" : "Yours: " + short_name(own), [] { turn(Pack); }});
         m.push_back({"Unpack a disc again", "Replaces the unpacked game, not your saves", [] { turn(Disc); }});
     }
     m.push_back({"Quit", "", [] { quit = true; }});
@@ -393,12 +419,15 @@ std::vector<const Setting*> rows() {
 }
 void change(int by) {
     const Setting& s = *rows()[(size_t)sel];
-    if (!SDL_strcmp(s.name, "UNDUB") && !undub_ready()) return;
     const std::string v = settings.get(s.name);
     const int n = (int)s.choices.size();
     int i = -1;
     for (int k = 0; k < n; ++k) if (!SDL_strcasecmp(s.choices[(size_t)k].value, v.c_str())) i = k;
-    i = i < 0 ? 0 : (i + by + n) % n;
+    for (int k = 0; k < n; ++k) {                    // the next that can be had
+        i = i < 0 ? 0 : (i + by + n) % n;
+        if (offered(s, s.choices[(size_t)i].value)) break;
+    }
+    if (!offered(s, s.choices[(size_t)i].value)) return;
     settings.values[s.name] = s.choices[(size_t)i].value;
 }
 
@@ -422,9 +451,9 @@ void act(Act a) {
         if (back) turn(Title);
         break;
     }
-    case Disc: case Undub:
+    case Disc: case Undub: case Pack:
         if (a == Yes) pick();
-        if (back) turn(Menu, screen == Undub ? 2 : 0);
+        if (back) turn(Menu, screen == Undub ? 2 : screen == Pack ? 3 : 0);
         break;
     case Working:
         if (back && job) job->stop = true;
@@ -500,15 +529,30 @@ void draw_page() {
         button("B", "Esc", "Back", hx, hy, No);
         break;
     }
-    case Disc: case Undub: {
-        const bool d = screen == Disc;
-        heading(d ? "Your disc" : "Japanese voices");
-        ring(640, 318, 74, 2, kGrey, 0.8f); ring(640, 318, 70, 1, kGrey, 0.4f);        // a disc
-        ring(640, 318, 24, 1.5f, kGrey, 0.8f); ring(640, 318, 9, 1.5f, kGrey, 0.8f);
-        ring(640, 318, 48, 14, kWhite, 0.35f + 0.15f * (float)std::sin(now * 1.6));
+    case Disc: case Undub: case Pack: {
+        const bool d = screen == Disc, t = screen == Pack;
+        heading(d ? "Your disc" : t ? "Texture pack" : "Japanese voices");
+        if (t) {                                     // pictures, one behind the other
+            SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+            for (int k = 2; k >= 0; --k) {
+                const float x = 580 + 26.0f * (float)k - 26, y = 262 - 20.0f * (float)k + 20;
+                const SDL_FRect in{OX + x * S, OY + y * S, 120 * S, 90 * S}, out{in.x - 2 * S, in.y - 2 * S, in.w + 4 * S, in.h + 4 * S};
+                SDL_SetRenderDrawColor(ren, kGrey.r, kGrey.g, kGrey.b, (Uint8)((k ? 110 : 200) * page));
+                SDL_RenderFillRect(ren, &out);
+                SDL_SetRenderDrawColor(ren, 226, 226, 226, (Uint8)(255 * page));
+                SDL_RenderFillRect(ren, &in);
+            }
+            ring(614, 327, 24 + 1.5f * (float)std::sin(now * 1.6), 1.5f, kGrey, 0.6f); disc(614, 327, 7, kGrey, 0.6f);
+        } else {
+            ring(640, 318, 74, 2, kGrey, 0.8f); ring(640, 318, 70, 1, kGrey, 0.4f);        // a disc
+            ring(640, 318, 24, 1.5f, kGrey, 0.8f); ring(640, 318, 9, 1.5f, kGrey, 0.8f);
+            ring(640, 318, 48, 14, kWhite, 0.35f + 0.15f * (float)std::sin(now * 1.6));
+        }
         paragraph(20, d ? "Choose the image of your own The Last Story disc, or drop it on this window."
+                        : t ? "Unpack a texture pack made for Dolphin, then choose its folder, or drop it on this window."
                         : "Unpack the undub patch v1.2, then choose its folder, or drop it on this window.", 640, 452, 640, 29, kInk);
         paragraph(15, d ? "USA version, as a .wbfs, .iso or .rvz file. It is unpacked once, into about 5 GB next to this program. Your file is not changed."
+                        : t ? "The DDS version, for the USA disc or for all regions. The folder stays where it is and is not changed. Very large packs need a fast drive and a graphics card with plenty of memory."
                         : "The folder has \"PatchIt!\" and \"data\" in it. This takes about 2.5 GB. English stays one switch away.", 640, 526, 640, 22, kGrey);
         spot(400, 220, 480, 330, 0);
         button("A", "Enter", d ? "Choose file" : "Choose folder", hx, hy, Yes);
@@ -541,7 +585,7 @@ void draw_page() {
         const float step = 58, y0 = 214;
         for (size_t i = 0; i < r.size(); ++i) {
             const float y = y0 + step * (float)i;
-            const bool on = (int)i == sel, off = (!SDL_strcmp(r[i]->name, "UNDUB") && !undub_ready()) || (!SDL_strcmp(r[i]->name, "HDTEX") && !hd_ready());
+            const bool on = (int)i == sel, off = !offered(*r[i], settings.get(r[i]->name));
             std::string v = settings.get(r[i]->name), shown = v;
             for (const Choice& c : r[i]->choices) if (!SDL_strcasecmp(c.value, v.c_str())) shown = c.shown;
             if (on) { marker(262, y - 7); rule(250, 1030, y + 18, kGrey, 0.5f); }
@@ -754,7 +798,7 @@ int main(int argc, char** argv) {
         std::filesystem::current_path(std::filesystem::path((const char8_t*)base), e);
     }
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
-    SDL_SetAppMetadata("The Last Story SETUP", "65", nullptr);
+    SDL_SetAppMetadata("The Last Story SETUP", "66", nullptr);
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SETUP", SDL_GetError(), nullptr); return 1; }
     settings.load();
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
@@ -799,12 +843,17 @@ int main(int argc, char** argv) {
             job->thread.join();
             const bool stopped = job->stop;
             const std::string why = job->problem;
+            const size_t count = job->count;
             job.reset();
-            if (!why.empty()) say("That did not work", why, work == Unpacking ? Disc : Undub);
+            if (!why.empty()) say("That did not work", why, work == Unpacking ? Disc : work == Textures ? Pack : Undub);
             else if (stopped) turn(Menu);
             else {
                 if (work == Voices) { settings.values["UNDUB"] = "1"; settings.save(); }
-                turn(Menu);
+                if (work == Textures) {
+                    settings.values["HDTEX"] = "own";
+                    settings.save();
+                    say("Added", "Your texture pack is switched on: " + std::to_string(count) + " pictures. The settings, under Picture, switch it off or back to the one that came with the port.", Menu);
+                } else turn(Menu);
             }
         }
         mix_music(gone);

@@ -17,6 +17,7 @@ namespace fs = std::filesystem;
 
 namespace {
 const fs::path kGame = "game", kPart = "game.unpacking", kOld = "game.replaced";
+const fs::path kOwnPack = "texture-pack.txt";          // names the folder of the player's own textures (UTF-8)
 const fs::path kUndub = "undub", kReady = "title.ready";
 constexpr uint64_t kGameBytes = 5043092217ull;       // the unpacked disc's files, together
 constexpr uint32_t kMainCrc = 0x4eea8b72;            // of sys/main.dol, the program this port was made from
@@ -145,19 +146,57 @@ fs::path patch_in(const fs::path& dir) {
         if (fs::exists(i->path() / mark, e)) return i->path();
     return {};
 }
+// Windows' own tar: that of newer versions reads .7z as well
+bool unpack_archive(Job& job, const fs::path& archive, const fs::path& to) {
+    std::error_code e;
+    fs::create_directories(to, e);
+    const char* root = SDL_getenv("SystemRoot");
+    const std::string tar = root ? std::string(root) + "\\System32\\tar.exe" : "tar";
+    if (run({tar, "-xf", utf8(archive), "-C", utf8(to)}, job, nullptr) == 0) return true;
+    if (!job.stop) job.problem = "Windows could not unpack this file. Unpack it with 7-Zip, then choose the folder it makes.";
+    return false;
+}
+void texture_pack(Job& job, const fs::path& given) {
+    std::error_code e;
+    fs::path from = fs::absolute(given, e);
+    const fs::path mine = "texture-pack";              // where an archive is unpacked to
+    struct Cleaner { fs::path p; ~Cleaner() { std::error_code e; if (!p.empty()) fs::remove_all(p, e); } } cleaner;
+    if (!fs::is_directory(given, e)) {
+        if (fs::exists(mine, e)) { job.problem = "There is a texture-pack folder next to SETUP already. Move it away or delete it first, or choose a folder."; return; }
+        if (!room_for(fs::file_size(given, e) * 2)) { job.problem = "There is not enough room on this drive to unpack the pack."; return; }
+        cleaner.p = mine;
+        if (!unpack_archive(job, given, mine)) return;
+        from = mine;
+    }
+    size_t dds = 0, png = 0;
+    for (fs::recursive_directory_iterator i(from, fs::directory_options::skip_permission_denied | fs::directory_options::follow_directory_symlink, e), end; !e && i != end && !job.stop; i.increment(e)) {
+        const std::string n = utf8(i->path().filename());
+        if (!n.starts_with("tex1_")) continue;
+        std::string x = utf8(i->path().extension());
+        for (char& c : x) c = (char)SDL_tolower(c);
+        dds += x == ".dds" && n.find("_mip") == n.npos;
+        png += x == ".png";
+    }
+    if (job.stop) return;
+    if (!dds) {
+        job.problem = png ? "This pack has PNG pictures. The port reads the DDS version, which most packs offer as well."
+                          : "There are no Dolphin textures in here (files named tex1_... .dds). If it holds a .7z or .zip file, unpack that first.";
+        return;
+    }
+    std::ofstream f(kOwnPack, std::ios::binary);
+    f << utf8(from) << "\n";
+    if (!f.flush()) { job.problem = "texture-pack.txt could not be written. Is this folder read-only?"; return; }
+    cleaner.p.clear();
+    job.count = dds;
+    job.done = 1;
+}
 void undub(Job& job, const fs::path& given) {
     std::error_code e;
     const fs::path temp = "undub-temp";
     struct Cleaner { fs::path p; ~Cleaner() { std::error_code e; fs::remove_all(p, e); } } cleaner{temp};
     fs::path from = given;
     if (!fs::is_directory(given, e)) {               // a .7z: the tar of newer Windows can read it
-        fs::create_directories(temp, e);
-        const char* root = SDL_getenv("SystemRoot");
-        const std::string tar = root ? std::string(root) + "\\System32\\tar.exe" : "tar";
-        if (run({tar, "-xf", utf8(given), "-C", utf8(temp)}, job, nullptr) != 0) {
-            if (!job.stop) job.problem = "Windows could not unpack this file. Unpack it with 7-Zip, then choose the folder it makes.";
-            return;
-        }
+        if (!unpack_archive(job, given, temp)) return;
         from = temp;
     }
     job.done = 0.05f;
@@ -214,7 +253,7 @@ const std::vector<const char*> kPages = {"Picture", "Effects", "Controls", "Extr
 const std::vector<Setting> kSettings = {
     {"FPS", "Frame rate", "Draws extra frames between the game's own 30; its timing stays untouched. 120 is experimental: it needs a 120 Hz screen and a fast PC, and drops to 60 where the PC falls behind.", {{"60", "60"}, {"120", "120 (experimental)"}, {"30", "30, as on the Wii"}, {"native", "60 by the game itself (experimental)"}}, 0},
     {"SCALE", "Resolution", "Automatic matches your screen, up to 4K.", {{"0", "Automatic"}, {"1", "Wii"}, {"2", "1080p"}, {"3", "1440p"}, {"4", "4K"}}, 0},
-    {"HDTEX", "HD textures", "Matrix2525's HD GUI+ pack: sharper menus, text, maps, skies and more. Uses about 600 MB of graphics memory.", {{"1", "On"}, {"0", "Off"}}, 0},
+    {"HDTEX", "HD textures", "Matrix2525's HD GUI+ pack sharpens menus, text, maps, skies and more. Your own pack: add one under Texture pack in the menu; Matrix2525's fills in what it lacks.", {{"1", "Matrix2525's pack"}, {"own", "Your own pack"}, {"0", "Off"}}, 0},
     {"FULLSCREEN", "Full screen", "F11 also switches it while playing.", {{"0", "Off"}, {"1", "On"}}, 0},
     {"VSYNC", "Wait for the screen", "Holds each frame for the screen's refresh. Leave it off if the game slows down.", {{"0", "Off"}, {"1", "On"}}, 0},
 
@@ -290,6 +329,15 @@ bool Settings::save() const {
 bool game_ready() { std::error_code e; return fs::exists(kGame / "sys" / "main.dol", e); }
 bool undub_ready() { std::error_code e; return fs::exists(kUndub / "ready.txt", e); }
 bool hd_ready() { std::error_code e; return fs::is_directory("hdtextures", e); }
+std::string own_pack() {
+    std::ifstream f(kOwnPack);
+    std::string l;
+    std::getline(f, l);
+    if (l.starts_with("\xEF\xBB\xBF")) l.erase(0, 3);          // (saved by Notepad)
+    while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
+    std::error_code e;
+    return !l.empty() && fs::is_directory(fs::path((const char8_t*)l.c_str()), e) ? l : std::string();
+}
 
 std::string disc_problem(const fs::path& image) {
     std::ifstream f(image, std::ios::binary);
@@ -312,6 +360,12 @@ std::string disc_problem(const fs::path& image) {
 void unpack_disc(Job& job, const fs::path& image) {
     job.thread = std::thread([&job, image] {
         try { unpack(job, image); } catch (const std::exception& x) { job.problem = x.what(); }
+        job.finished = true;
+    });
+}
+void add_pack(Job& job, const fs::path& pack) {
+    job.thread = std::thread([&job, pack] {
+        try { texture_pack(job, pack); } catch (const std::exception& x) { job.problem = x.what(); }
         job.finished = true;
     });
 }
@@ -365,7 +419,8 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
     set("TLS_COPYRIGHT", s.get("COPYRIGHT"));
     set("TLS_BATTLESTART", s.get("BATTLESTART"));
     if (is("UNDUB", "1") && undub_ready()) set("WIIKIT_OVERLAY", "undub");
-    if (is("HDTEX", "1") && hd_ready()) set("WIIKIT_HDTEX", "hdtextures");
+    if (!is("HDTEX", "0") && hd_ready()) set("WIIKIT_HDTEX", "hdtextures");
+    if (is("HDTEX", "own") && !own_pack().empty()) set("WIIKIT_HDTEX_OWN", utf8(kOwnPack));
     if (is("FPS", "native")) {
         set("TLS_SLOWMO60", "1");
         set("TLS_COUNTERS60", utf8(fs::path("config") / "counters60.txt"));
