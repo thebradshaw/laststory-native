@@ -1,0 +1,435 @@
+// SETUP: checking and unpacking the disc image, the undub patch, settings.txt, and starting the game.
+#include "work.h"
+#include <SDL3/SDL.h>
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+namespace fs = std::filesystem;
+
+namespace {
+const fs::path kGame = "game", kPart = "game.unpacking", kOld = "game.replaced";
+const fs::path kUndub = "undub", kReady = "title.ready";
+constexpr uint64_t kGameBytes = 5043092217ull;       // the unpacked disc's files, together
+constexpr uint32_t kMainCrc = 0x4eea8b72;            // of sys/main.dol, the program this port was made from
+constexpr const char* kExe =
+#ifdef _WIN32
+    ".exe";
+#else
+    "";
+#endif
+
+std::string utf8(const fs::path& p) { auto s = p.u8string(); return {s.begin(), s.end()}; }
+
+// A file for a program's output. On Windows, SDL's own would let nobody read it while the program runs.
+SDL_IOStream* log_file(const char* name) {
+#ifdef _WIN32
+    const HANDLE h = CreateFileA(name, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return nullptr;
+    SDL_IOStreamInterface io;
+    SDL_INIT_INTERFACE(&io);
+    io.close = [](void* u) -> bool { return CloseHandle((HANDLE)u); };
+    SDL_IOStream* s = SDL_OpenIO(&io, h);
+    if (!s) { CloseHandle(h); return nullptr; }
+    SDL_SetPointerProperty(SDL_GetIOProperties(s), SDL_PROP_IOSTREAM_WINDOWS_HANDLE_POINTER, h);
+    return s;
+#else
+    return SDL_IOFromFile(name, "w");
+#endif
+}
+
+// Starts a program without a window of its own. SDL then calls every end of it a success (exit code 0), so on
+// Windows a handle is kept to ask the system; elsewhere no window would open anyway.
+#ifdef _WIN32
+std::map<SDL_Process*, HANDLE> handles;
+#endif
+SDL_Process* start(SDL_PropertiesID p) {
+#ifdef _WIN32
+    SDL_SetBooleanProperty(p, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
+    SDL_Process* proc = SDL_CreateProcessWithProperties(p);
+    if (proc) handles[proc] = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)SDL_GetNumberProperty(SDL_GetProcessProperties(proc), SDL_PROP_PROCESS_PID_NUMBER, 0));
+    return proc;
+#else
+    return SDL_CreateProcessWithProperties(p);
+#endif
+}
+
+uint32_t crc_of(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    std::vector<char> b((std::istreambuf_iterator<char>(f)), {});
+    return SDL_crc32(0, b.data(), b.size());
+}
+uint64_t bytes_in(const fs::path& dir) {
+    uint64_t n = 0;
+    std::error_code e;
+    for (fs::recursive_directory_iterator i(dir, e), end; !e && i != end; i.increment(e)) {
+        std::error_code x;
+        if (i->is_regular_file(x)) { const auto k = i->file_size(x); if (!x) n += k; }
+    }
+    return n;
+}
+
+// Runs a program without a window of its own; `while_running` is asked every so often. Its exit code, or -1.
+int run(const std::vector<std::string>& args, Job& job, void (*watch)(Job&), std::string* said = nullptr) {
+    std::vector<const char*> a;
+    for (const auto& s : args) a.push_back(s.c_str());
+    a.push_back(nullptr);
+    const SDL_PropertiesID p = SDL_CreateProperties();
+    SDL_SetPointerProperty(p, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void*)a.data());
+    SDL_IOStream* log = log_file("setup-log.txt");
+    if (log) {
+        SDL_SetNumberProperty(p, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_REDIRECT);
+        SDL_SetPointerProperty(p, SDL_PROP_PROCESS_CREATE_STDOUT_POINTER, log);
+        SDL_SetBooleanProperty(p, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
+    }
+    SDL_Process* proc = start(p);
+    SDL_DestroyProperties(p);
+    int code = -1;
+    if (!proc) {
+        if (said) *said = SDL_GetError();
+    } else {
+        for (int tick = 0; !has_ended(proc, code); ++tick) {
+            if (job.stop) { stop_program(proc); if (log) SDL_CloseIO(log); return -1; }
+            if (watch && tick % 10 == 0) watch(job);
+            SDL_Delay(50);
+        }
+        forget(proc);
+    }
+    if (log) SDL_CloseIO(log);
+    return code;
+}
+bool room_for(uint64_t bytes) {
+    std::error_code e;
+    const auto s = fs::space(".", e);
+    return e || s.available >= bytes;
+}
+void unpack(Job& job, const fs::path& image) {
+    std::error_code e;
+    fs::remove_all(kPart, e);                        // left by an unpacking that was cut off
+    if (!room_for(kGameBytes + (200u << 20))) { job.problem = "There is not enough room on this drive. Unpacking the disc takes about 5 GB."; return; }
+    std::string said;
+    const fs::path tool = fs::path("tools") / (std::string("nodtool") + kExe);
+    const int code = run({utf8(tool), "extract", utf8(image), utf8(kPart)}, job, [](Job& j) {
+        j.done = std::min(0.99f, (float)((double)bytes_in(kPart) / (double)kGameBytes));
+    }, &said);
+    if (job.stop) { fs::remove_all(kPart, e); return; }
+    if (code != 0 || !fs::exists(kPart / "sys" / "main.dol", e)) {
+        job.problem = said.empty() ? "The disc image could not be unpacked. It may be damaged. What the unpacker said is in setup-log.txt."
+                                   : "The unpacker could not be started: " + said;
+    } else if (crc_of(kPart / "sys" / "main.dol") != kMainCrc) {
+        job.problem = "This disc's program is not the one the port was made from. It needs an unchanged USA disc.";
+    }
+    if (!job.problem.empty()) { fs::remove_all(kPart, e); return; }
+    fs::remove_all(kOld, e);
+    if (fs::exists(kGame, e)) fs::rename(kGame, kOld, e);
+    fs::rename(kPart, kGame, e);
+    if (e) { job.problem = "The unpacked files could not be moved into place: " + e.message(); return; }
+    fs::remove_all(kOld, e);
+    job.done = 1;
+}
+
+// The patch's folder: the one given, or one just inside it.
+fs::path patch_in(const fs::path& dir) {
+    const fs::path mark = fs::path("data") / "UNDUB" / "files" / "sound" / "lastworld.brsar";
+    std::error_code e;
+    if (fs::exists(dir / mark, e)) return dir;
+    for (fs::directory_iterator i(dir, e), end; !e && i != end; i.increment(e))
+        if (fs::exists(i->path() / mark, e)) return i->path();
+    return {};
+}
+void undub(Job& job, const fs::path& given) {
+    std::error_code e;
+    const fs::path temp = "undub-temp";
+    struct Cleaner { fs::path p; ~Cleaner() { std::error_code e; fs::remove_all(p, e); } } cleaner{temp};
+    fs::path from = given;
+    if (!fs::is_directory(given, e)) {               // a .7z: the tar of newer Windows can read it
+        fs::create_directories(temp, e);
+        const char* root = SDL_getenv("SystemRoot");
+        const std::string tar = root ? std::string(root) + "\\System32\\tar.exe" : "tar";
+        if (run({tar, "-xf", utf8(given), "-C", utf8(temp)}, job, nullptr) != 0) {
+            if (!job.stop) job.problem = "Windows could not unpack this file. Unpack it with 7-Zip, then choose the folder it makes.";
+            return;
+        }
+        from = temp;
+    }
+    job.done = 0.05f;
+    const fs::path patch = patch_in(from);
+    if (patch.empty()) { job.problem = "This is not the undub patch: there is no data\\UNDUB in it. If it holds a .7z file, unpack that too."; return; }
+    const fs::path tool = patch / "tools" / "xdelta3.exe";
+    if (!fs::exists(tool, e)) { job.problem = "The patch's own tools\\xdelta3.exe is missing."; return; }
+    if (!room_for(2600ull << 20)) { job.problem = "There is not enough room on this drive. The Japanese voices take about 2.5 GB."; return; }
+
+    struct Step { fs::path from, to, base; uint64_t size; };
+    std::vector<Step> steps;
+    uint64_t total = 0;
+    auto add = [&](Step s) { total += s.size; steps.push_back(std::move(s)); };
+    const fs::path files = patch / "data" / "UNDUB" / "files";
+    for (const auto& f : fs::recursive_directory_iterator(files, e))
+        if (f.is_regular_file()) add({f.path(), kUndub / "files" / f.path().lexically_relative(files), {}, f.file_size()});
+    const std::pair<const char*, fs::path> deltas[] = {
+        {"movie", patch / "data" / "movie_xdelta"}, {"pack", patch / "data" / "pack_xdelta" / "NA"}, {"preload", patch / "data" / "preload_xdelta" / "NA"}};
+    for (const auto& [dir, at] : deltas)
+        for (const auto& f : fs::directory_iterator(at, e)) {
+            if (f.path().extension() != ".xdelta") continue;
+            const fs::path base = kGame / "files" / dir / f.path().stem();
+            std::error_code x;
+            const auto size = fs::file_size(base, x);
+            if (x) { job.problem = "The patch changes " + utf8(f.path().stem()) + ", which is not in the unpacked game."; return; }
+            add({f.path(), kUndub / "files" / dir / f.path().stem(), base, size});
+        }
+    fs::remove(kUndub / "ready.txt", e);
+    uint64_t done = 0;
+    for (const Step& s : steps) {
+        if (job.stop) return;
+        fs::create_directories(s.to.parent_path(), e);
+        if (s.base.empty()) {
+            fs::copy_file(s.from, s.to, fs::copy_options::overwrite_existing, e);
+            if (e) { job.problem = "Copying " + utf8(s.from.filename()) + " failed: " + e.message(); return; }
+        } else if (run({utf8(tool), "-d", "-f", "-s", utf8(s.base), utf8(s.from), utf8(s.to)}, job, nullptr) != 0) {
+            if (!job.stop) job.problem = "Patching " + utf8(s.to.filename()) + " failed. What the patcher said is in setup-log.txt.";
+            return;
+        }
+        done += s.size;
+        job.done = 0.05f + 0.94f * (float)((double)done / (double)total);
+    }
+    if (!fs::exists(kUndub / "files" / "pack" / "filesystem.pk", e) || !fs::exists(kUndub / "files" / "preload" / "boot.pk", e)) {
+        job.problem = "The patch is not complete: its texts are missing.";
+        return;
+    }
+    std::ofstream(kUndub / "ready.txt") << "complete\n";
+    job.done = 1;
+}
+}  // namespace
+
+// ---- settings ----------------------------------------------------------------------------------
+const std::vector<const char*> kPages = {"Picture", "Effects", "Controls", "Extras", "Testing"};
+const std::vector<Setting> kSettings = {
+    {"FPS", "Frame rate", "60 draws an extra frame between each two of the game's own 30. The game's timing stays untouched.", {{"60", "60"}, {"30", "30, as on the Wii"}, {"native", "60 by the game itself (experimental)"}}, 0},
+    {"SCALE", "Resolution", "Automatic matches your screen, up to 4K.", {{"0", "Automatic"}, {"1", "Wii"}, {"2", "1080p"}, {"3", "1440p"}, {"4", "4K"}}, 0},
+    {"FULLSCREEN", "Full screen", "F11 also switches it while playing.", {{"0", "Off"}, {"1", "On"}}, 0},
+    {"VSYNC", "Wait for the screen", "Holds each frame for the screen's refresh. Leave it off if the game slows down.", {{"0", "Off"}, {"1", "On"}}, 0},
+
+    {"BLOOM", "Bloom", "The glow around bright things.", {{"100", "100%, as on the Wii"}, {"75", "75%"}, {"50", "50%"}, {"25", "25%"}, {"0", "Off"}}, 1},
+    {"SHADOWS", "Shadows", "High always uses the detailed shadows, never the blocky simple ones.", {{"0", "As on the Wii"}, {"1", "High"}}, 1},
+    {"DOF", "Depth of field", "How blurred the distance is.", {{"1", "As on the Wii"}, {"soft", "A quarter"}}, 1},
+    {"GODRAYS", "Light shafts", "The rays through windows and cracks.", {{"1", "As on the Wii"}, {"half", "Half"}}, 1},
+    {"GRADING", "Color grading", "Off gives a less tinted picture.", {{"1", "As on the Wii"}, {"0", "Off"}}, 1},
+
+    {"CONFIRM", "Confirm button", "A: the bottom button confirms, as on Xbox. B: the right button does, as on the Wii.", {{"A", "A"}, {"B", "B"}}, 2},
+    {"ICONS", "Button pictures", "Which buttons the game's prompts and tutorials show.", {{"xbox", "Xbox"}, {"original", "Wii"}}, 2},
+    {"CROSSBOW", "Crossbow", "Which button fires while aiming. The other one looks closer.", {{"R", "RT fires"}, {"A", "A fires, as on the Wii"}}, 2},
+    {"AIM", "Aiming camera", "Smooth eases the camera into and out of aiming.", {{"smooth", "Smooth"}, {"original", "As on the Wii"}}, 2},
+
+    {"UNDUB", "Japanese voices", "Needs the undub patch: choose Japanese voices in the menu first.", {{"0", "Off"}, {"1", "On"}}, 3},
+    {"COPYRIGHT", "Title's copyright line", "Its size on the title screen.", {{"60", "Small"}, {"100", "As on the Wii"}, {"0", "Hidden"}}, 3},
+    {"BATTLESTART", "BATTLE START label", "Its size over the button.", {{"70", "Small"}, {"100", "As on the Wii"}}, 3},
+    {"STRAP", "Wrist strap screen", "The Wii's reminder before the title.", {{"0", "Off"}, {"1", "On"}}, 3},
+    {"LOADING", "Loading notice", "The notice while the game changes scenes.", {{"0", "Off"}, {"1", "On"}}, 3},
+
+    {"PROFILE", "Busy code in log.txt", "Lists what the game is busy with every 10 seconds. For finding slow spots.", {{"0", "Off"}, {"1", "On"}}, 4},
+    {"PRESENT", "Frame timing", "Old: the game's own timer, as in build 27.", {{"new", "New"}, {"old", "Old"}}, 4},
+    {"CAMERA", "In-between camera", "Old: as in build 36.", {{"game", "The game's"}, {"old", "Old"}}, 4},
+    {"PROJFIX", "Moving floor light", "Old: as in build 29.", {{"new", "New"}, {"old", "Old"}}, 4},
+    {"FLASHGUARD", "Hold back flashes", "Leaves out an in-between frame that flashes. Costs smoothness.", {{"0", "Off"}, {"1", "On"}}, 4},
+    {"FLASHFIX", "Repair flashes", "Build 45's repair. Dulls bright areas.", {{"0", "Off"}, {"1", "On"}}, 4},
+};
+
+void Settings::load() {
+    values.clear();
+    std::ifstream f("settings.txt");
+    for (std::string l; std::getline(f, l);) {
+        while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
+        if (const size_t eq = l.find('='); eq != std::string::npos && eq > 0 && l[0] != ';' && l[0] != '#') values[l.substr(0, eq)] = l.substr(eq + 1);
+    }
+}
+std::string Settings::get(const char* name) const {
+    if (auto i = values.find(name); i != values.end() && !i->second.empty()) return i->second;
+    for (const Setting& s : kSettings) if (!std::strcmp(s.name, name)) return s.choices[0].value;
+    return {};
+}
+void Settings::reset(int page) {
+    for (const Setting& s : kSettings) if (s.page == page) values[s.name] = s.choices[0].value;
+}
+bool Settings::save() const {
+    std::vector<std::string> lines;
+    auto left = values;
+    {
+        std::ifstream f("settings.txt");
+        for (std::string l; std::getline(f, l);) {
+            if (!l.empty() && l.back() == '\r') l.pop_back();
+            const size_t eq = l.find('=');
+            if (auto i = eq == std::string::npos ? left.end() : left.find(l.substr(0, eq)); i != left.end()) {
+                l = i->first + "=" + i->second;
+                left.erase(i);
+            }
+            lines.push_back(l);
+        }
+    }
+    for (const auto& [k, v] : left) lines.push_back(k + "=" + v);
+    {
+        std::ofstream f("settings.new", std::ios::binary);
+        for (const auto& l : lines) f << l << "\r\n";
+        if (!f.flush()) return false;
+    }
+    std::error_code e;
+    fs::rename("settings.new", "settings.txt", e);   // whole or not at all
+    return !e;
+}
+
+// ---- the disc ----------------------------------------------------------------------------------
+bool game_ready() { std::error_code e; return fs::exists(kGame / "sys" / "main.dol", e); }
+bool undub_ready() { std::error_code e; return fs::exists(kUndub / "ready.txt", e); }
+
+std::string disc_problem(const fs::path& image) {
+    std::ifstream f(image, std::ios::binary);
+    unsigned char h[0x60] = {};
+    if (!f || !f.read((char*)h, sizeof h)) return "This file could not be read.";
+    auto is = [&](const char* m, size_t n) { return !std::memcmp(h, m, n); };
+    if (is("PK", 2) || is("7z\xBC\xAF", 4) || is("Rar!", 4)) return "This is a compressed archive. Unpack it first, then choose the disc image inside.";
+    uint64_t at = 0;                                 // where the disc's own first bytes are
+    if (is("WBFS", 4)) at = 1ull << (h[8] & 31);
+    else if (is("RVZ\1", 4) || is("WIA\1", 4)) at = 0x58;
+    else if (is("CISO", 4)) at = 0x8000;
+    unsigned char d[0x20] = {};
+    f.seekg((std::streamoff)at);
+    if (!f.read((char*)d, sizeof d) || std::memcmp(d + 0x18, "\x5D\x1C\x9E\xA3", 4)) return "This is not a Wii disc image. It should be a .wbfs, .iso or .rvz file.";
+    const std::string id((const char*)d, 6);
+    if (id == "SLSEXJ") return {};
+    if (id.starts_with("SLS")) return "This is The Last Story from another region (" + id + "). The port needs the USA disc, SLSEXJ.";
+    return "This is a different game's disc. The port needs The Last Story, USA (SLSEXJ).";
+}
+void unpack_disc(Job& job, const fs::path& image) {
+    job.thread = std::thread([&job, image] {
+        try { unpack(job, image); } catch (const std::exception& x) { job.problem = x.what(); }
+        job.finished = true;
+    });
+}
+void build_undub(Job& job, const fs::path& patch) {
+    job.thread = std::thread([&job, patch] {
+        try { undub(job, patch); } catch (const std::exception& x) { job.problem = x.what(); }
+        job.finished = true;
+    });
+}
+
+// ---- starting the game: the same as 2-play.bat -------------------------------------------------
+SDL_Process* start_game(const Settings& s, const Window& at, std::string& problem) {
+    std::error_code e;
+    fs::create_directories("nand", e);
+    fs::remove(kReady, e);
+    // Shaders are kept per user, so a new copy of this folder keeps them.
+    const char* local = SDL_getenv("LOCALAPPDATA");
+    const std::string home = local ? local : ".";
+#ifdef _WIN32
+    const std::string cache = home + "\\TheLastStoryNative\\shadercache";
+#else
+    const std::string cache = home + "/TheLastStoryNative/shadercache";
+#endif
+    const fs::path sources = fs::path((const char8_t*)cache.c_str()) / "sources2";
+    fs::create_directories(sources, e);
+    for (fs::directory_iterator i(fs::path("shadercache") / "sources2", e), end; !e && i != end; i.increment(e))
+        if (i->path().extension() == ".src") { std::error_code x; fs::copy_file(i->path(), sources / i->path().filename(), fs::copy_options::update_existing, x); }
+
+    SDL_Environment* env = SDL_CreateEnvironment(true);
+    auto set = [&](const char* k, const std::string& v) { SDL_SetEnvironmentVariable(env, k, v.c_str(), true); };
+    auto is = [&](const char* k, const char* v) { return !SDL_strcasecmp(s.get(k).c_str(), v); };
+    set("TLS_FPSLOG", "1");
+    set("WIIKIT_PERF", "1");
+    if (is("STRAP", "1")) set("TLS_STRAP", "1");
+    if (is("LOADING", "1")) set("TLS_LOADING", "1");
+    if (is("PRESENT", "old")) set("WIIKIT_OLD_PRESENT", "1");
+    if (is("PROJFIX", "old")) set("WIIKIT_PROJFIX_OLD", "1");
+    if (is("CAMERA", "old")) set("WIIKIT_NOVIEW", "1");
+    if (!is("FLASHGUARD", "1")) set("WIIKIT_FLASHGUARD", "0");
+    if (is("FLASHFIX", "1")) set("WIIKIT_FLASHFIX", "1");
+    if (is("PROFILE", "1")) set("WIIKIT_PROFILE", "1");
+    if (is("AIM", "original")) set("TLS_AIM_RAW", "1");
+    if (is("ICONS", "xbox")) set("TLS_ICONS", is("CONFIRM", "B") ? "b" : "a");
+    if (is("CROSSBOW", "A")) set("TLS_CROSSBOW_A", "1");
+    if (is("SLOWMO", "1")) set("TLS_SLOWMO60", "1");
+    if (is("SHADOWS", "1")) set("TLS_SHADOWS_HQ", "1");
+    if (is("GRADING", "0")) set("TLS_NO_GRADING", "1");
+    if (is("DOF", "soft")) set("TLS_DOF_SOFT", "1");
+    if (is("GODRAYS", "half")) set("TLS_GODRAYS_HALF", "1");
+    if (!is("BLOOM", "100")) set("TLS_BLOOM", s.get("BLOOM"));
+    set("TLS_COPYRIGHT", s.get("COPYRIGHT"));
+    set("TLS_BATTLESTART", s.get("BATTLESTART"));
+    if (is("UNDUB", "1") && undub_ready()) set("WIIKIT_OVERLAY", "undub");
+    if (is("FPS", "native")) {
+        set("TLS_SLOWMO60", "1");
+        set("TLS_COUNTERS60", utf8(fs::path("config") / "counters60.txt"));
+        set("TLS_COUNTSURVEY", "survey.tsv");
+    }
+    set("WIIKIT_READY_FILE", utf8(kReady));          // the game makes it when its title screen is up
+
+    std::vector<std::string> a = {utf8(fs::path("bin") / (std::string("wiiboot") + kExe)), "game", "--symbols", utf8(fs::path("bin") / "symbols.tsv"),
+                                  "--nand", "nand", "--fonts", "fonts", "--keys", utf8(fs::path("config") / (is("CONFIRM", "B") ? "keys-confirm-b.txt" : "keys-confirm-a.txt")),
+                                  "--scale", s.get("SCALE"), "--shader-cache", cache};
+    if (at.fullscreen) a.push_back("--fullscreen");
+    else {
+        set("WIIKIT_WINDOW_AT", std::to_string(at.x) + "," + std::to_string(at.y));
+        a.push_back("--window");
+        a.push_back(std::to_string(at.w) + "x" + std::to_string(at.h));
+    }
+    if (is("FPS", "60")) a.push_back("--interpolate");
+    if (is("VSYNC", "1")) a.push_back("--vsync");
+    std::vector<const char*> args;
+    for (const auto& x : a) args.push_back(x.c_str());
+    args.push_back(nullptr);
+
+    const SDL_PropertiesID p = SDL_CreateProperties();
+    SDL_SetPointerProperty(p, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void*)args.data());
+    SDL_SetPointerProperty(p, SDL_PROP_PROCESS_CREATE_ENVIRONMENT_POINTER, env);
+    SDL_IOStream* log = log_file("log.txt");
+    if (log) {
+        SDL_SetNumberProperty(p, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER, SDL_PROCESS_STDIO_REDIRECT);
+        SDL_SetPointerProperty(p, SDL_PROP_PROCESS_CREATE_STDERR_POINTER, log);
+    }
+    SDL_Process* proc = start(p);
+    if (!proc) problem = std::string("The game could not be started: ") + SDL_GetError();
+    SDL_DestroyProperties(p);
+    SDL_DestroyEnvironment(env);
+    if (log) SDL_CloseIO(log);                       // the game has its own hold on it
+    return proc;
+}
+bool game_showing() {
+    std::error_code e;
+    if (!fs::exists(kReady, e)) return false;
+    fs::remove(kReady, e);
+    return true;
+}
+bool has_ended(SDL_Process* p, int& code) {
+    if (!SDL_WaitProcess(p, false, &code)) return false;
+#ifdef _WIN32
+    DWORD c = 0;
+    if (const HANDLE h = handles[p]; h && GetExitCodeProcess(h, &c)) code = (int)c;
+#endif
+    return true;
+}
+void forget(SDL_Process* p) {
+#ifdef _WIN32
+    if (const HANDLE h = handles[p]) CloseHandle(h);
+    handles.erase(p);
+#endif
+    SDL_DestroyProcess(p);
+}
+void stop_program(SDL_Process* p) {
+    SDL_KillProcess(p, true);
+    SDL_WaitProcess(p, true, nullptr);
+    forget(p);
+}
+uint64_t game_said() {
+    std::ifstream f("log.txt", std::ios::binary | std::ios::ate);      // (its size in the folder lags while it is open)
+    return f ? (uint64_t)f.tellg() : 0;
+}
+void keep_log(int start) {
+    std::error_code e;
+    fs::copy_file("log.txt", "log-stuck-" + std::to_string(start) + ".txt", fs::copy_options::overwrite_existing, e);
+}

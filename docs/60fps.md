@@ -725,3 +725,10 @@ Chris: base the pad on free Xbox controller art, and match the tutorial's style.
 - **No box.** Build 57 hid the painted Remote and Nunchuk with a panel. The pad now covers nearly the same area; what
   shows beside it (cord, stick ring, the Remote's edges: `painted()`) is filled from the nearest film on four sides.
 - Cost: about 0.2 ms a film frame, 0.12 s once at the start (on this slow CPU).
+
+## Build 59: SETUP
+
+The launcher, in setup/ (see its README). On the game's side only two things in wiikit's video.cpp: WIIKIT_WINDOW_AT
+puts the window where the launcher's is, WIIKIT_READY_FILE is made when the first pale picture shows.
+Its settings are 2-play.bat's; compared under Wine with a stand-in game that lists its arguments and environment:
+the same for the default settings, with everything changed, and for FPS=native.

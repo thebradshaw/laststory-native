@@ -854,7 +854,7 @@ index daf73d5..b65e9be 100644
  void hw_run_locked(const std::function<void()>& fn);   // run fn holding the hardware lock
  
 diff --git a/runtime/video.cpp b/runtime/video.cpp
-index 80d48fd..4ae8474 100644
+index 80d48fd..e7fd1df 100644
 --- a/runtime/video.cpp
 +++ b/runtime/video.cpp
 @@ -18,6 +18,7 @@
@@ -2468,7 +2468,7 @@ index 80d48fd..4ae8474 100644
 +                d = std::max(d, std::fabs(va->pos[c] - vb->pos[c]));
 +            }
 +        }
-     }
++    }
 +    float size = std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]});
 +    if (!(d <= 1.0f * size)) return false;                     // a jump (a particle born again): not lerped
 +    out.assign(b, b + len);
@@ -2520,7 +2520,7 @@ index 80d48fd..4ae8474 100644
 +    if (all || d.mode != ds.mode) {
 +        if (d.mode == 1) glEnable(GL_BLEND); else glDisable(GL_BLEND);
 +        if (d.mode == 2) glEnable(GL_COLOR_LOGIC_OP); else glDisable(GL_COLOR_LOGIC_OP);
-+    }
+     }
 +    if (d.mode == 1 && (all || ds.mode != 1 || d.eq != ds.eq)) glBlendEquation(d.eq);
 +    if (d.mode == 1 && (all || ds.mode != 1 || d.sf != ds.sf || d.df != ds.df)) glBlendFuncSeparate(d.sf, d.df, d.sf, d.df);
 +    if (d.mode == 2 && (all || ds.mode != 2 || d.eq != ds.eq)) glLogicOp(d.eq);
@@ -3675,7 +3675,7 @@ index 80d48fd..4ae8474 100644
              xf_lo = std::min<uint32_t>(xf_lo, a);
              xf_hi = std::max<uint32_t>(xf_hi, a + n);
              break;
-@@ -739,36 +3065,425 @@ void exec(const std::vector<uint8_t>& data) {
+@@ -739,34 +3065,423 @@ void exec(const std::vector<uint8_t>& data) {
          case VC_DRAW: {
              uint8_t prim = rd<uint8_t>(p), fl = rd<uint8_t>(p);
              uint32_t pieces = rd<uint32_t>(p);
@@ -3728,9 +3728,9 @@ index 80d48fd..4ae8474 100644
 +            rec_keep(p);
 +            interp_frame_end();
 +        }
-     }
- }
- 
++    }
++}
++
 +// The commands executed so far, up to p, into the current frame's record.
 +void rec_keep(const uint8_t* p) {
 +    if (p != rec_from) fr_cur.segs.push_back({rec_buf, rec_from, p});
@@ -4059,7 +4059,7 @@ index 80d48fd..4ae8474 100644
 +                    }
 +            }
 +        }
-+    }
+     }
 +    if (auto it = xfbs.find(shown); it != xfbs.end()) show_put(it->second);
 +    prev_shown = shown;
 +    tex_ups_cur.clear();
@@ -4104,11 +4104,9 @@ index 80d48fd..4ae8474 100644
 +    start_copies_kept.clear();
 +    glBlitNamedFramebuffer(efb_fbo, start_fbo, 0, 0, EFB_W * S, EFB_H * S, 0, 0, EFB_W * S, EFB_H * S,
 +                           GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT, GL_NEAREST);
-+}
-+
+ }
+ 
  // ---- presenting -----------------------------------------------------------------------------------
- uint32_t crc_table[256];
- uint32_t crc32(const uint8_t* p, size_t n, uint32_t c = 0xFFFFFFFFu) {
 @@ -862,6 +3577,7 @@ constexpr uint32_t kStick = 1u << 16;               // L up, down, left, right,
  std::vector<Binding> bindings;
  int keys_input = INPUT_MODE_AUTO;                        // the key file's Input
@@ -4228,7 +4226,7 @@ index 80d48fd..4ae8474 100644
          ClassicState& k = c[0];
          k.connected = true;
          k.buttons = cl & 0xFFFF;
-@@ -1275,18 +4031,143 @@ void update_pad() {
+@@ -1275,18 +4031,156 @@ void update_pad() {
          k.ry = dir(4) - dir(5);
          if (k.lx && k.ly) { k.lx *= 0.7071f; k.ly *= 0.7071f; }
          if (k.rx && k.ry) { k.rx *= 0.7071f; k.ry *= 0.7071f; }
@@ -4253,6 +4251,18 @@ index 80d48fd..4ae8474 100644
      for (int i = 0; i < 4; ++i) classic[i] = c[i];
  }
  
++
++// WIIKIT_READY_FILE: a file to make when the picture about to be shown is as bright as a pale title
++// screen, for a launcher that covers the window until then.
++void tell_when_bright(int w, int h) {
++    static const char* file = std::getenv("WIIKIT_READY_FILE");
++    if (!file || w <= 0 || h <= 0) return;
++    uint8_t c[4] = {};
++    glReadPixels(w / 2, h / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, c);
++    if (std::min({c[0], c[1], c[2]}) < 212) return;
++    if (std::FILE* f = std::fopen(file, "w")) std::fclose(f);
++    file = nullptr;
++}
 +
 +// The presenter's thread (see pres_on): its own context, shared with the renderer's, on the window.
 +void present_main(SDL_GLContext pctx) {
@@ -4328,6 +4338,7 @@ index 80d48fd..4ae8474 100644
 +                write_png(std::string(opt.dump_dir) + name, ww, wh, flip.data());
 +            }
 +        }
++        tell_when_bright(ww, wh);
 +        SDL_GL_SwapWindow(win);
 +        if (!timer) glFinish();                                  // back at the flip: the refresh's own time
 +        auto now = Clock::now();
@@ -4372,7 +4383,7 @@ index 80d48fd..4ae8474 100644
      ++cnt.presents;
      int ww = 0, wh = 0;
      SDL_GetWindowSizeInPixels(win, &ww, &wh);
-@@ -1295,10 +4176,22 @@ void present() {
+@@ -1295,10 +4189,22 @@ void present() {
      glColorMask(1, 1, 1, 1);
      glClearColor(0, 0, 0, 1);
      glClear(GL_COLOR_BUFFER_BIT);
@@ -4399,7 +4410,7 @@ index 80d48fd..4ae8474 100644
          Rect r = picture_rect((float)ww, (float)wh);
          int dx = (int)std::lround(r.x), dy = (int)std::lround(r.y);
          int dw = (int)std::lround(r.w), dh = (int)std::lround(r.h);
-@@ -1306,13 +4199,20 @@ void present() {
+@@ -1306,15 +4212,23 @@ void present() {
          glBlitNamedFramebuffer(copy_fbo, 0, 0, 0, t.w, t.h, dx, dy + dh, dx + dw, dy,   // top row first
                                 GL_COLOR_BUFFER_BIT, GL_LINEAR);
      }
@@ -4421,8 +4432,11 @@ index 80d48fd..4ae8474 100644
 +        std::snprintf(name, sizeof name, "/frame_%06llu_%06llu.png", (unsigned long long)cnt.presents, (unsigned long long)cnt.frames);
          write_png(std::string(opt.dump_dir) + name, ww, wh, flip.data());
      }
++    tell_when_bright(ww, wh);
      SDL_GL_SwapWindow(win);
-@@ -1337,6 +4237,23 @@ void setup() {
+ }
+ 
+@@ -1337,6 +4251,23 @@ void setup() {
      glNamedFramebufferTexture(efb_fbo, GL_DEPTH_ATTACHMENT, efb_dep, 0);
      if (glCheckNamedFramebufferStatus(efb_fbo, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
          rt_die("video: the EFB framebuffer is incomplete");
@@ -4446,7 +4460,7 @@ index 80d48fd..4ae8474 100644
      glCreateFramebuffers(1, &copy_fbo);
      glBindFramebuffer(GL_FRAMEBUFFER, efb_fbo);
      glClearColor(0, 0, 0, 1);
-@@ -1379,18 +4296,27 @@ void setup() {
+@@ -1379,18 +4310,27 @@ void setup() {
      }
      glBindVertexArray(vao);
  
@@ -4480,7 +4494,7 @@ index 80d48fd..4ae8474 100644
  }
  
  }  // namespace
-@@ -1454,15 +4380,19 @@ bool video_efb_read(std::vector<uint32_t>& argb, std::vector<uint32_t>& z) {
+@@ -1454,15 +4394,19 @@ bool video_efb_read(std::vector<uint32_t>& argb, std::vector<uint32_t>& z) {
  }
  
  bool video_copy_read(uint32_t addr, int w, int h, std::vector<uint8_t>& rgba) {
@@ -4504,7 +4518,7 @@ index 80d48fd..4ae8474 100644
      }
      if (wake) SDL_SignalSemaphore(wake);
      while (!rb_ready) {                              // taking interrupts meanwhile, as video_efb_read
-@@ -1504,6 +4434,42 @@ void video_retrace() {
+@@ -1504,6 +4448,42 @@ void video_retrace() {
      if (wake) SDL_SignalSemaphore(wake);
  }
  
@@ -4547,7 +4561,13 @@ index 80d48fd..4ae8474 100644
  // ---- the window --------------------------------------------------------------------------------
  void video_run(const char* title) {
      if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) rt_die("video: SDL_Init: %s", SDL_GetError());
-@@ -1524,8 +4490,11 @@ void video_run(const char* title) {
+@@ -1520,12 +4500,17 @@ void video_run(const char* title) {
+     SDL_WindowFlags wflags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
+     if (opt.fullscreen) wflags |= SDL_WINDOW_FULLSCREEN;
+     win = SDL_CreateWindow(title, w0, h0, wflags);
++    if (const char* e = std::getenv("WIIKIT_WINDOW_AT"))    // "x,y": where a launcher's window is
++        if (int x, y; win && std::sscanf(e, "%d,%d", &x, &y) == 2) SDL_SetWindowPosition(win, x, y);
+     if (!win) rt_die("video: SDL_CreateWindow: %s", SDL_GetError());
      SDL_GLContext ctx = SDL_GL_CreateContext(win);
      if (!ctx) rt_die("video: no OpenGL 4.5 context: %s", SDL_GetError());
      SDL_GL_MakeCurrent(win, ctx);
@@ -4560,7 +4580,7 @@ index 80d48fd..4ae8474 100644
      rt_log("video: %s, %s", (const char*)glGetString(GL_RENDERER), (const char*)glGetString(GL_VERSION));
      if (debug) {
          glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
-@@ -1544,8 +4513,26 @@ void video_run(const char* title) {
+@@ -1544,8 +4529,26 @@ void video_run(const char* title) {
      }
      rt_log("video: internal resolution x%d (EFB %d x %d)", S, EFB_W * S, EFB_H * S);
      setup();
@@ -4587,7 +4607,7 @@ index 80d48fd..4ae8474 100644
      uint64_t frames_then = 0;
      uint32_t seen = retraces.load();
      std::string base_title = title;
-@@ -1562,6 +4549,11 @@ void video_run(const char* title) {
+@@ -1562,6 +4565,11 @@ void video_run(const char* title) {
                   ((e.key.scancode == SDL_SCANCODE_RETURN || e.key.scancode == SDL_SCANCODE_KP_ENTER) &&
                    (e.key.mod & SDL_KMOD_ALT))))
                  SDL_SetWindowFullscreen(win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN));
@@ -4599,7 +4619,7 @@ index 80d48fd..4ae8474 100644
              // F12: the next frame's GX commands to a file (debugging, as WIIKIT_GXTRACE)
              if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F12 && !e.key.repeat)
                  gx_trace_next_frame();
-@@ -1579,13 +4571,45 @@ void video_run(const char* title) {
+@@ -1579,13 +4587,45 @@ void video_run(const char* title) {
                  if (SDL_ShowMessageBox(&box, &choice) && choice == 1) quit = true;
              }
          }
@@ -4645,7 +4665,7 @@ index 80d48fd..4ae8474 100644
              gx_report();
              std::fflush(stdout);
              std::_Exit(0);
-@@ -1604,16 +4628,59 @@ void video_run(const char* title) {
+@@ -1604,16 +4644,59 @@ void video_run(const char* title) {
          if (now - t_title >= std::chrono::seconds(1)) {
              double s = std::chrono::duration<double>(now - t_title).count();
              char buf[256];
@@ -4708,7 +4728,7 @@ index 80d48fd..4ae8474 100644
              frames_then = cnt.frames;
              t_title = now;
          }
-@@ -1626,28 +4693,79 @@ void video_run(const char* title) {
+@@ -1626,28 +4709,79 @@ void video_run(const char* title) {
                  c = std::move(q.front());
                  q.pop_front();
              }

@@ -55,3 +55,6 @@ pc-thelaststory (`licenses/pc-thelaststory-MIT.txt`: the tools and `docs/upstrea
 
 The Xbox pad in the tutorials' films (`tools/pad_art.h`) is made from a drawing by Kat21 in
 [controlleroverlays](https://github.com/datkat21/controlleroverlays) (GPL-3.0).
+
+The launcher (`setup/`) uses the fonts Cormorant SC and Jura (SIL Open Font License, texts in
+`setup/fonts`) and `stb_truetype.h` by Sean Barrett (public domain).

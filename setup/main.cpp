@@ -1,0 +1,731 @@
+// SETUP: the launcher. It walks the player from their own disc image to the game's title screen, in the
+// look of that screen: pale and empty, thin black letters, a small grey PUSH with rings, dust in the air.
+// The game opens behind it; when its title screen is up (as pale and empty), this one dissolves into it.
+// All that is drawn here is drawn by this program: it holds no pictures of the game's.
+#include "work.h"
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <random>
+#define STB_TRUETYPE_IMPLEMENTATION
+#define STBTT_STATIC
+#include "stb_truetype.h"
+
+extern "C" const unsigned char setup_serif[], setup_sans[];
+
+namespace {
+constexpr float kPi = 3.14159265f;
+struct Color { Uint8 r, g, b; };
+constexpr Color kInk{16, 13, 6}, kGrey{112, 112, 114}, kFaint{160, 160, 162}, kWhite{255, 255, 255};
+
+SDL_Window* window;
+SDL_Renderer* ren;
+float W, H, S = 1, OX, OY;                           // the window's pixels; the 1280x720 page on it: scale, corner
+float page = 1;                                      // how much of the page shows, 0 to 1
+double now;                                          // seconds
+
+// ---- textures made here ------------------------------------------------------------------------
+SDL_Texture* make(int w, int h, const std::function<std::array<float, 4>(float, float)>& at) {    // 0 to 255 each
+    std::vector<Uint8> px((size_t)w * h * 4);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            const auto c = at(x + 0.5f, y + 0.5f);
+            for (int i = 0; i < 4; ++i) px[((size_t)y * w + x) * 4 + i] = (Uint8)std::clamp(c[i] + 0.5f, 0.0f, 255.0f);
+        }
+    SDL_Texture* t = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, w, h);
+    SDL_UpdateTexture(t, nullptr, px.data(), w * 4);
+    SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+    return t;
+}
+SDL_Texture *paper, *dot, *grain[4];
+int paper_w, paper_h;
+void make_paper() {
+    if (paper && paper_w == (int)W && paper_h == (int)H) return;
+    if (paper) SDL_DestroyTexture(paper);
+    paper_w = (int)W; paper_h = (int)H;
+    std::minstd_rand rnd(1);
+    std::uniform_real_distribution<float> u(-0.5f, 0.5f);
+    paper = make(paper_w, paper_h, [&](float x, float y) {                     // the title screen's shading
+        const float a = std::fabs(x / W * 2 - 1), b = std::fabs(y / H * 2 - 1);
+        const float v = 220 - 24 * (std::pow(a, 6.0f) + std::pow(b, 6.0f)) - 52 * std::pow(a * b, 2.6f) + u(rnd);
+        return std::array<float, 4>{v, v, v, 255};
+    });
+    SDL_SetTextureBlendMode(paper, SDL_BLENDMODE_NONE);
+}
+void make_shapes() {
+    dot = make(256, 256, [](float x, float y) {
+        return std::array<float, 4>{255, 255, 255, 255 * std::clamp(126 - std::hypot(x - 128, y - 128), 0.0f, 1.0f)};
+    });
+    for (int k = 0; k < 4; ++k)                      // a grain of dust: lighter inside, a soft brown rim
+        grain[k] = make(48, 48, [k](float x, float y) {
+            const float dx = (x - 24) / (k == 3 ? 7 : 15), dy = (y - 24) / (k == 1 ? 11 : 17), t = std::atan2(dy, dx);
+            const float r = std::hypot(dx, dy) * (1 + 0.16f * std::sin(2 * t + k) + 0.1f * std::sin(3 * t + 2 * k));
+            const float in = std::clamp((0.8f - r) * 4, 0.0f, 1.0f), rim = std::exp(-std::pow((r - 0.85f) / 0.16f, 2.0f));
+            return std::array<float, 4>{150 + 95 * in, 140 + 103 * in, 112 + 126 * in, 255 * std::max(0.5f * in, 0.42f * rim)};
+        });
+}
+
+// ---- text --------------------------------------------------------------------------------------
+enum Font { Serif, Sans };
+stbtt_fontinfo fonts[2];
+struct Text { SDL_Texture* t; float w, base; int tw, th; double used; };
+std::map<std::string, Text> texts;
+const Text& text(Font f, float size, const std::string& s, float spacing = 0) {
+    const float px = std::max(4.0f, std::round(size * S * 4) / 4);
+    const std::string key = std::to_string(f) + "|" + std::to_string(px) + "|" + std::to_string(spacing) + "|" + s;
+    if (auto i = texts.find(key); i != texts.end()) { i->second.used = now; return i->second; }
+    if (texts.size() > 300)
+        std::erase_if(texts, [](const auto& i) {
+            if (now - i.second.used <= 2) return false;
+            SDL_DestroyTexture(i.second.t);
+            return true;
+        });
+    const float k = stbtt_ScaleForMappingEmToPixels(&fonts[f], px);
+    std::vector<Uint32> codes;
+    for (const char* p = s.c_str(); Uint32 c = SDL_StepUTF8(&p, nullptr);) codes.push_back(c);
+    int up, down, gap;
+    stbtt_GetFontVMetrics(&fonts[f], &up, &down, &gap);
+    float w = 0;
+    std::vector<float> at;
+    for (size_t i = 0; i < codes.size(); ++i) {
+        int adv, lsb;
+        stbtt_GetCodepointHMetrics(&fonts[f], (int)codes[i], &adv, &lsb);
+        at.push_back(w);
+        w += (float)adv * k + spacing * S;
+        if (i + 1 < codes.size()) w += k * (float)stbtt_GetCodepointKernAdvance(&fonts[f], (int)codes[i], (int)codes[i + 1]);
+    }
+    if (!codes.empty()) w -= spacing * S;
+    const int tw = std::max(1, (int)std::ceil(w) + 8), th = (int)std::ceil((float)(up - down) * k) + 8, base = (int)std::ceil((float)up * k) + 4;
+    std::vector<Uint8> a((size_t)tw * th);
+    for (size_t i = 0; i < codes.size(); ++i) {
+        const float x = at[i] + 4, fx = x - std::floor(x);
+        int x0, y0, x1, y1;
+        stbtt_GetCodepointBitmapBoxSubpixel(&fonts[f], (int)codes[i], k, k, fx, 0, &x0, &y0, &x1, &y1);
+        const int gw = x1 - x0, gh = y1 - y0;
+        if (gw <= 0 || gh <= 0) continue;
+        std::vector<Uint8> g((size_t)gw * gh);
+        stbtt_MakeCodepointBitmapSubpixel(&fonts[f], g.data(), gw, gh, gw, k, k, fx, 0, (int)codes[i]);
+        for (int y = 0; y < gh; ++y)
+            for (int c = 0; c < gw; ++c) {
+                const int px2 = (int)std::floor(x) + x0 + c, py = base + y0 + y;
+                if (px2 >= 0 && px2 < tw && py >= 0 && py < th) { Uint8& to = a[(size_t)py * tw + px2]; to = std::max(to, g[(size_t)y * gw + c]); }
+            }
+    }
+    Text t{make(tw, th, [&](float x, float y) { return std::array<float, 4>{255, 255, 255, (float)a[(size_t)y * tw + (size_t)x]}; }), w / S, (float)base, tw, th, now};
+    return texts[key] = t;
+}
+enum Align { Left, Mid, Right };
+float write(Font f, float size, const std::string& s, float x, float y, Color c, Align al = Mid, float alpha = 1, float spacing = 0) {    // y: the line it stands on
+    if (s.empty()) return 0;
+    const Text& t = text(f, size, s, spacing);
+    if (al == Mid) x -= t.w / 2;
+    if (al == Right) x -= t.w;
+    SDL_SetTextureColorMod(t.t, c.r, c.g, c.b);
+    SDL_SetTextureAlphaMod(t.t, (Uint8)(255 * std::clamp(alpha * page, 0.0f, 1.0f)));
+    const SDL_FRect to{std::round(OX + x * S) - 4, std::round(OY + y * S) - t.base, (float)t.tw, (float)t.th};
+    SDL_RenderTexture(ren, t.t, nullptr, &to);
+    return t.w;
+}
+// Over as many lines as it takes; returns how many.
+int paragraph(float size, const std::string& s, float x, float y, float wide, float line, Color c, float alpha = 1) {
+    std::string now_, word;
+    int n = 0;
+    auto put = [&] { write(Sans, size, now_, x, y + line * (float)n++, c, Mid, alpha); };
+    for (size_t i = 0; i <= s.size(); ++i) {
+        if (i < s.size() && s[i] != ' ') { word += s[i]; continue; }
+        const std::string more = now_.empty() ? word : now_ + " " + word;
+        if (!now_.empty() && text(Sans, size, more).w > wide) { put(); now_ = word; } else now_ = more;
+        word.clear();
+    }
+    if (!now_.empty()) put();
+    return n;
+}
+
+// ---- shapes ------------------------------------------------------------------------------------
+void ring(float x, float y, float r, float wide, Color c, float alpha, float part = 1);
+void disc(float x, float y, float r, Color c, float alpha) {
+    if (r < 8) return ring(x, y, r / 2, r, c, alpha);         // too small for the picture to stay round
+    SDL_SetTextureColorMod(dot, c.r, c.g, c.b);
+    SDL_SetTextureAlphaMod(dot, (Uint8)(255 * std::clamp(alpha * page, 0.0f, 1.0f)));
+    const float k = r * S * 128 / 126;
+    const SDL_FRect to{OX + x * S - k, OY + y * S - k, 2 * k, 2 * k};
+    SDL_RenderTexture(ren, dot, nullptr, &to);
+}
+// A ring, or a part of one from the top round to the right, with soft edges.
+void ring(float x, float y, float r, float wide, Color c, float alpha, float part) {
+    if (alpha <= 0 || part <= 0) return;
+    constexpr int N = 128;
+    const float soft = 0.75f / S, rs[4] = {r - wide / 2 - soft, r - wide / 2 + soft, r + wide / 2 - soft, r + wide / 2 + soft};
+    const float a = std::clamp(alpha * page, 0.0f, 1.0f);
+    std::vector<SDL_Vertex> v;
+    std::vector<int> id;
+    const int n = std::max(1, (int)std::ceil(N * part));
+    for (int i = 0; i <= n; ++i) {
+        const float t = 2 * kPi * part * (float)i / (float)n - kPi / 2;
+        for (int k = 0; k < 4; ++k) {
+            v.push_back({{OX + (x + rs[k] * std::cos(t)) * S, OY + (y + rs[k] * std::sin(t)) * S},
+                         {(float)c.r / 255, (float)c.g / 255, (float)c.b / 255, k == 0 || k == 3 ? 0 : a}, {0, 0}});
+            if (i < n && k < 3) { const int b = i * 4 + k; for (int q : {b, b + 1, b + 4, b + 1, b + 5, b + 4}) id.push_back(q); }
+        }
+    }
+    SDL_RenderGeometry(ren, nullptr, v.data(), (int)v.size(), id.data(), (int)id.size());
+}
+void rule(float x0, float x1, float y, Color c, float alpha) {                 // a line that fades out at its ends
+    const float a = std::clamp(alpha * page, 0.0f, 1.0f), h = std::max(1.0f, std::round(S)) / 2, m = (x0 + x1) / 2;
+    const float yy = std::round(OY + y * S) + h;
+    SDL_Vertex v[6];
+    int i = 0;
+    for (float x : {x0, m, x1})
+        for (float s : {-1.0f, 1.0f}) v[i++] = {{OX + x * S, yy + s * h}, {(float)c.r / 255, (float)c.g / 255, (float)c.b / 255, x == m ? a : 0}, {0, 0}};
+    const int id[] = {0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4};
+    SDL_RenderGeometry(ren, nullptr, v, 6, id, 12);
+}
+
+struct Mote { float x, y, r, vx, vy, turn, spin, a; int kind; };
+std::vector<Mote> motes;
+void make_motes() {
+    std::mt19937 g{std::random_device{}()};
+    std::uniform_real_distribution<float> u(0, 1);
+    for (int i = 0; i < 34; ++i)
+        motes.push_back({u(g), u(g), 2.5f + 7 * std::pow(u(g), 3.0f), (u(g) - 0.4f) * 0.012f, -0.004f - 0.012f * u(g), 360 * u(g), (u(g) - 0.5f) * 24, 0.35f + 0.5f * u(g), (int)(u(g) * 4) & 3});
+}
+void backdrop(float dt) {
+    const SDL_FRect all{0, 0, W, H};
+    SDL_RenderTexture(ren, paper, nullptr, &all);
+    for (Mote& m : motes) {
+        m.x += m.vx * dt; m.y += m.vy * dt; m.turn += m.spin * dt;
+        if (m.y < -0.03f) { m.y = 1.03f; }
+        if (m.x < -0.03f) m.x = 1.03f;
+        if (m.x > 1.03f) m.x = -0.03f;
+        const float r = m.r * S * 1.6f;
+        const SDL_FRect to{m.x * W - r, m.y * H - r, 2 * r, 2 * r};
+        SDL_SetTextureAlphaMod(grain[m.kind], (Uint8)(255 * m.a));
+        SDL_RenderTextureRotated(ren, grain[m.kind], nullptr, &to, m.turn, nullptr, SDL_FLIP_NONE);
+    }
+}
+
+// ---- what the player does ----------------------------------------------------------------------
+enum Act { None, Up, Down, Less, More, Yes, No, Before, Next, Reset };
+enum Device { Keys, Pad } device = Keys;
+struct Spot { SDL_FRect r; int item; Act act; };     // where the mouse can go on this page
+std::vector<Spot> spots;
+void spot(float x, float y, float w, float h, int item, Act act = Yes) { spots.push_back({{x, y, w, h}, item, act}); }
+
+void button(const char* pad, const char* key, const std::string& what, float& x, float y, Act act) {    // from the right to the left
+    const float w = text(Sans, 15, what).w;
+    const float x1 = x;
+    write(Sans, 15, what, x, y, kGrey, Right);
+    x -= w + 10;
+    if (device == Pad && SDL_strlen(pad) == 1) {
+        disc(x - 11, y - 5, 11, kGrey, 1);
+        write(Sans, 14, pad, x - 11, y, kWhite);
+        x -= 22;
+    } else {
+        const char* s = device == Pad ? pad : key;
+        const float kw = text(Sans, 13, s).w + 14;
+        for (int side = 0; side < 2; ++side) disc(side ? x - 11 : x - kw + 11, y - 5, 11, kGrey, 1);
+        SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(ren, kGrey.r, kGrey.g, kGrey.b, (Uint8)(255 * page));
+        const float a = std::round(OX + (x - kw + 11) * S), b = std::round(OX + (x - 11) * S);
+        const SDL_FRect mid{a, OY + (y - 16) * S, b - a, 22 * S};
+        if (b > a) SDL_RenderFillRect(ren, &mid);
+        write(Sans, 13, s, x - kw / 2, y - 0.5f, kWhite);
+        x -= kw;
+    }
+    spot(x - 8, y - 24, x1 - x + 16, 38, -1, act);
+    x -= 34;
+}
+
+enum Screen { Title, Menu, Disc, Working, Options, Undub, Message, Leaving, Playing };
+Screen screen = Title, next = Title;
+float turning = 0;                                   // above 0: the old page fades; below: the new one comes
+int sel = 0, tab = 0;
+bool quit = false;
+Settings settings;
+std::unique_ptr<Job> job;
+enum Work { Unpacking, Voices } work;
+std::string working, message_title, message;
+Screen after = Menu;                                 // where a message leads
+SDL_Process* game;
+float note;                                          // how much of "getting ready" shows
+double left_at;                                      // when the game was started
+int starts;                                          // of the game, for this Play
+bool dissolving;                                     // into the game
+bool uncover;                                        // the player would rather see the game now
+
+int next_sel;
+void turn(Screen s, int at = 0) { if (turning <= 0) { next = s; next_sel = at; turning = 1; } }
+void say(const std::string& title, const std::string& what, Screen then) { message_title = title; message = what; after = then; turn(Message); }
+
+// Files come from a dialog (answered on any thread), or are dropped on the window.
+std::mutex picked_lock;
+std::string picked;
+void on_pick(void*, const char* const* files, int) {
+    if (!files || !*files) return;
+    const std::lock_guard<std::mutex> l(picked_lock);
+    picked = *files;
+}
+void pick() {
+    static const SDL_DialogFileFilter discs[] = {{"Wii disc images", "wbfs;iso;rvz;wia;ciso"}, {"All files", "*"}};
+    if (screen == Disc) SDL_ShowOpenFileDialog(on_pick, nullptr, window, discs, 2, nullptr, false);
+    else SDL_ShowOpenFolderDialog(on_pick, nullptr, window, nullptr, false);
+}
+void take(const std::string& file) {
+    const std::filesystem::path p((const char8_t*)file.c_str());
+    if (screen == Disc) {
+        if (const std::string why = disc_problem(p); !why.empty()) return say("Not this one", why, Disc);
+        job = std::make_unique<Job>();
+        work = Unpacking; working = "Unpacking your disc";
+        unpack_disc(*job, p);
+        turn(Working);
+    } else if (screen == Undub) {
+        job = std::make_unique<Job>();
+        work = Voices; working = "Adding the Japanese voices";
+        build_undub(*job, p);
+        turn(Working);
+    }
+}
+
+struct Item { std::string name, note; std::function<void()> act; };
+std::vector<Item> menu() {
+    std::vector<Item> m;
+    if (game_ready()) m.push_back({"Play", "To the title screen", [] { left_at = 0; turn(Leaving); }});
+    else m.push_back({"Choose your disc", "The Last Story, USA", [] { turn(Disc); }});
+    m.push_back({"Settings", "Picture, effects, controls", [] { settings.load(); turn(Options); }});
+    if (game_ready()) {
+        m.push_back({"Japanese voices", undub_ready() ? (settings.get("UNDUB") == "1" ? "Ready, switched on" : "Ready, switched off") : "Needs the undub patch",
+                     [] { if (undub_ready()) { settings.values["UNDUB"] = settings.get("UNDUB") == "1" ? "0" : "1"; settings.save(); } else turn(Undub); }});
+        m.push_back({"Unpack a disc again", "Replaces the unpacked game, not your saves", [] { turn(Disc); }});
+    }
+    m.push_back({"Quit", "", [] { quit = true; }});
+    return m;
+}
+std::vector<const Setting*> rows() {
+    std::vector<const Setting*> r;
+    for (const Setting& s : kSettings) if (s.page == tab) r.push_back(&s);
+    return r;
+}
+void change(int by) {
+    const Setting& s = *rows()[(size_t)sel];
+    if (!SDL_strcmp(s.name, "UNDUB") && !undub_ready()) return;
+    const std::string v = settings.get(s.name);
+    const int n = (int)s.choices.size();
+    int i = -1;
+    for (int k = 0; k < n; ++k) if (!SDL_strcasecmp(s.choices[(size_t)k].value, v.c_str())) i = k;
+    i = i < 0 ? 0 : (i + by + n) % n;
+    settings.values[s.name] = s.choices[(size_t)i].value;
+}
+
+void act(Act a) {
+    if (a == None || turning > 0) return;
+    const bool back = a == No;
+    auto step = [&](int n) { if (a == Up) sel = (sel + n - 1) % n; if (a == Down) sel = (sel + 1) % n; };
+    switch (screen) {
+    case Title:
+        if (a == Yes) { if (game_ready()) turn(Menu); else turn(Disc); }
+        if (back) quit = true;
+        break;
+    case Menu: {
+        const auto m = menu();
+        step((int)m.size());
+        if (a == Yes) m[(size_t)sel].act();
+        if (back) turn(Title);
+        break;
+    }
+    case Disc: case Undub:
+        if (a == Yes) pick();
+        if (back) turn(Menu, screen == Undub ? 2 : 0);
+        break;
+    case Working:
+        if (back && job) job->stop = true;
+        break;
+    case Options:
+        step((int)rows().size());
+        if (a == Less) change(-1);
+        if (a == More || a == Yes) change(1);
+        if (a == Before || a == Next) { tab = (tab + (a == Next ? 1 : (int)kPages.size() - 1)) % (int)kPages.size(); sel = 0; }
+        if (a == Reset) settings.reset(tab);
+        if (back) {
+            if (!settings.save()) say("Not saved", "settings.txt could not be written. Is this folder read-only?", Menu);
+            else turn(Menu, 1);
+        }
+        break;
+    case Message:
+        if (a == Yes || back) turn(after);
+        break;
+    case Leaving: uncover = game && now - left_at > 3; break;
+    default: break;
+    }
+}
+
+// ---- the pages ---------------------------------------------------------------------------------
+void push(float x, float y, const char* word) {      // the title screen's PUSH, with its rings going out
+    write(Sans, 13, word, x, y - 25, kGrey, Mid, 1, 2.5f);
+    for (int i = 0; i < 2; ++i) {
+        const float t = (float)std::fmod(now / 2.4 + i * 0.5, 1.0);
+        ring(x, y, 13 + 22 * t, 2.2f, kWhite, 0.95f * (1 - t) * std::min(1.0f, t * 6));
+    }
+    disc(x, y, 14, kGrey, 0.85f);
+    ring(x, y, 10.5f, 1, kWhite, 0.7f);
+    if (device == Pad) write(Sans, 14, "A", x, y + 5, kWhite);
+    else disc(x, y, 4, kWhite, 0.9f);
+}
+void heading(const std::string& s) {
+    write(Serif, 46, s, 640, 122, kInk, Mid, 1, 1.5f);
+    rule(340, 940, 146, kGrey, 0.6f);
+}
+void marker(float x, float y) {                      // the chosen line's small ring
+    const float t = (float)std::fmod(now / 1.8, 1.0);
+    ring(x, y, 5 + 8 * t, 1.6f, kWhite, 0.95f * (1 - t));
+    disc(x, y, 4.5f, kGrey, 1);
+}
+void draw_page() {
+    float hx = 1216;
+    const float hy = 676;
+    switch (screen) {
+    case Title: {
+        const float w = text(Serif, 34, "THE LAST STORY", 1).w;
+        write(Serif, 34, "THE LAST STORY", 640, 316, kGrey, Mid, 1, 1);
+        rule(640 - w / 2 - 40, 640 + w / 2 + 40, 332, kGrey, 0.5f);
+        write(Serif, 78, "SETUP", 640, 396, kInk, Mid, 1, 5);
+        push(640, 512, "PUSH");
+        write(Sans, 14, "An unofficial PC port. It needs your own USA disc.", 640, 640, kGrey);
+        spot(0, 0, 1280, 720, 0);
+        break;
+    }
+    case Menu: {
+        heading("Setup");
+        const auto m = menu();
+        const float step = 74, y0 = 392 - step * (float)(m.size() - 1) / 2;
+        for (size_t i = 0; i < m.size(); ++i) {
+            const float y = y0 + step * (float)i;
+            const bool on = (int)i == sel;
+            const float w = write(Serif, 34, m[i].name, 640, y, on ? kInk : kGrey);
+            if (on) { marker(640 - w / 2 - 30, y - 10); write(Sans, 14, m[i].note, 640, y + 22, kGrey); }
+            spot(340, y - 38, 600, step, (int)i);
+        }
+        button("A", "Enter", "Select", hx, hy, Yes);
+        button("B", "Esc", "Back", hx, hy, No);
+        break;
+    }
+    case Disc: case Undub: {
+        const bool d = screen == Disc;
+        heading(d ? "Your disc" : "Japanese voices");
+        ring(640, 318, 74, 2, kGrey, 0.8f); ring(640, 318, 70, 1, kGrey, 0.4f);        // a disc
+        ring(640, 318, 24, 1.5f, kGrey, 0.8f); ring(640, 318, 9, 1.5f, kGrey, 0.8f);
+        ring(640, 318, 48, 14, kWhite, 0.35f + 0.15f * (float)std::sin(now * 1.6));
+        paragraph(20, d ? "Choose the image of your own The Last Story disc, or drop it on this window."
+                        : "Unpack the undub patch v1.2, then choose its folder, or drop it on this window.", 640, 452, 640, 29, kInk);
+        paragraph(15, d ? "USA version, as a .wbfs, .iso or .rvz file. It is unpacked once, into about 5 GB next to this program. Your file is not changed."
+                        : "The folder has \"PatchIt!\" and \"data\" in it. This takes about 2.5 GB. English stays one switch away.", 640, 526, 640, 22, kGrey);
+        spot(400, 220, 480, 330, 0);
+        button("A", "Enter", d ? "Choose file" : "Choose folder", hx, hy, Yes);
+        button("B", "Esc", "Back", hx, hy, No);
+        break;
+    }
+    case Working: {
+        heading(working);
+        const float k = job ? job->done.load() : 1;
+        ring(640, 372, 96, 1.5f, kGrey, 0.35f);
+        ring(640, 372, 96, 5, kInk, 0.9f, k);
+        for (int i = 0; i < 2; ++i) { const float t = (float)std::fmod(now / 3 + i * 0.5, 1.0); ring(640, 372, 100 + 46 * t, 2, kWhite, 0.9f * (1 - t) * std::min(1.0f, t * 6)); }
+        write(Serif, 52, std::to_string((int)(k * 100)) + "%", 640, 389, kInk);
+        paragraph(15, job && job->stop ? "Stopping..." : "This takes a few minutes, once. You can use your PC meanwhile.", 640, 552, 700, 22, kGrey);
+        button("B", "Esc", "Stop", hx, hy, No);
+        break;
+    }
+    case Options: {
+        const float each = 170, x0 = 640 - each * (float)(kPages.size() - 1) / 2;
+        for (size_t i = 0; i < kPages.size(); ++i) {
+            const float x = x0 + each * (float)i;
+            const bool on = (int)i == tab;
+            write(Serif, 32, kPages[i], x, 112, on ? kInk : kFaint);
+            if (on) rule(x - 80, x + 80, 126, kInk, 0.9f);
+            spot(x - each / 2, 76, each, 60, 100 + (int)i);
+        }
+        const auto r = rows();
+        const float step = 58, y0 = 214;
+        for (size_t i = 0; i < r.size(); ++i) {
+            const float y = y0 + step * (float)i;
+            const bool on = (int)i == sel, off = !SDL_strcmp(r[i]->name, "UNDUB") && !undub_ready();
+            std::string v = settings.get(r[i]->name), shown = v;
+            for (const Choice& c : r[i]->choices) if (!SDL_strcasecmp(c.value, v.c_str())) shown = c.shown;
+            if (on) { marker(262, y - 7); rule(250, 1030, y + 18, kGrey, 0.5f); }
+            write(Sans, 21, r[i]->title, 290, y, on ? kInk : kGrey, Left);
+            write(Sans, 21, off ? "Off" : shown, 830, y, off ? kFaint : on ? kInk : kGrey);
+            if (on && !off) { write(Sans, 24, "<", 652, y + 1, kGrey); write(Sans, 24, ">", 1008, y + 1, kGrey); }
+            spot(250, y - 34, 780, step, (int)i, None);
+            spot(620, y - 34, 90, step, (int)i, Less);
+            spot(710, y - 34, 320, step, (int)i, More);
+        }
+        if (sel < (int)r.size()) paragraph(16, r[(size_t)sel]->help, 640, 600, 860, 22, kGrey);
+        button("B", "Esc", "Save", hx, hy, No);
+        button("X", "R", "Defaults", hx, hy, Reset);
+        button("RB", "E", "Next page", hx, hy, Next);
+        button("LB", "Q", "Previous", hx, hy, Before);
+        break;
+    }
+    case Message:
+        heading(message_title);
+        paragraph(20, message, 640, 330, 720, 31, kInk);
+        push(640, 536, "OK");
+        spot(0, 160, 1280, 560, 0);
+        break;
+    case Leaving: {                                  // empty, as the title screen at first; a note if it takes long
+        const float was = page;
+        page = std::min(page, note);
+        if (page > 0) {
+            for (int i = 0; i < 2; ++i) { const float t = (float)std::fmod(now / 2.4 + i * 0.5, 1.0); ring(640, 512, 6 + 26 * t, 2.2f, kWhite, 0.95f * (1 - t) * std::min(1.0f, t * 6)); }
+            disc(640, 512, 5, kGrey, 0.85f);
+            write(Sans, 15, "Getting ready. The first start takes longer.", 640, 580, kGrey);
+        }
+        page = was;
+        spot(0, 0, 1280, 720, 0);
+        break;
+    }
+    default: break;
+    }
+}
+
+// ---- into the game -----------------------------------------------------------------------------
+void leave() {
+    if (!game) {
+        std::string why;
+        ::Window at{};
+        at.fullscreen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) || settings.get("FULLSCREEN") == "1";
+        SDL_GetWindowPosition(window, &at.x, &at.y);
+        SDL_GetWindowSize(window, &at.w, &at.h);
+        game = start_game(settings, at, why);
+        if (!game) { starts = 0; return say("Not started", why, Menu); }
+        SDL_QuitSubSystem(SDL_INIT_GAMEPAD);         // the pad is the game's now
+        SDL_SetWindowAlwaysOnTop(window, true);      // the game's window opens behind this one
+        left_at = now;
+        if (!starts++) note = 0;
+    }
+    int code = 0;
+    if (has_ended(game, code)) {
+        forget(game);
+        game = nullptr;
+        starts = 0;
+        SDL_SetWindowAlwaysOnTop(window, false);
+        SDL_SetWindowOpacity(window, 1);
+        if (screen == Playing) SDL_ShowWindow(window);
+        if (code == 0) { quit = true; return; }
+        SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+        screen = Leaving;
+        page = 0;
+        say("The game stopped", "It ended with an error (" + std::to_string(code) + "). What it said is in log.txt, next to this program. Please send that file.", Menu);
+        return;
+    }
+    if (screen == Playing) return;
+    // Now and then the game stops dead in its first frames. Its log, which gets lines every second, goes
+    // quiet then: it is started again.
+    static double heard = 0, looked = 0;
+    static uint64_t size = 0;
+    if (heard < left_at) heard = left_at;
+    if (now - looked > 1) {
+        looked = now;
+        if (const uint64_t n = game_said(); n != size) { size = n; heard = now; }
+        if (now - heard > 45 && starts < 4) {
+            stop_program(game);
+            game = nullptr;
+            keep_log(starts);
+            return;                                  // the next frame starts it
+        }
+    }
+    static double up = 0;
+    dissolving = up > 0;
+    if (up <= 0 && (game_showing() || uncover || now - left_at > 180)) up = now;
+    note = up > 0 ? note - 0.08f : std::max(note, std::clamp((float)(now - left_at - 4), 0.0f, 1.0f));
+    if (up > 0) {
+        const float k = (float)std::clamp((now - up - 0.25) / 0.9, 0.0, 1.0);
+        SDL_SetWindowOpacity(window, 1 - k * k * (3 - 2 * k));
+        if (k >= 1) { SDL_SetWindowAlwaysOnTop(window, false); SDL_HideWindow(window); screen = Playing; up = 0; uncover = false; starts = 0; }
+    }
+}
+
+void measure() {
+    int w, h;
+    SDL_GetRenderOutputSize(ren, &w, &h);
+    W = (float)std::max(w, 16); H = (float)std::max(h, 16);
+    S = std::min(W / 1280, H / 720);
+    OX = (W - 1280 * S) / 2; OY = (H - 720 * S) / 2;
+    make_paper();
+}
+void mouse(float mx, float my, bool click) {
+    device = Keys;
+    const float d = SDL_GetWindowPixelDensity(window), x = (mx * d - OX) / S, y = (my * d - OY) / S;
+    const Spot* hit = nullptr;
+    for (const Spot& s : spots) if (x >= s.r.x && x < s.r.x + s.r.w && y >= s.r.y && y < s.r.y + s.r.h) hit = &s;    // the last drawn wins
+    if (!hit || turning > 0) return;
+    const Spot s = *hit;
+    if (s.item >= 100) { if (click) { tab = s.item - 100; sel = 0; } return; }
+    if (s.item >= 0) sel = s.item;
+    if (click) act(s.act);
+}
+void event(const SDL_Event& e) {
+    static int held_x, held_y;
+    switch (e.type) {
+    case SDL_EVENT_QUIT: quit = true; break;
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+        if (screen != Leaving && screen != Playing) quit = true;
+        break;
+    case SDL_EVENT_GAMEPAD_ADDED: SDL_OpenGamepad(e.gdevice.which); break;
+    case SDL_EVENT_MOUSE_MOTION: mouse(e.motion.x, e.motion.y, false); break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN: if (e.button.button == SDL_BUTTON_LEFT) mouse(e.button.x, e.button.y, true); break;
+    case SDL_EVENT_DROP_FILE: if (e.drop.data && turning <= 0) take(e.drop.data); break;
+    case SDL_EVENT_KEY_DOWN:
+        device = Keys;
+        switch (e.key.key) {
+        case SDLK_UP: act(Up); break;
+        case SDLK_DOWN: act(Down); break;
+        case SDLK_LEFT: act(Less); break;
+        case SDLK_RIGHT: act(More); break;
+        case SDLK_RETURN: case SDLK_SPACE:
+            if (e.key.repeat) break;
+            if (e.key.mod & SDL_KMOD_ALT) SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)); else act(Yes);
+            break;
+        case SDLK_ESCAPE: case SDLK_BACKSPACE: if (!e.key.repeat) act(No); break;
+        case SDLK_Q: act(Before); break;
+        case SDLK_E: act(Next); break;
+        case SDLK_R: act(Reset); break;
+        case SDLK_F11: SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)); break;
+        default: break;
+        }
+        break;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        device = Pad;
+        switch (e.gbutton.button) {
+        case SDL_GAMEPAD_BUTTON_SOUTH: case SDL_GAMEPAD_BUTTON_START: act(Yes); break;
+        case SDL_GAMEPAD_BUTTON_EAST: act(No); break;
+        case SDL_GAMEPAD_BUTTON_WEST: act(Reset); break;
+        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: act(Before); break;
+        case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: act(Next); break;
+        case SDL_GAMEPAD_BUTTON_DPAD_UP: act(Up); break;
+        case SDL_GAMEPAD_BUTTON_DPAD_DOWN: act(Down); break;
+        case SDL_GAMEPAD_BUTTON_DPAD_LEFT: act(Less); break;
+        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: act(More); break;
+        default: break;
+        }
+        break;
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
+        const bool x = e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX, y = e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY;
+        if (!x && !y) break;
+        int& held = x ? held_x : held_y;
+        const int to = e.gaxis.value > 18000 ? 1 : e.gaxis.value < -18000 ? -1 : std::abs(e.gaxis.value) < 9000 ? 0 : held;
+        if (to && to != held) { device = Pad; act(x ? (to > 0 ? More : Less) : to > 0 ? Down : Up); }
+        held = to;
+        break;
+    }
+    default: break;
+    }
+}
+
+// For trying it without a player: SETUP_SCRIPT is "seconds:key ..." (names as SDL has them, or a file to
+// drop), and SETUP_SHOTS a folder that gets a picture just before each of them.
+struct Script { double at; std::string key; };
+std::vector<Script> script;
+void read_script() {
+    if (const char* s = SDL_getenv("SETUP_SCRIPT"))
+        for (std::string all = std::string(s) + ";", l; !all.empty(); all.erase(0, all.find(';') + 1))
+            if (l = all.substr(0, all.find(';')); l.find(':') != std::string::npos) script.push_back({SDL_atof(l.c_str()), l.substr(l.find(':') + 1)});
+}
+void run_script() {
+    if (script.empty() || now < script[0].at) return;
+    static int n;
+    if (const char* dir = SDL_getenv("SETUP_SHOTS"); dir && W > 16)
+        if (SDL_Surface* s = SDL_RenderReadPixels(ren, nullptr)) { SDL_SaveBMP(s, (std::string(dir) + "/" + std::to_string(100 + n++) + ".bmp").c_str()); SDL_DestroySurface(s); }
+    const std::string k = script[0].key;
+    script.erase(script.begin());
+    SDL_Event e{};
+    if (k == "quit") { quit = true; return; }
+    if (k.starts_with("pad")) { e.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN; e.gbutton.button = (Uint8)SDL_GetGamepadButtonFromString(k.c_str() + 3); event(e); }
+    else if (k.starts_with("drop")) { e.type = SDL_EVENT_DROP_FILE; e.drop.data = k.c_str() + 4; event(e); }
+    else if (const SDL_Keycode c = SDL_GetKeyFromName(k.c_str())) { e.type = SDL_EVENT_KEY_DOWN; e.key.key = c; event(e); }
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (const char* base = SDL_GetBasePath()) {      // its own folder, wherever it is started from
+        std::error_code e;
+        std::filesystem::current_path(std::filesystem::path((const char8_t*)base), e);
+    }
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
+    SDL_SetAppMetadata("The Last Story SETUP", "59", nullptr);
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SETUP", SDL_GetError(), nullptr); return 1; }
+    settings.load();
+    SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
+    if (settings.get("FULLSCREEN") == "1") flags |= SDL_WINDOW_FULLSCREEN;
+    if (!SDL_CreateWindowAndRenderer("The Last Story", 1280, 720, flags, &window, &ren)) {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SETUP", SDL_GetError(), nullptr);
+        return 1;
+    }
+    SDL_SetWindowMinimumSize(window, 640, 360);
+    if (!SDL_SetRenderVSync(ren, 1)) SDL_Log("no vsync: %s", SDL_GetError());
+    stbtt_InitFont(&fonts[Serif], setup_serif, 0);
+    stbtt_InitFont(&fonts[Sans], setup_sans, 0);
+    make_shapes();
+    make_motes();
+    measure();
+    read_script();
+    SDL_ShowWindow(window);
+    if (argc > 1) { screen = Disc; take(argv[1]); }  // a disc image dropped on the program itself
+
+    double last = 0;
+    float white = 1;                                 // it starts from white
+    while (!quit) {
+        const Uint64 t0 = SDL_GetTicksNS();
+        now = (double)t0 / 1e9;
+        const float dt = (float)std::min(now - last, 0.1);
+        last = now;
+        for (SDL_Event e; SDL_PollEvent(&e);) event(e);
+        run_script();
+        {
+            std::string f;
+            { const std::lock_guard<std::mutex> l(picked_lock); f.swap(picked); }
+            if (!f.empty()) take(f);
+        }
+        if (turning > 0 && (turning -= dt / 0.22f) <= 0) { screen = next; sel = next_sel; turning = -1; spots.clear(); }
+        else if (turning < 0) turning = std::min(0.0f, turning + dt / 0.35f);
+        page = turning > 0 ? turning : 1 + turning;
+        if (screen == Working && turning == 0 && job && job->finished) {
+            job->thread.join();
+            const bool stopped = job->stop;
+            const std::string why = job->problem;
+            job.reset();
+            if (!why.empty()) say("That did not work", why, work == Unpacking ? Disc : Undub);
+            else if (stopped) turn(Menu);
+            else {
+                if (work == Voices) { settings.values["UNDUB"] = "1"; settings.save(); }
+                turn(Menu);
+            }
+        }
+        if (screen == Playing) { leave(); SDL_Delay(100); continue; }
+        measure();
+        spots.clear();
+        backdrop(dt);
+        draw_page();
+        if (white > 0) {
+            white = std::max(0.0f, white - dt / 1.2f);
+            SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+            SDL_SetRenderDrawColor(ren, 255, 255, 255, (Uint8)(255 * white));
+            SDL_RenderFillRect(ren, nullptr);
+        }
+        SDL_RenderPresent(ren);
+        if (screen == Leaving && turning == 0) leave();
+        // While the game loads behind it, the processor is the game's: half the frames, or far fewer where
+        // drawing is slow.
+        const Uint64 took = SDL_GetTicksNS() - t0;
+        if (game && !dissolving) SDL_DelayNS(took > 25000000 ? std::min<Uint64>(took * 8, 1000000000) : 33000000 - std::min<Uint64>(took, 32000000));
+        else if (took < 4000000) SDL_DelayNS(8000000 - took);                       // without vsync
+    }
+    if (game) forget(game);
+    job.reset();
+    SDL_Quit();
+    return 0;
+}
