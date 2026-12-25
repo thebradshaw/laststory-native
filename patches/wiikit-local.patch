@@ -1,5 +1,5 @@
 diff --git a/runtime/audio.cpp b/runtime/audio.cpp
-index 4050960..7e880dc 100644
+index 4050960..b50d298 100644
 --- a/runtime/audio.cpp
 +++ b/runtime/audio.cpp
 @@ -25,7 +25,15 @@
@@ -19,22 +19,6 @@ index 4050960..7e880dc 100644
  SDL_AudioStream* stream = nullptr;
  bool dbg = std::getenv("WIIKIT_AUDIODBG") != nullptr;
  double smoothed = 0;                                 // queued seconds, low-passed
-@@ -105,6 +113,15 @@ void audio_play(const uint8_t* be_rl, uint32_t frames, uint32_t rate) {
-         if (++dropped % 100 == 1) rt_log("audio: %llu blocks dropped (the device is behind)", (unsigned long long)dropped);
-         return;
-     }
-+    // For a launcher with music of its own: this file is made when the game is first heard (WIIKIT_SOUND_FILE).
-+    static const char* heard = std::getenv("WIIKIT_SOUND_FILE");
-+    if (heard)
-+        for (int16_t v : lr)
-+            if (v > 100 || v < -100) {
-+                if (std::FILE* f = std::fopen(heard, "w")) std::fclose(f);
-+                heard = nullptr;
-+                break;
-+            }
-     SDL_PutAudioStreamData(stream, lr.data(), (int)(lr.size() * 2));
-     double q = (double)queued / (rate * 4.0);
-     if (!playing) {
 diff --git a/runtime/disc.cpp b/runtime/disc.cpp
 index 356b1e4..1b5c07f 100644
 --- a/runtime/disc.cpp

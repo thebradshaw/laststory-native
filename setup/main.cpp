@@ -281,7 +281,7 @@ float note;                                          // how much of "getting rea
 double left_at;                                      // when the game was started
 int starts;                                          // of the game, for this Play
 bool dissolving;                                     // into the game
-bool sounding;                                       // the game is, so this program's music gives way
+double quiet_at;                                     // since when page and music are gone, before the game starts
 bool uncover;                                        // the player would rather see the game now
 
 int next_sel;
@@ -318,8 +318,8 @@ void take(const std::string& file) {
 }
 
 // ---- the music ---------------------------------------------------------------------------------
-// It goes round for as long as SETUP shows, plays on while the game loads, and gives way when the
-// game's own title music begins, some seconds before its picture.
+// It goes round for as long as SETUP shows, is gone before the game starts, whose own title
+// music begins some seconds before its picture.
 SDL_AudioStream* music;                              // null: this computer has nowhere to play it
 float loud = 0;
 bool music_on() { return settings.get("SETUP_MUSIC") != "0"; }
@@ -344,9 +344,9 @@ void start_music() {
 }
 void mix_music(float dt) {
     if (!music) return;
-    const bool on = music_on() && !sounding && !dissolving && screen != Playing;
+    const bool leaving = screen == Leaving || screen == Playing || (turning > 0 && next == Leaving), on = music_on() && !leaving;
     const float was = loud;
-    loud = on ? std::min(1.0f, loud + dt / 1.5f) : std::max(0.0f, loud - dt / 0.6f);
+    loud = on ? std::min(1.0f, loud + dt / 1.5f) : std::max(0.0f, loud - dt / (leaving ? 2.0f : 0.4f));
     if (loud == was) return;
     if (was == 0) SDL_ResumeAudioStreamDevice(music);
     SDL_SetAudioStreamGain(music, 0.7f * loud * loud);
@@ -577,6 +577,11 @@ void draw_page() {
 // ---- into the game -----------------------------------------------------------------------------
 void leave() {
     if (!game) {
+        if (!starts) {                               // a breath of silence on the empty page first
+            if (quiet_at <= 0 || loud > 0) quiet_at = now;
+            if (now - quiet_at < 1) return;
+            quiet_at = 0;
+        }
         std::string why;
         ::Window at{};
         at.fullscreen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) || settings.get("FULLSCREEN") == "1";
@@ -587,7 +592,6 @@ void leave() {
         SDL_QuitSubSystem(SDL_INIT_GAMEPAD);         // the pad is the game's now
         SDL_SetWindowAlwaysOnTop(window, true);      // the game's window opens behind this one
         left_at = now;
-        sounding = false;
         if (!starts++) note = 0;
     }
     int code = 0;
@@ -595,7 +599,6 @@ void leave() {
         forget(game);
         game = nullptr;
         starts = 0;
-        sounding = false;
         SDL_SetWindowAlwaysOnTop(window, false);
         SDL_SetWindowOpacity(window, 1);
         if (screen == Playing) SDL_ShowWindow(window);
@@ -607,7 +610,6 @@ void leave() {
         return;
     }
     if (screen == Playing) return;
-    if (!sounding) sounding = game_heard();
     // Now and then the game stops dead in its first frames. Its log, which gets lines every second, goes
     // quiet then: it is started again.
     static double heard = 0, looked = 0;
@@ -628,7 +630,7 @@ void leave() {
     if (up <= 0 && (game_showing() || uncover || now - left_at > 180)) up = now;
     note = up > 0 ? note - 0.08f : std::max(note, std::clamp((float)(now - left_at - 4), 0.0f, 1.0f));
     if (up > 0) {
-        const float k = (float)std::clamp((now - up - 0.25) / 0.9, 0.0, 1.0);
+        const float k = (float)std::clamp((now - up - 0.25) / 1.2, 0.0, 1.0);
         SDL_SetWindowOpacity(window, 1 - k * k * (3 - 2 * k));
         if (k >= 1) { SDL_SetWindowAlwaysOnTop(window, false); SDL_HideWindow(window); screen = Playing; up = 0; uncover = false; starts = 0; }
     }
@@ -743,7 +745,7 @@ int main(int argc, char** argv) {
         std::filesystem::current_path(std::filesystem::path((const char8_t*)base), e);
     }
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
-    SDL_SetAppMetadata("The Last Story SETUP", "60", nullptr);
+    SDL_SetAppMetadata("The Last Story SETUP", "61", nullptr);
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SETUP", SDL_GetError(), nullptr); return 1; }
     settings.load();
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
@@ -778,7 +780,7 @@ int main(int argc, char** argv) {
             { const std::lock_guard<std::mutex> l(picked_lock); f.swap(picked); }
             if (!f.empty()) take(f);
         }
-        if (turning > 0 && (turning -= dt / 0.22f) <= 0) { screen = next; sel = next_sel; turning = -1; spots.clear(); }
+        if (turning > 0 && (turning -= dt / (next == Leaving ? 1.2f : 0.22f)) <= 0) { screen = next; sel = next_sel; turning = -1; spots.clear(); }
         else if (turning < 0) turning = std::min(0.0f, turning + dt / 0.35f);
         page = turning > 0 ? turning : 1 + turning;
         if (screen == Working && turning == 0 && job && job->finished) {

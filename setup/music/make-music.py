@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
 """Writes SETUP's background music: an original piece, played by recorded instruments.
 
-    make-music.py VSCO-2-CE MuseScore_General.sf2 OUT.wav [--stems FOLDER]
+    make-music.py VSCO-2-CE OUT.wav [--tune] [--stems FOLDER]
 
-VSCO-2-CE is a checkout of https://github.com/sgossner/VSCO-2-CE (CC0); the soundfont is MuseScore's (MIT), for its
-concert grand (Splendid Grand, public domain), played by fluidsynth. The title screen of the game is a solo violin
-over harp, thin held strings and a deep bass. This is the same group in the same key and at the same pace, but the
-tune, of its own, is the piano's: the violin arrives with the title screen itself. Like the title's, the tune waits
-a beat, climbs by step and leaps to a long note; quick soft sixteenths answer in the long notes. The last bars wait
-on G, so both the loop and the title music (C minor) follow on.
+VSCO-2-CE is a checkout of https://github.com/sgossner/VSCO-2-CE (CC0). The title screen of the game is a solo
+violin over harp, held strings and a deep bass. This is that background alone, in the same key and at the same pace,
+with chords of its own: the violin arrives with the title screen itself. --tune has the harp play a quiet tune over
+it. The last bars wait on G, so both the loop and the title music (C minor) follow on.
 """
-import sys, os, re, glob, struct, subprocess, tempfile
+import sys, os, re, glob
 import numpy as np
 from scipy.io import wavfile
 from scipy.signal import resample_poly, fftconvolve, butter, sosfilt
@@ -100,51 +98,6 @@ def load(lib):
     }
 
 
-# ---- the grand piano ----------------------------------------------------------------------------
-
-def var(n):
-    out = [n & 127]
-    while n := n >> 7:
-        out.insert(0, n & 127 | 128)
-    return bytes(out)
-
-
-def grand(soundfont, notes, size):
-    """notes: (start in seconds, length, pitch, loudness 0 to 1)."""
-    events = []
-    for start, length, pitch, loud in notes:
-        events.append((int(start * 960), 1, bytes([0x90, pitch, int(np.clip(loud, 0.05, 1) * 127)])))
-        events.append((int((start + length) * 960), 0, bytes([0x80, pitch, 0])))
-    track, last = b"\x00\xc0\x00", 0                 # 480 ticks to a beat of half a second
-    for t, _, data in sorted(events):
-        track += var(t - last) + data
-        last = t
-    track += var(960 * 4) + b"\xff\x2f\x00"
-    with tempfile.TemporaryDirectory() as d:
-        with open(d + "/p.mid", "wb") as f:
-            f.write(b"MThd" + struct.pack(">IHHH", 6, 0, 1, 480) + b"MTrk" + struct.pack(">I", len(track)) + track)
-        subprocess.run(["fluidsynth", "-ni", "-R0", "-C0", "-g0.6", "-r", str(SR), "-F", d + "/p.wav", soundfont, d + "/p.mid"],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        x = wavfile.read(d + "/p.wav")[1] / 32768.0
-    out = np.zeros((size, 2))
-    out[: min(size, len(x))] = x[:size]
-    return out
-
-
-def sing(x, by):
-    """Holds a piano's long notes up: what is quieter than the loudest moments comes nearer to them."""
-    hop = 256
-    power = np.sqrt((x[: len(x) // hop * hop].reshape(-1, hop, 2) ** 2).mean((1, 2)))
-    level, now = np.zeros_like(power), 0.0
-    for i, p in enumerate(power):
-        now += (p - now) * (0.35 if p > now else 0.03)
-        level[i] = now
-    top = level.max()
-    gain = np.clip((np.maximum(level, 1e-6) / top) ** -by, 1, 3.2)
-    gain = np.interp(np.arange(len(x)), np.arange(len(gain)) * hop, gain)
-    return x * gain[:, None]
-
-
 # ---- the piece ----------------------------------------------------------------------------------
 # One bar each: bass note, the harp's chord, and the two notes the strings hold.
 
@@ -170,35 +123,20 @@ BARS = [Cm, Ab, EbG, Bb, Cm, Ab, Fm, G7,
         Ab, Bb, Gm, Cm, Fm, Db, Gs, G7,
         Cm, Ab, EbG, Bb, Cm, Ab, Fm, G7]
 SECTION = [0] * 8 + [1] * 8 + [2] * 8 + [3] * 8 + [4] * 8
-STRINGS = [0.0, 0.55, 0.85, 1.0, 0.45]      # none at first; never more than a bed
-WARM = [0.0, 0.8, 1.0, 1.0, 0.8]            # the tune's own lower voice
-
-# The tune, a line to a bar: "note:beats", "-" a rest. A note after "/" sounds softly beneath.
+STRINGS = [0.6, 0.75, 0.95, 1.0, 0.65]      # how full each part is
+# The tune, a line to a bar: "note:beats", "-" a rest.
 TUNE = """
 -:1 G4:1 C5:1 D5:1 | Eb5:2 D5:1 C5:1 | Bb4:1 G5:3 | F5:2 Eb5:1 D5:1
 -:1 C5:1 D5:1 Eb5:1 | G5:2 F5:1 Eb5:1 | F5:1.5 Eb5:.5 C5:2 | D5:4
--:1 G4:1 C5:1 D5:1 | Eb5/Ab4:2 D5:1 C5:1 | Bb4:1 Bb5/G5:3 | Ab5/D5:1 G5:1 F5:1 D5:1
-Eb5/G4:1.5 F5:.5 G5/Eb5:2 | Ab5/C5:1 G5:1 F5/Ab4:1 Eb5:1 | F5/Bb4:2 D5:1 Bb4:1 | Eb5/G4:4
-C6/Eb5:3 Bb5:1 | Bb5/D5:2 Ab5:1 F5:1 | D5:1 G5/Bb4:3 | -:1 Eb5:1 F5:1 G5:1
-Ab5/C5:2 C6/Ab5:2 | Bb5/D5:1.5 Ab5:.5 G5:1 F5:1 | G5/Bb4:1 Eb5:1 Bb4:2 | D5:1 F5:1 G5/B4:2
-C6/Eb5:2 D6:1 Eb6/C6:1 | D6/F5:2 Bb5:1 F5:1 | G5:1 Bb5:1 D6/Bb5:2 | C6/Eb5:3 G5:1
-Ab5/C5:1 G5:1 F5:1 C5:1 | F5/Ab4:3 Eb5:1 | D5/G4:2 C5:2 | B4:4
+-:1 G4:1 C5:1 D5:1 | Eb5:2 D5:1 C5:1 | Bb4:1 Bb5:3 | Ab5:1 G5:1 F5:1 D5:1
+Eb5:1.5 F5:.5 G5:2 | Ab5:1 G5:1 F5:1 Eb5:1 | F5:2 D5:1 Bb4:1 | Eb5:4
+C6:3 Bb5:1 | Bb5:2 Ab5:1 F5:1 | D5:1 G5:3 | -:1 Eb5:1 F5:1 G5:1
+Ab5:2 C6:2 | Bb5:1.5 Ab5:.5 G5:1 F5:1 | G5:1 Eb5:1 Bb4:2 | D5:1 F5:1 G5:2
+C6:2 D6:1 Eb6:1 | D6:2 Bb5:1 F5:1 | G5:1 Bb5:1 D6:2 | C6:3 G5:1
+Ab5:1 G5:1 F5:1 C5:1 | F5:3 Eb5:1 | D5:2 C5:2 | B4:4
 -:1 G4:1 C5:1 D5:1 | Eb5:2 D5:1 C5:1 | Bb4:1 G5:3 | F5:2 Eb5:1 D5:1
--:1 C5:1 D5:1 Eb5:1 | G5/C5:2 F5:1 Eb5:1 | F5/Ab4:1 Eb5:1 C5:2 | D5/G4:4
+-:1 C5:1 D5:1 Eb5:1 | G5:2 F5:1 Eb5:1 | F5:1 Eb5:1 C5:2 | D5:4
 """
-
-# Quick runs of sixteenths in the tune's long notes: bar -> beat, notes, how long the last one rings.
-RUNS = {
-    2: (2, "Bb5 Eb6 G6 Eb6 Bb5 G5", 1.5), 7: (1, "G5 B5 D6 F6 G6 F6 D6 B5 G5 F5 D5 B4", 0.6),
-    10: (2, "Eb6 G6 Bb6 G6 Eb6 Bb5", 1.0), 15: (1, "G5 Bb5 Eb6 G6 Bb6 G6 Eb6 Bb5 Eb6 G6 Bb6", 1.6),
-    16: (1, "Eb5 Ab5 C6 Eb6 Ab6 Eb6 C6 Ab5", 0.6), 18: (2, "Bb5 D6 G6 Bb6 G6 D6 Bb5 G5", 0.6),
-    20: (3, "Ab5 C6 F6 Ab6", 0.6), 22: (2, "G5 Bb5 Eb6 G6 Bb6 G6 Eb6 Bb5", 0.6), 23: (2, "B5 D6 F6 G6 B6 G6 F6 D6", 0.6),
-    26: (2, "G6 Bb6 G6 D6 Bb5 G5 Bb5 D6", 0.6), 27: (1, "Eb6 G6 C7 G6 Eb6 C6 Eb6 G6", 0.8),
-    29: (1, "Ab5 Db6 F6 Ab6 F6 Db6 Ab5 F5", 0.6), 31: (1, "D5 F5 G5 B5 D6 F6 G6 B6 G6 F6 D6", 1.2),
-    32: (0, "Eb6 G6 C6 G5", 0.8), 33: (0, "C6 Eb6 Ab5 Eb5 Ab5 C6 Eb6 Ab6", 0.8), 34: (1, "Bb5 Eb6 G6 Bb6 G6 Eb6 Bb5 G5", 1.0),
-    35: (0, "D6 F6 Bb5 F5 Bb5 D6 F6 Bb6", 0.8), 39: (1, "G5 B5 D6 G6", 2.2),
-}
-
 
 def tune():
     out = []
@@ -208,57 +146,53 @@ def tune():
             name, length = word.split(":")
             length = float(length)
             if name != "-":
-                top, _, under = name.partition("/")
-                out.append((beat, length, ch(top)[0], under and ch(under)[0]))
+                out.append((beat, length, ch(name)[0]))
             beat += length
         assert abs(beat - bar * 4 - 4) < 1e-6, (bar, line)
     return out
 
 
-def compose():
+def compose(with_tune):
     """The notes: (instrument, start in beats, length in beats, pitch, loudness)."""
     out = []
     for bar, (bass, chord, held) in enumerate(BARS):
         b, part = bar * 4, SECTION[bar]
         bass, chord, held = ch(bass)[0], ch(chord), ch(held)
-        if part:
-            out.append(("bass", b, 4, bass, 0.75 if part < 4 else 0.55))
+        out.append(("bass", b, 4, bass, (0.6, 0.75, 0.85, 0.85, 0.6)[part]))
         out.append(("pizz", b, 3, bass, 0.6))
         for i, n in enumerate(held):
-            who = ("cellos", "violas")[i]
-            if not part or bar % 8 and ch(BARS[bar - 1][2])[i] == n:
+            if bar % 8 and ch(BARS[bar - 1][2])[i] == n:
                 continue                                   # tied over from the bar before
             length, k = 4, bar + 1
             while k < len(BARS) and k % 8 and ch(BARS[k][2])[i] == n:
                 length, k = length + 4, k + 1
-            out.append((who, b, length, n, STRINGS[part]))
-        # Harp: a note to a beat, climbing, and in the fuller parts one more between.
+            out.append((("cellos", "violas")[i], b, length, n, STRINGS[part]))
+        # Harp: the bass, then a note to a beat; in the fuller parts it flows on in halves of a beat.
         out.append(("harp", b, 4, bass + 12, 0.75))
-        for beat, step in enumerate(((0, 1, 2), (0, 2, 1), (0, 1, 3), (1, 2, 3))[bar % 4]):
-            out.append(("harp", b + 1 + beat, 3, chord[step], 0.55 + 0.04 * beat))
-        if part in (2, 3):
-            out.append(("harp", b + 2.5, 2, chord[3], 0.4))
-        if bar in RUNS:
-            beat, names, ring = RUNS[bar]
-            names = ch(names)
-            for i, n in enumerate(names):
-                last = i == len(names) - 1
-                out.append(("runs", b + beat + i * 0.25, ring if last else 0.7, n, 0.30 + 0.10 * np.sin(np.pi * i / len(names))))
-    for start, length, top, under in tune():
-        part = SECTION[int(start // 4)]
-        strong = 0.05 if start % 2 == 0 else 0.0
-        loud = (0.52, 0.58, 0.66, 0.70, 0.46)[part] + strong + 0.0035 * (top - 72)
-        out.append(("tune", start, length + 0.12, top, loud))
-        if under and WARM[part]:
-            out.append(("tune", start + 0.01, length, under, loud * 0.62 * WARM[part]))
-        if part == 4 and start < 36 * 4 or part == 1 and length >= 2:
-            out.append(("harp", start, length + 1, top + (12 if part == 1 else 0), 0.5 if part == 1 else 0.7))
+        ladder = chord + [n + 12 for n in chord]
+        slow = ((0, 1, 2), (1, 3, 2), (0, 2, 3), (2, 3, 4))[bar % 4]
+        flow = ((0, 1, 2, 3, 4, 3, 2), (0, 2, 3, 4, 5, 4, 3))[bar % 2]
+        if part in (2, 3) and not with_tune:
+            steps = [(0.5 + i / 2, n) for i, n in enumerate(flow)]
+        else:
+            steps = [(1.0 + i, n) for i, n in enumerate(slow)]
+            if part == 1 and bar % 2:
+                steps.append((3.5, slow[2] + 1))
+        for i, (beat, step) in enumerate(steps):
+            on = 0.62 if beat == int(beat) else 0.44
+            out.append(("harp", b + beat, 3, ladder[step], on * (0.92 + 0.02 * step)))
+        if part in (1, 2, 3) and bar % 4 == 3 and not with_tune:    # a high answer as each phrase ends
+            for i, n in enumerate((4, 6, 7)):
+                out.append(("harp", b + 2 + i / 2, 3, ladder[n], 0.42))
+    if with_tune:
+        for start, length, top in tune():
+            out.append(("harp", start, length + 1.5, top, 0.85))
     return out
 
 
-GAIN = dict(tune=3.7, runs=5.2, harp=0.55, violas=0.115, cellos=0.17, bass=1.05, pizz=0.65)
-PAN = dict(tune=0.0, runs=0.2, harp=-0.25, violas=0.2, cellos=-0.15, bass=0.0, pizz=0.0)
-WET = dict(tune=0.30, runs=0.48, harp=0.34, violas=0.5, cellos=0.45, bass=0.18, pizz=0.2)
+GAIN = dict(harp=0.90, violas=0.19, cellos=0.28, bass=1.10, pizz=0.80)
+PAN = dict(harp=-0.12, violas=0.2, cellos=-0.15, bass=0.0, pizz=0.0)
+WET = dict(harp=0.36, violas=0.5, cellos=0.45, bass=0.18, pizz=0.2)
 
 
 def hall(seconds=3.4):
@@ -275,21 +209,17 @@ def hall(seconds=3.4):
 
 
 def main():
-    lib, soundfont, target = sys.argv[1:4]
-    stems = sys.argv[5] if len(sys.argv) > 5 and sys.argv[4] == "--stems" else None
+    lib, target = sys.argv[1:3]
+    stems = sys.argv[sys.argv.index("--stems") + 1] if "--stems" in sys.argv else None
     band = load(lib)
     size = int(round(len(BARS) * BAR * SR))
     room = hall()
     mix = np.zeros((size, 2))
-    notes = compose()
+    notes = compose("--tune" in sys.argv)
     for who in GAIN:
         dry = np.zeros((size + 14 * SR, 2))
-        if who in ("tune", "runs"):
-            late = lambda: rng.uniform(0, 0.010)
-            dry += grand(soundfont, [(b * BEAT + late(), n * BEAT, p, v) for w, b, n, p, v in notes if w == who], len(dry))
-            dry = sing(dry, 0.45 if who == "tune" else 0.2)
         for name, start, length, pitch, loud in notes:
-            if name != who or who in ("tune", "runs"):
+            if name != who:
                 continue
             ins = band[who]
             late = rng.uniform(0, 0.012) if who in ("harp", "pizz") else 0
@@ -300,7 +230,7 @@ def main():
         p = (PAN[who] + 1) * np.pi / 4
         middle = dry.mean(1, keepdims=True)
         dry = (0.6 * middle + 0.4 * dry) * np.array([np.cos(p), np.sin(p)]) * np.sqrt(2)
-        if who in ("tune", "runs", "harp"):
+        if who == "harp":
             dry = sosfilt(butter(1, 90, "high", fs=SR, output="sos"), dry, axis=0)
         wet = np.stack([fftconvolve(dry.mean(1), 0.75 * room[:, c] + 0.35 * room.sum(1)) for c in (0, 1)], 1)
         full = np.zeros((len(wet), 2))
