@@ -5,8 +5,8 @@ It is a program of its own and holds nothing of the game's.
 
 - `main.cpp`: the screens (SDL3's renderer; every shape is drawn by the program), pad, keyboard and mouse.
 - `work.cpp`: checks and unpacks the disc image (nodtool), applies the undub patch (its own xdelta3),
-  reads and writes `settings.txt`, and starts the game with the same arguments and environment as `2-play.bat`.
-  A new setting goes in `kSettings` and in `start_game` here, and in `2-play.bat`.
+  reads and writes `settings.txt`, and starts the game with the same arguments and environment as `without-setup/2-play.bat`.
+  A new setting goes in `kSettings` and in `start_game` here, and in `without-setup/2-play.bat`.
 - `music/`: `make-music.py` holds the piece (notes, instruments, hall) and writes it as a .wav, from a checkout of
   VSCO 2 CE (CC0). `setup.ogg` is that: `ffmpeg -i out.wav -c:a libvorbis -q:a 4 setup.ogg`. It goes round without a
   gap. `SETUP_MUSIC=0` in `settings.txt`, M, the pad's Y or the note in the corner silence it.

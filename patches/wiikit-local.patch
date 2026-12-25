@@ -1356,7 +1356,7 @@ index daf73d5..b65e9be 100644
  void hw_run_locked(const std::function<void()>& fn);   // run fn holding the hardware lock
  
 diff --git a/runtime/runtime.cmake b/runtime/runtime.cmake
-index 1f97bc4..8356254 100644
+index 1f97bc4..9ca9342 100644
 --- a/runtime/runtime.cmake
 +++ b/runtime/runtime.cmake
 @@ -11,7 +11,7 @@ add_library(wiikit_core OBJECT ${_rt}/core.cpp ${_rt}/mem.cpp ${_rt}/rso.cpp)
@@ -1368,8 +1368,15 @@ index 1f97bc4..8356254 100644
  find_package(SDL3 REQUIRED CONFIG)
  target_link_libraries(wiikit_hw PUBLIC SDL3::SDL3)
  foreach(t wiikit_core wiikit_stub wiikit_hw)
+@@ -21,4 +21,6 @@ add_executable(wiiboot ${_rt}/wiiboot.cpp)
+ target_link_libraries(wiiboot wiikit_core wiikit_hw recomp)
+ if(WIN32)
+   target_link_libraries(wiiboot winmm)
++  # a program with a window of its own: Windows opens no console with it (what it says goes to stderr, a log file)
++  set_target_properties(wiiboot PROPERTIES WIN32_EXECUTABLE ON)
+ endif()
 diff --git a/runtime/video.cpp b/runtime/video.cpp
-index 80d48fd..604acce 100644
+index 80d48fd..f545d78 100644
 --- a/runtime/video.cpp
 +++ b/runtime/video.cpp
 @@ -14,10 +14,12 @@
@@ -2672,9 +2679,9 @@ index 80d48fd..604acce 100644
          }
 -        glBindSampler(m, samplers[m]);
 +        bind_unit(m, name, own ? own_sampler : hd ? hd_samplers[m] : samplers[m]);
-     }
- }
- 
++    }
++}
++
 +uint64_t mix64(uint64_t h, uint64_t v) {
 +    h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
 +    return h * 0xFF51AFD7ED558CCDull;
@@ -3082,7 +3089,7 @@ index 80d48fd..604acce 100644
 +                       lj_doing, lj_warm.size());
 +            }
 +        } else glUseProgram(d.prog);
-+    }
+     }
 +    if (all || std::memcmp(d.vp, ds.vp, sizeof d.vp)) glViewportIndexedf(0, d.vp[0], d.vp[1], d.vp[2], d.vp[3]);
 +    if (all) glEnable(GL_SCISSOR_TEST);
 +    if (all || std::memcmp(d.sc, ds.sc, sizeof d.sc)) glScissor(d.sc[0], d.sc[1], d.sc[2], d.sc[3]);
@@ -3114,8 +3121,8 @@ index 80d48fd..604acce 100644
 +    if (!mtx_halfway(a0, a1, ah, true)) return false;
 +    for (int j = 0; j < 12; ++j) ch[j] = f32(ah[j]);
 +    return aff_inv(ch, vh);
-+}
-+
+ }
+ 
  // A VC_DRAW's pieces (each n, then n vertices), drawn with one call.
 -void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces) {
 -    uint32_t n = 0;
@@ -3452,7 +3459,9 @@ index 80d48fd..604acce 100644
 +                   w < 62 ? (int)((row_prev_ok >> w & 7) == 7) : -1, bp[0x41], bp[0x40], (uint32_t)map_src[0], (uint32_t)map_src[1], v.pos[0], v.pos[1], v.pos[2], v.col[0][0], v.col[0][1], v.col[0][2], v.col[0][3],
 +                   xf[0x100E], xf[0x100C], m[0], m[3], m[7], m[11], xf_real[w * 4 + 3], xf_real[w * 4 + 7], xf_real[w * 4 + 11]);
 +        }
-+    }
+     }
+-    set_ps_uniforms();
+-    bind_textures();
 +
 +    // XF for the draw: the record's, with the halfway frame's matrices over
 +    // it; each of the two blocks put in the ring only when it changed
@@ -3648,9 +3657,7 @@ index 80d48fd..604acce 100644
 +            }
 +            if (xa_epoch == ubo_epoch && xb_epoch == ubo_epoch && ps_epoch == ubo_epoch) break;
 +        }
-     }
--    set_ps_uniforms();
--    bind_textures();
++    }
 +    { ProfScope prof_t_(PR_TEX); bind_textures(); }
 +    if (area_hit)                                              // WIIKIT_AREADUMP=file: all it is drawn with
 +        if (static FILE* f = [] { const char* e = std::getenv("WIIKIT_AREADUMP"); return e ? std::fopen(e, "wb") : nullptr; }(); f) {
@@ -4250,7 +4257,7 @@ index 80d48fd..604acce 100644
              xf_lo = std::min<uint32_t>(xf_lo, a);
              xf_hi = std::max<uint32_t>(xf_hi, a + n);
              break;
-@@ -739,34 +3117,539 @@ void exec(const std::vector<uint8_t>& data) {
+@@ -739,36 +3117,541 @@ void exec(const std::vector<uint8_t>& data) {
          case VC_DRAW: {
              uint8_t prim = rd<uint8_t>(p), fl = rd<uint8_t>(p);
              uint32_t pieces = rd<uint32_t>(p);
@@ -4309,9 +4316,9 @@ index 80d48fd..604acce 100644
 +            rec_keep(p);
 +            interp_frame_end();
 +        }
-+    }
-+}
-+
+     }
+ }
+ 
 +// The commands executed so far, up to p, into the current frame's record.
 +void rec_keep(const uint8_t* p) {
 +    if (p != rec_from) fr_cur.segs.push_back({rec_buf, rec_from, p});
@@ -4748,7 +4755,7 @@ index 80d48fd..604acce 100644
 +                    }
 +            }
 +        }
-     }
++    }
 +    if (auto it = xfbs.find(shown); it != xfbs.end()) show_put(it->second, false, opt.hfr && (behind || cut || !had_mids) ? 4 : hold);
 +    prev_shown = shown;
 +    work_ms = 0;
@@ -4795,9 +4802,11 @@ index 80d48fd..604acce 100644
 +    start_copies_kept.clear();
 +    glBlitNamedFramebuffer(efb_fbo, start_fbo, 0, 0, EFB_W * S, EFB_H * S, 0, 0, EFB_W * S, EFB_H * S,
 +                           GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT, GL_NEAREST);
- }
- 
++}
++
  // ---- presenting -----------------------------------------------------------------------------------
+ uint32_t crc_table[256];
+ uint32_t crc32(const uint8_t* p, size_t n, uint32_t c = 0xFFFFFFFFu) {
 @@ -862,6 +3745,7 @@ constexpr uint32_t kStick = 1u << 16;               // L up, down, left, right,
  std::vector<Binding> bindings;
  int keys_input = INPUT_MODE_AUTO;                        // the key file's Input
@@ -5315,7 +5324,7 @@ index 80d48fd..604acce 100644
      rt_log("video: %s, %s", (const char*)glGetString(GL_RENDERER), (const char*)glGetString(GL_VERSION));
      if (debug) {
          glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
-@@ -1544,8 +4741,26 @@ void video_run(const char* title) {
+@@ -1544,11 +4741,30 @@ void video_run(const char* title) {
      }
      rt_log("video: internal resolution x%d (EFB %d x %d)", S, EFB_W * S, EFB_H * S);
      setup();
@@ -5342,7 +5351,11 @@ index 80d48fd..604acce 100644
      uint64_t frames_then = 0;
      uint32_t seen = retraces.load();
      std::string base_title = title;
-@@ -1562,6 +4777,11 @@ void video_run(const char* title) {
++    bool title_fps = [] { const char* e = std::getenv("WIIKIT_TITLE_FPS"); return e && *e == '1'; }();
+     for (;;) {
+         SDL_Event e;
+         bool quit = false;
+@@ -1562,6 +4778,16 @@ void video_run(const char* title) {
                   ((e.key.scancode == SDL_SCANCODE_RETURN || e.key.scancode == SDL_SCANCODE_KP_ENTER) &&
                    (e.key.mod & SDL_KMOD_ALT))))
                  SDL_SetWindowFullscreen(win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN));
@@ -5351,10 +5364,15 @@ index 80d48fd..604acce 100644
 +                g_snap_frame = (long)cnt.frames + 60;   // (two seconds: time to take the pad and turn)
 +                rt_log("video: F9 pressed, snapshot from frame %ld", (long)cnt.frames + 60);
 +            }
++            // F10: the frame rate in the title bar, on or off
++            if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F10 && !e.key.repeat) {
++                title_fps = !title_fps;
++                if (!title_fps) SDL_SetWindowTitle(win, base_title.c_str());
++            }
              // F12: the next frame's GX commands to a file (debugging, as WIIKIT_GXTRACE)
              if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F12 && !e.key.repeat)
                  gx_trace_next_frame();
-@@ -1579,13 +4799,45 @@ void video_run(const char* title) {
+@@ -1579,13 +4805,45 @@ void video_run(const char* title) {
                  if (SDL_ShowMessageBox(&box, &choice) && choice == 1) quit = true;
              }
          }
@@ -5400,11 +5418,12 @@ index 80d48fd..604acce 100644
              gx_report();
              std::fflush(stdout);
              std::_Exit(0);
-@@ -1604,16 +4856,59 @@ void video_run(const char* title) {
+@@ -1604,16 +4862,59 @@ void video_run(const char* title) {
          if (now - t_title >= std::chrono::seconds(1)) {
              double s = std::chrono::duration<double>(now - t_title).count();
              char buf[256];
 -            std::snprintf(buf, sizeof buf, "%s  |  %.1f fps", base_title.c_str(), (double)(cnt.frames - frames_then) / s);
+-            SDL_SetWindowTitle(win, buf);
 +            static uint64_t shown_then = 0;
 +            uint64_t shown_was = shown_then;
 +            if (opt.interpolate)                                 // the frames the screen got, and the game's
@@ -5412,7 +5431,7 @@ index 80d48fd..604acce 100644
 +                              (double)((pres_on ? pres_shown.load() : ist.shown) - shown_then) / s, (double)(cnt.frames - frames_then) / s);
 +            else std::snprintf(buf, sizeof buf, "%s  |  %.1f fps", base_title.c_str(), (double)(cnt.frames - frames_then) / s);
 +            shown_then = pres_on ? pres_shown.load() : ist.shown;
-             SDL_SetWindowTitle(win, buf);
++            if (title_fps) SDL_SetWindowTitle(win, buf);
              if (g_vperf_on && cnt.frames > frames_then) {
                  double f = (double)(cnt.frames - frames_then);
                  auto ms = [&](std::atomic<uint64_t>& a) { return (double)a.exchange(0) / 1e6 / f; };
@@ -5463,7 +5482,7 @@ index 80d48fd..604acce 100644
              frames_then = cnt.frames;
              t_title = now;
          }
-@@ -1626,28 +4921,79 @@ void video_run(const char* title) {
+@@ -1626,28 +4927,79 @@ void video_run(const char* title) {
                  c = std::move(q.front());
                  q.pop_front();
              }
@@ -5607,7 +5626,7 @@ index ecfb499..1495300 100644
 +int video_link_helper();                    // wiiboot --link-shaders: links programs for a game being played
  void video_run(const char* title);
 diff --git a/runtime/wiiboot.cpp b/runtime/wiiboot.cpp
-index 250d419..ddc24fa 100644
+index 250d419..6d5b9a3 100644
 --- a/runtime/wiiboot.cpp
 +++ b/runtime/wiiboot.cpp
 @@ -1,7 +1,7 @@
@@ -5681,3 +5700,12 @@ index 250d419..ddc24fa 100644
      gx_init();
      hw_init();
      if (!hw_load_fonts(fonts.c_str())) rt_log("wiiboot: no boot ROM fonts in %s", fonts.c_str());
+@@ -123,6 +140,8 @@ int main(int argc, char** argv) {
+     std::string title = std::string(name[0] ? name : "wiiboot") + " [" + id + "]";
+     rt_log("wiiboot: %s, entry %08X", title.c_str(), entry);
+     os_start_main(entry);
++    if (const char* e = std::getenv("WIIKIT_TITLE"); e && *e) title = e;
++    else if (name[0]) title = name;                           // (the id is for the log)
+     if (vo.enabled) video_run(title.c_str());                 // does not return
+     if (vo.quit_after > 0) {
+         std::this_thread::sleep_for(std::chrono::duration<double>(vo.quit_after));

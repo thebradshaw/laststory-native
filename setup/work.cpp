@@ -255,6 +255,7 @@ const std::vector<Setting> kSettings = {
     {"SCALE", "Resolution", "Automatic matches your screen, up to 4K.", {{"0", "Automatic"}, {"1", "Wii"}, {"2", "1080p"}, {"3", "1440p"}, {"4", "4K"}}, 0},
     {"HDTEX", "HD textures", "Matrix2525's HD GUI+ pack sharpens menus, text, maps, skies and more. Your own pack: add one under Texture pack in the menu; Matrix2525's fills in what it lacks.", {{"1", "Matrix2525's pack"}, {"own", "Your own pack"}, {"0", "Off"}}, 0},
     {"FULLSCREEN", "Full screen", "F11 also switches it while playing.", {{"0", "Off"}, {"1", "On"}}, 0},
+    {"SHOWFPS", "Frame rate in the title bar", "Shows the frames per second in the window's title bar. F10 also switches it while playing.", {{"0", "Off"}, {"1", "On"}}, 0},
     {"VSYNC", "Wait for the screen", "Holds each frame for the screen's refresh. Leave it off if the game slows down.", {{"0", "Off"}, {"1", "On"}}, 0},
 
     {"BLOOM", "Bloom", "The glow around bright things.", {{"100", "100%, as on the Wii"}, {"75", "75%"}, {"50", "50%"}, {"25", "25%"}, {"0", "Off"}}, 1},
@@ -376,7 +377,7 @@ void build_undub(Job& job, const fs::path& patch) {
     });
 }
 
-// ---- starting the game: the same as 2-play.bat -------------------------------------------------
+// ---- starting the game: the same as without-setup/2-play.bat -------------------------------------------------
 SDL_Process* start_game(const Settings& s, const Window& at, std::string& problem) {
     std::error_code e;
     fs::create_directories("nand", e);
@@ -399,6 +400,8 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
     auto is = [&](const char* k, const char* v) { return !SDL_strcasecmp(s.get(k).c_str(), v); };
     set("TLS_FPSLOG", "1");
     set("WIIKIT_PERF", "1");
+    set("WIIKIT_TITLE", "The Last Story");
+    if (is("SHOWFPS", "1")) set("WIIKIT_TITLE_FPS", "1");
     if (is("STRAP", "1")) set("TLS_STRAP", "1");
     if (is("LOADING", "1")) set("TLS_LOADING", "1");
     if (is("PRESENT", "old")) set("WIIKIT_OLD_PRESENT", "1");

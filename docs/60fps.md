@@ -780,3 +780,9 @@ SETUP's Texture pack page takes a folder (or an archive that Windows' tar can un
   palette hash follows Dolphin's scheme from memory: no pack with such names was here to check it.
 - Tested with a made-up pack of 1.2 GB (BC7, plain colors, a folder name with an umlaut) and a budget of 60 MB: shown in
   place, removed and loaded again, Matrix2525's in the gaps. The real UHD packs were not tried.
+
+## Build 69: a plain window
+
+- The title bar says only the game's name (`WIIKIT_TITLE`). `SHOWFPS=1` (`WIIKIT_TITLE_FPS=1`) or F10 puts the frame rate back.
+- wiiboot.exe is a windowed program on Windows, so no console opens with it, however it is started. What it says goes to stderr
+  as before, which SETUP and 2-play.bat send to log.txt. The package's batch files moved to its `without-setup` folder.
