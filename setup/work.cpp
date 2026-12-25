@@ -17,7 +17,7 @@ namespace fs = std::filesystem;
 
 namespace {
 const fs::path kGame = "game", kPart = "game.unpacking", kOld = "game.replaced";
-const fs::path kUndub = "undub", kReady = "title.ready";
+const fs::path kUndub = "undub", kReady = "title.ready", kSound = "title.sound";
 constexpr uint64_t kGameBytes = 5043092217ull;       // the unpacked disc's files, together
 constexpr uint32_t kMainCrc = 0x4eea8b72;            // of sys/main.dol, the program this port was made from
 constexpr const char* kExe =
@@ -229,6 +229,7 @@ const std::vector<Setting> kSettings = {
     {"AIM", "Aiming camera", "Smooth eases the camera into and out of aiming.", {{"smooth", "Smooth"}, {"original", "As on the Wii"}}, 2},
 
     {"UNDUB", "Japanese voices", "Needs the undub patch: choose Japanese voices in the menu first.", {{"0", "Off"}, {"1", "On"}}, 3},
+    {"SETUP_MUSIC", "Music in SETUP", "The music of these pages. The note in the corner switches it too.", {{"1", "On"}, {"0", "Off"}}, 3},
     {"COPYRIGHT", "Title's copyright line", "Its size on the title screen.", {{"60", "Small"}, {"100", "As on the Wii"}, {"0", "Hidden"}}, 3},
     {"BATTLESTART", "BATTLE START label", "Its size over the button.", {{"70", "Small"}, {"100", "As on the Wii"}}, 3},
     {"STRAP", "Wrist strap screen", "The Wii's reminder before the title.", {{"0", "Off"}, {"1", "On"}}, 3},
@@ -324,6 +325,7 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
     std::error_code e;
     fs::create_directories("nand", e);
     fs::remove(kReady, e);
+    fs::remove(kSound, e);
     // Shaders are kept per user, so a new copy of this folder keeps them.
     const char* local = SDL_getenv("LOCALAPPDATA");
     const std::string home = local ? local : ".";
@@ -368,6 +370,7 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
         set("TLS_COUNTSURVEY", "survey.tsv");
     }
     set("WIIKIT_READY_FILE", utf8(kReady));          // the game makes it when its title screen is up
+    set("WIIKIT_SOUND_FILE", utf8(kSound));          // and this one when it is first heard
 
     std::vector<std::string> a = {utf8(fs::path("bin") / (std::string("wiiboot") + kExe)), "game", "--symbols", utf8(fs::path("bin") / "symbols.tsv"),
                                   "--nand", "nand", "--fonts", "fonts", "--keys", utf8(fs::path("config") / (is("CONFIRM", "B") ? "keys-confirm-b.txt" : "keys-confirm-a.txt")),
@@ -403,6 +406,12 @@ bool game_showing() {
     std::error_code e;
     if (!fs::exists(kReady, e)) return false;
     fs::remove(kReady, e);
+    return true;
+}
+bool game_heard() {
+    std::error_code e;
+    if (!fs::exists(kSound, e)) return false;
+    fs::remove(kSound, e);
     return true;
 }
 bool has_ended(SDL_Process* p, int& code) {

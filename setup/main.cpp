@@ -16,7 +16,13 @@
 #define STBTT_STATIC
 #include "stb_truetype.h"
 
-extern "C" const unsigned char setup_serif[], setup_sans[];
+extern "C" {
+extern const unsigned char setup_serif[], setup_sans[], setup_music[], setup_music_end[];
+struct stb_vorbis;
+stb_vorbis* stb_vorbis_open_memory(const unsigned char* data, int len, int* error, const void* alloc);
+int stb_vorbis_get_samples_float_interleaved(stb_vorbis* f, int channels, float* buffer, int num_floats);
+int stb_vorbis_seek_start(stb_vorbis* f);
+}
 
 namespace {
 constexpr float kPi = 3.14159265f;
@@ -42,7 +48,7 @@ SDL_Texture* make(int w, int h, const std::function<std::array<float, 4>(float, 
     SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
     return t;
 }
-SDL_Texture *paper, *dot, *grain[4];
+SDL_Texture *paper, *dot, *note_on, *note_off, *grain[4];
 int paper_w, paper_h;
 void make_paper() {
     if (paper && paper_w == (int)W && paper_h == (int)H) return;
@@ -61,6 +67,25 @@ void make_shapes() {
     dot = make(256, 256, [](float x, float y) {
         return std::array<float, 4>{255, 255, 255, 255 * std::clamp(126 - std::hypot(x - 128, y - 128), 0.0f, 1.0f)};
     });
+    auto notes = [](bool off) {                      // two notes under one beam; struck through when off
+        return make(96, 96, [off](float x, float y) {
+            auto box = [&](float x0, float y0, float x1, float y1) { return std::max({x0 - x, x - x1, y0 - y, y - y1}); };
+            auto head = [&](float cx, float cy) {
+                const float a = x - cx, b = y - cy, u = a * 0.94f - b * 0.34f, v = a * 0.34f + b * 0.94f;
+                return (std::hypot(u / 11, v / 8) - 1) * 8;
+            };
+            const float slant = 18 - (x - 36) * 0.18f;                          // the beam's upper edge
+            const float beam = std::max({slant - y, y - slant - 11, 34 - x, x - 74});
+            float d = std::min({head(27, 70), head(65, 63), beam, box(33, 24, 38, 69), box(69, 17, 74, 62)});
+            if (off) {
+                const float line = std::fabs(x - y) * 0.7071f, end = std::fabs(x + y - 96) * 0.7071f - 46;
+                d = std::min(std::max(d, 8 - line), std::max(line - 3, end));
+            }
+            return std::array<float, 4>{255, 255, 255, 255 * std::clamp(0.5f - d / 1.6f, 0.0f, 1.0f)};
+        });
+    };
+    note_on = notes(false);
+    note_off = notes(true);
     for (int k = 0; k < 4; ++k)                      // a grain of dust: lighter inside, a soft brown rim
         grain[k] = make(48, 48, [k](float x, float y) {
             const float dx = (x - 24) / (k == 3 ? 7 : 15), dy = (y - 24) / (k == 1 ? 11 : 17), t = std::atan2(dy, dx);
@@ -210,7 +235,7 @@ void backdrop(float dt) {
 }
 
 // ---- what the player does ----------------------------------------------------------------------
-enum Act { None, Up, Down, Less, More, Yes, No, Before, Next, Reset };
+enum Act { None, Up, Down, Less, More, Yes, No, Before, Next, Reset, Music };
 enum Device { Keys, Pad } device = Keys;
 struct Spot { SDL_FRect r; int item; Act act; };     // where the mouse can go on this page
 std::vector<Spot> spots;
@@ -256,6 +281,7 @@ float note;                                          // how much of "getting rea
 double left_at;                                      // when the game was started
 int starts;                                          // of the game, for this Play
 bool dissolving;                                     // into the game
+bool sounding;                                       // the game is, so this program's music gives way
 bool uncover;                                        // the player would rather see the game now
 
 int next_sel;
@@ -291,6 +317,58 @@ void take(const std::string& file) {
     }
 }
 
+// ---- the music ---------------------------------------------------------------------------------
+// It goes round for as long as SETUP shows, plays on while the game loads, and gives way when the
+// game's own title music begins, some seconds before its picture.
+SDL_AudioStream* music;                              // null: this computer has nowhere to play it
+float loud = 0;
+bool music_on() { return settings.get("SETUP_MUSIC") != "0"; }
+void SDLCALL more_music(void* v, SDL_AudioStream* to, int need, int) {
+    auto* f = (stb_vorbis*)v;
+    float b[2048];
+    for (bool again = false; need > 0;) {
+        const int n = stb_vorbis_get_samples_float_interleaved(f, 2, b, 2048) * 2 * (int)sizeof(float);
+        if (n <= 0) { if (again) return; again = true; stb_vorbis_seek_start(f); continue; }
+        again = false;
+        SDL_PutAudioStreamData(to, b, n);
+        need -= n;
+    }
+}
+void start_music() {
+    stb_vorbis* f = stb_vorbis_open_memory(setup_music, (int)(setup_music_end - setup_music), nullptr, nullptr);
+    if (!f || !SDL_InitSubSystem(SDL_INIT_AUDIO)) return;
+    const SDL_AudioSpec spec{SDL_AUDIO_F32, 2, 44100};
+    music = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, more_music, f);
+    if (music) SDL_SetAudioStreamGain(music, 0);
+    else SDL_Log("no music: %s", SDL_GetError());
+}
+void mix_music(float dt) {
+    if (!music) return;
+    const bool on = music_on() && !sounding && !dissolving && screen != Playing;
+    const float was = loud;
+    loud = on ? std::min(1.0f, loud + dt / 1.5f) : std::max(0.0f, loud - dt / 0.6f);
+    if (loud == was) return;
+    if (was == 0) SDL_ResumeAudioStreamDevice(music);
+    SDL_SetAudioStreamGain(music, 0.7f * loud * loud);
+    if (loud == 0) SDL_PauseAudioStreamDevice(music);                            // it goes on from here next time
+}
+void music_button() {                                // in the corner of every page
+    if (!music || screen == Leaving || screen == Playing) return;
+    const bool on = music_on();
+    float x = 1216;
+    const float y = 54;
+    if (on)
+        for (int i = 0; i < 2; ++i) { const float t = (float)std::fmod(now / 3.43 + i * 0.5, 1.0); ring(x, y, 17 + 15 * t, 1.8f, kWhite, 0.95f * (1 - t) * std::min(1.0f, t * 6)); }
+    disc(x, y, 18, kGrey, on ? 0.85f : 0.4f);
+    SDL_Texture* t = on ? note_on : note_off;
+    SDL_SetTextureAlphaMod(t, (Uint8)(255 * std::clamp(page, 0.0f, 1.0f)));
+    const SDL_FRect to{OX + (x - 12.5f) * S, OY + (y - 12.5f) * S, 25 * S, 25 * S};
+    SDL_RenderTexture(ren, t, nullptr, &to);
+    x -= 24;
+    button("Y", "M", "", x, y + 5, Music);
+    spot(1160, 30, 80, 48, -1, Music);
+}
+
 struct Item { std::string name, note; std::function<void()> act; };
 std::vector<Item> menu() {
     std::vector<Item> m;
@@ -323,6 +401,10 @@ void change(int by) {
 
 void act(Act a) {
     if (a == None || turning > 0) return;
+    if (a == Music) {
+        if (music && screen != Leaving && screen != Playing) { settings.values["SETUP_MUSIC"] = music_on() ? "0" : "1"; settings.save(); }
+        return;
+    }
     const bool back = a == No;
     auto step = [&](int n) { if (a == Up) sel = (sel + n - 1) % n; if (a == Down) sel = (sel + 1) % n; };
     switch (screen) {
@@ -505,6 +587,7 @@ void leave() {
         SDL_QuitSubSystem(SDL_INIT_GAMEPAD);         // the pad is the game's now
         SDL_SetWindowAlwaysOnTop(window, true);      // the game's window opens behind this one
         left_at = now;
+        sounding = false;
         if (!starts++) note = 0;
     }
     int code = 0;
@@ -512,6 +595,7 @@ void leave() {
         forget(game);
         game = nullptr;
         starts = 0;
+        sounding = false;
         SDL_SetWindowAlwaysOnTop(window, false);
         SDL_SetWindowOpacity(window, 1);
         if (screen == Playing) SDL_ShowWindow(window);
@@ -523,6 +607,7 @@ void leave() {
         return;
     }
     if (screen == Playing) return;
+    if (!sounding) sounding = game_heard();
     // Now and then the game stops dead in its first frames. Its log, which gets lines every second, goes
     // quiet then: it is started again.
     static double heard = 0, looked = 0;
@@ -594,6 +679,7 @@ void event(const SDL_Event& e) {
         case SDLK_Q: act(Before); break;
         case SDLK_E: act(Next); break;
         case SDLK_R: act(Reset); break;
+        case SDLK_M: if (!e.key.repeat) act(Music); break;
         case SDLK_F11: SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)); break;
         default: break;
         }
@@ -604,6 +690,7 @@ void event(const SDL_Event& e) {
         case SDL_GAMEPAD_BUTTON_SOUTH: case SDL_GAMEPAD_BUTTON_START: act(Yes); break;
         case SDL_GAMEPAD_BUTTON_EAST: act(No); break;
         case SDL_GAMEPAD_BUTTON_WEST: act(Reset); break;
+        case SDL_GAMEPAD_BUTTON_NORTH: act(Music); break;
         case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: act(Before); break;
         case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: act(Next); break;
         case SDL_GAMEPAD_BUTTON_DPAD_UP: act(Up); break;
@@ -656,7 +743,7 @@ int main(int argc, char** argv) {
         std::filesystem::current_path(std::filesystem::path((const char8_t*)base), e);
     }
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
-    SDL_SetAppMetadata("The Last Story SETUP", "59", nullptr);
+    SDL_SetAppMetadata("The Last Story SETUP", "60", nullptr);
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SETUP", SDL_GetError(), nullptr); return 1; }
     settings.load();
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
@@ -672,6 +759,7 @@ int main(int argc, char** argv) {
     make_shapes();
     make_motes();
     measure();
+    start_music();
     read_script();
     SDL_ShowWindow(window);
     if (argc > 1) { screen = Disc; take(argv[1]); }  // a disc image dropped on the program itself
@@ -681,7 +769,7 @@ int main(int argc, char** argv) {
     while (!quit) {
         const Uint64 t0 = SDL_GetTicksNS();
         now = (double)t0 / 1e9;
-        const float dt = (float)std::min(now - last, 0.1);
+        const float gone = (float)(now - last), dt = std::min(gone, 0.1f);
         last = now;
         for (SDL_Event e; SDL_PollEvent(&e);) event(e);
         run_script();
@@ -705,11 +793,13 @@ int main(int argc, char** argv) {
                 turn(Menu);
             }
         }
+        mix_music(gone);
         if (screen == Playing) { leave(); SDL_Delay(100); continue; }
         measure();
         spots.clear();
         backdrop(dt);
         draw_page();
+        music_button();
         if (white > 0) {
             white = std::max(0.0f, white - dt / 1.2f);
             SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);

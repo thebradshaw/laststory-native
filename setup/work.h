@@ -52,3 +52,4 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
 uint64_t game_said();                                // how much is in its log.txt
 void keep_log(int start);                            // as log-stuck-N.txt, before another start
 bool game_showing();                                 // its title screen has come up
+bool game_heard();                                   // it has begun to sound, which comes some seconds before

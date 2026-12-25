@@ -57,4 +57,7 @@ The Xbox pad in the tutorials' films (`tools/pad_art.h`) is made from a drawing 
 [controlleroverlays](https://github.com/datkat21/controlleroverlays) (GPL-3.0).
 
 The launcher (`setup/`) uses the fonts Cormorant SC and Jura (SIL Open Font License, texts in
-`setup/fonts`) and `stb_truetype.h` by Sean Barrett (public domain).
+`setup/fonts`), and `stb_truetype.h` and `stb_vorbis.c` by Sean Barrett (public domain). Its music is an original
+piece made by `setup/music/make-music.py` with instruments from Versilian Studios'
+[VSCO 2 Community Edition](https://github.com/sgossner/VSCO-2-CE) (CC0) and
+the grand piano of MuseScore's [General soundfont](https://github.com/musescore/MuseScore) (MIT; samples public domain).

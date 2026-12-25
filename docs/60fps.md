@@ -732,3 +732,10 @@ The launcher, in setup/ (see its README). On the game's side only two things in 
 puts the window where the launcher's is, WIIKIT_READY_FILE is made when the first pale picture shows.
 Its settings are 2-play.bat's; compared under Wine with a stand-in game that lists its arguments and environment:
 the same for the default settings, with everything changed, and for FPS=native.
+
+## Build 60: music in SETUP
+
+An original piece for the title music's group (harp, thin held strings, deep bass; C minor, 140) with its own tune on
+a piano: the solo violin arrives with the title screen. (Chris on a first version: too many strings, no melody.) On the game's side: WIIKIT_SOUND_FILE in wiikit's audio.cpp, made at the
+first sample that can be heard. Both programs recorded through a hand-over: the title music began 5.6 s before the
+picture here, and the launcher's music is silent about a second after it begins.
