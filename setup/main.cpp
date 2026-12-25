@@ -354,7 +354,9 @@ void mix_music(float dt) {
     if (!music) return;
     const bool leaving = screen == Leaving || screen == Playing || (turning > 0 && next == Leaving), on = music_on() && !leaving;
     const float was = loud;
-    loud = on ? std::min(1.0f, loud + dt / 1.5f) : std::max(0.0f, loud - dt / (leaving ? 2.8f : 0.4f));
+    static bool risen = false;                       // it comes in very slowly as SETUP opens, quickly when switched on again
+    risen = risen || loud >= 1 || (was > 0 && !on);
+    loud = on ? std::min(1.0f, loud + dt / (risen ? 1.5f : 12.0f)) : std::max(0.0f, loud - dt / (leaving ? 2.8f : 0.4f));
     if (loud == was) return;
     if (was == 0) SDL_ResumeAudioStreamDevice(music);
     SDL_SetAudioStreamGain(music, 0.175f * loud * loud);
@@ -798,7 +800,7 @@ int main(int argc, char** argv) {
         std::filesystem::current_path(std::filesystem::path((const char8_t*)base), e);
     }
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
-    SDL_SetAppMetadata("The Last Story SETUP", "67", nullptr);
+    SDL_SetAppMetadata("The Last Story SETUP", "68", nullptr);
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SETUP", SDL_GetError(), nullptr); return 1; }
     settings.load();
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
