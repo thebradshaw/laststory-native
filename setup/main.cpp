@@ -349,7 +349,7 @@ void mix_music(float dt) {
     if (!music) return;
     const bool leaving = screen == Leaving || screen == Playing || (turning > 0 && next == Leaving), on = music_on() && !leaving;
     const float was = loud;
-    loud = on ? std::min(1.0f, loud + dt / 1.5f) : std::max(0.0f, loud - dt / (leaving ? 2.0f : 0.4f));
+    loud = on ? std::min(1.0f, loud + dt / 1.5f) : std::max(0.0f, loud - dt / (leaving ? 2.8f : 0.4f));
     if (loud == was) return;
     if (was == 0) SDL_ResumeAudioStreamDevice(music);
     SDL_SetAudioStreamGain(music, 0.35f * loud * loud);
@@ -637,7 +637,7 @@ void leave() {
     if (up <= 0 && (game_showing() || uncover || now - left_at > 180)) up = now;
     note = up > 0 ? note - 0.08f : std::max(note, std::clamp((float)(now - left_at - 4), 0.0f, 1.0f));
     if (up > 0) {
-        const float k = (float)std::clamp((now - up - 0.25) / 1.2, 0.0, 1.0);
+        const float k = (float)std::clamp((now - up - 0.25) / 2.2, 0.0, 1.0);
         SDL_SetWindowOpacity(window, 1 - k * k * (3 - 2 * k));
         if (k >= 1) { SDL_SetWindowAlwaysOnTop(window, false); SDL_HideWindow(window); screen = Playing; up = 0; uncover = false; starts = 0; }
     }
@@ -753,7 +753,7 @@ int main(int argc, char** argv) {
         std::filesystem::current_path(std::filesystem::path((const char8_t*)base), e);
     }
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
-    SDL_SetAppMetadata("The Last Story SETUP", "63", nullptr);
+    SDL_SetAppMetadata("The Last Story SETUP", "64", nullptr);
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SETUP", SDL_GetError(), nullptr); return 1; }
     settings.load();
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
@@ -788,9 +788,9 @@ int main(int argc, char** argv) {
             { const std::lock_guard<std::mutex> l(picked_lock); f.swap(picked); }
             if (!f.empty()) take(f);
         }
-        if (turning > 0 && (turning -= dt / (next == Leaving ? 1.2f : 0.6f)) <= 0) { screen = next; sel = next_sel; turning = -1; opening = 1; spots.clear(); }
+        if (turning > 0 && (turning -= dt / (next == Leaving ? 2.4f : 1.3f)) <= 0) { screen = next; sel = next_sel; turning = -1; opening = 1; spots.clear(); }
         else if (turning < 0) turning = std::min(0.0f, turning + dt / 0.9f);
-        if (tab_turning > 0 && (tab_turning -= dt / 0.45f) <= 0) { tab = tab_next; sel = 0; tab_turning = -1; }
+        if (tab_turning > 0 && (tab_turning -= dt / 0.9f) <= 0) { tab = tab_next; sel = 0; tab_turning = -1; }
         else if (tab_turning < 0) tab_turning = std::min(0.0f, tab_turning + dt / 0.7f);
         opening = std::min(1.0f, opening + dt / 3.2f);                                // the first third of it empty
         page = ease(turning > 0 ? turning : 1 + turning) * ease(std::clamp(opening * 1.5f - 0.5f, 0.0f, 1.0f));
