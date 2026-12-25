@@ -5,6 +5,7 @@
 // is what only this game needs.
 #include "rt.h"
 #include "video.h"
+#include "icons.h"
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -353,6 +354,8 @@ std::vector<D2aScale> d2a_scales = [] {
 }();
 std::unordered_map<uint32_t, std::string> d2a_paths;
 uint32_t g_aim_frame = 0;                                // when the crossbow's mark (ui_seek.d2a) was last drawn
+const bool crossbow_a = std::getenv("TLS_CROSSBOW_A") != nullptr;
+bool aiming() { return g_aim_frame && g_update - g_aim_frame <= 2; }
 const D2aScale* d2a_now = nullptr;                      // the scale of the one being drawn
 const char* d2a_drawn = nullptr;                        // and its name
 const bool d2a_log = std::getenv("TLS_D2ALOG") != nullptr;   // (all of them, and where each element lands)
@@ -365,6 +368,11 @@ void d2a_init(PPCContext& c) {
     d2a_paths[c.r[3]] = path;
     o_d2a_init(c);
 }
+void icons_variant(uint32_t v) {                       // (an XF load to 0x1110: gx_set_tex_filter in rt.h)
+    st8(0xCC008000, 0x10);
+    st32(0xCC008000, 0x1110);
+    st32(0xCC008000, v);
+}
 void d2a_draw(PPCContext& c) {
     auto it = d2a_paths.find(c.r[3]);
     if (it != d2a_paths.end()) {
@@ -372,6 +380,10 @@ void d2a_draw(PPCContext& c) {
         d2a_drawn = it->second.c_str();
         if (it->second == "ui_seek.d2a") g_aim_frame = g_update;
     }
+    // the action prompt while aiming says SHOOT: its A is R's then (crossbow_buttons). Set from here on
+    // and not around this draw, which only queues its pictures.
+    static bool shoot = false;
+    if (const bool now = !crossbow_a && aiming(); now != shoot) { shoot = now; icons_variant(now ? kIconsAiming : 0); }
     o_d2a_draw(c);
     d2a_now = nullptr;
     d2a_drawn = nullptr;
@@ -423,6 +435,40 @@ void text_draw(PPCContext& c) {
     for (int i = 0; i < 6; ++i) st32(t + at[i], std::bit_cast<uint32_t>(v[i]));
     o_text(c);
     for (int i = 0; i < 6; ++i) st32(t + at[i], keep[i]);
+}
+// The movie player (THPPlayer, 807C9AA0): +0x50 the movie's frames, +0x80 its size, +0x14C the decoded
+// frame's three planes, +0x158 which frame it is.
+const char* const icons_env = std::getenv("TLS_ICONS");
+void movie_decode(PPCContext& c) {
+    every_other<&o_thp_decode>(c);
+    if (!icons_env) return;
+    constexpr uint32_t at = 0x807C9AA0;
+    static uint32_t last = ~0u;
+    const uint32_t frame = ld32(at + 0x158), w = ld32(at + 0x80), h = ld32(at + 0x84);
+    if (w != 512 || h != 224 || frame == last) return;
+    last = frame;
+    uint8_t* plane[3];
+    for (int i = 0; i < 3; ++i) {
+        const uint32_t a = ld32(at + 0x14C + 4 * i);
+        if (a < 0x80000000u) return;
+        plane[i] = g_mem + a;
+    }
+    padfilm_draw((int)ld32(at + 0x50), (int)frame, (int)w, (int)h, plane[0], plane[1], plane[2], *icons_env == 'b');
+}
+// The game's texts, by number: put right in place the first time one is asked for (icons_text).
+PPCFunc o_message;
+void message_find(PPCContext& c) {
+    const uint32_t n = ld32(c.r[3]), table = ld32(c.r[3] + 4), id = c.r[5];
+    for (uint32_t i = 0; i < n; ++i) {
+        if (ld32(table + 8 * i) != id) continue;
+        const uint32_t at = ld32(table + 8 * i + 4);
+        std::u16string t;
+        for (char16_t ch; at && t.size() < 4096 && (ch = (char16_t)ld16(at + 2 * (uint32_t)t.size())); ) t += ch;
+        if (icons_text(id, t))
+            for (size_t k = 0; k <= t.size(); ++k) st16(at + 2 * (uint32_t)k, k < t.size() ? t[k] : 0);
+        break;
+    }
+    o_message(c);
 }
 // TLS_BLOOM=0 to 100: the bloom's strength in percent (0: the pass left out). The game's own settings,
 // set per area, are put back after each use, so the areas keep their differences.
@@ -506,8 +552,6 @@ int64_t now_us();
 // The crossbow's buttons (build 56): the game shoots with A and looks closer with R or ZR; here R and ZR
 // shoot and A looks closer, while the aiming mark (ui_seek.d2a) is on the screen. A button keeps the job
 // it was pressed for until it is let go. TLS_CROSSBOW_A=1: as the game has it.
-bool aiming() { return g_aim_frame && g_update - g_aim_frame <= 2; }
-const bool crossbow_a = std::getenv("TLS_CROSSBOW_A") != nullptr;
 void crossbow_buttons(int chan, ClassicState& s) {
     static const uint32_t bit[3] = {0x0010, 0x0004, 0x0200}, job[3] = {0x0004, 0x0010, 0x0010};   // A, ZR, R
     static uint32_t was[4] = {};
@@ -800,7 +844,7 @@ void install() {
     });
     // atn::VideoTHP's update both steps the movie and draws it: only the step (the decode of the
     // next frame) waits every other frame, so the movie keeps its 30 and shows on every frame
-    o_thp_decode = ppc_hook("THPPlayer_DecodeNext", every_other<&o_thp_decode>);
+    o_thp_decode = ppc_hook("THPPlayer_DecodeNext", movie_decode);
     o_event = ppc_hook("EventManager_Update", every_other<&o_event>);
     o_title = ppc_hook("NewTitleTask_Update", every_other<&o_title>);
     if (objlog) o_player = ppc_hook("PlayerTask_Update", player_update);
@@ -826,6 +870,11 @@ void install() {
     o_d2a_place = ppc_hook("D2ACommon_Placement", d2a_place);
     o_text = ppc_hook("Text_Draw", text_draw);
     if (!crossbow_a) wpad_set_classic_filter(crossbow_buttons);
+    // TLS_ICONS=a or b: the buttons' pictures as on an Xbox pad where A, or B, confirms
+    const char* icons = icons_env;
+    if (icons) padfilm_ready();
+    icons_install(!icons ? Icons::Original : *icons == 'a' ? Icons::XboxLabel : *icons == 'b' ? Icons::XboxPosition : Icons::Original, !crossbow_a);
+    if (icons || !crossbow_a) o_message = ppc_hook("Message_Find", message_find);
     if (tag_kind || mtx_log)
         o_mtx = ppc_hook("GXLoadPosMtxImm", [](PPCContext& c) {
             uint32_t tag = 0;

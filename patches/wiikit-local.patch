@@ -218,10 +218,21 @@ index 3d2da4e..0784937 100644
      X(PFNGLCREATESAMPLERSPROC, glCreateSamplers)                                                    \
      X(PFNGLSAMPLERPARAMETERIPROC, glSamplerParameteri)                                              \
 diff --git a/runtime/gx.cpp b/runtime/gx.cpp
-index f3b4379..5627240 100644
+index f3b4379..16fe51f 100644
 --- a/runtime/gx.cpp
 +++ b/runtime/gx.cpp
-@@ -177,6 +177,11 @@ uint64_t map_bound[8];                             // what the renderer has on e
+@@ -169,14 +169,21 @@ struct TexKeyHash {
+         return (size_t)(k.addr * 0x9E3779B1u ^ k.shape * 0x85EBCA77u ^ k.levels ^ k.tlut);
+     }
+ };
+-struct TexEntry { uint32_t id; uint64_t hash; uint32_t gen; };
++struct TexEntry { uint32_t id; uint64_t hash; uint32_t gen; bool own; };   // own: the port has pictures for it
+ std::unordered_map<TexKey, TexEntry, TexKeyHash> tcache;
+ uint32_t tex_next_id = 1, tex_gen = 1;
+ uint8_t tex_dirty = 0xFF;                          // maps whose binding must be looked at again
++TexFilter tex_filter = nullptr;                    // the port's own pictures (rt.h)
++uint32_t tex_variant = 0;
+ uint64_t map_bound[8];                             // what the renderer has on each map
  
  struct CopyRec { size_t size; uint64_t hash; uint32_t fmt; int w, h; };
  std::unordered_map<uint32_t, CopyRec> copies;      // EFB copies to texture, by address
@@ -233,7 +244,18 @@ index f3b4379..5627240 100644
  
  // texture format an EFB copy format produces in RAM (for its size)
  uint32_t copy_tex_fmt(uint32_t cf) {
-@@ -263,7 +268,7 @@ void bind_map(int m) {
+@@ -241,7 +248,9 @@ void bind_map(int m) {
+         th = hash_mem(pal, n) ^ tfmt;
+     }
+     TexKey key{addr, fmt | (uint32_t)w << 4 | (uint32_t)h << 16, (uint32_t)levels, th};
+-    auto [it, fresh] = tcache.try_emplace(key, TexEntry{tex_next_id, 0, 0});
++    if (tex_variant)                               // (only a texture the port has pictures for has others)
++        if (auto base = tcache.find(key); base != tcache.end() && base->second.own) key.levels |= tex_variant << 8;
++    auto [it, fresh] = tcache.try_emplace(key, TexEntry{tex_next_id, 0, 0, false});
+     if (fresh) ++tex_next_id;
+     TexEntry& e = it->second;
+     bool upload = false;
+@@ -263,7 +272,7 @@ void bind_map(int m) {
          size_t at = rec.size();
          for (int l = 0; l < levels; ++l) {
              int lw = std::max(1, w >> l), lh = std::max(1, h >> l);
@@ -242,7 +264,24 @@ index f3b4379..5627240 100644
              s += gxtex_size(fmt, lw, lh);
          }
          static const char* dump = std::getenv("WIIKIT_TEXDUMP");     // debugging: uploads as PNGs
-@@ -445,7 +450,11 @@ void efb_copy(uint32_t v) {
+@@ -273,6 +282,16 @@ void bind_map(int m) {
+             std::snprintf(name, sizeof name, "%s/tex_%04d_%08X_f%u_%dx%d.png", dump, dumped++, addr, fmt, w, h);
+             write_png(name, w, h, rec.data() + at);
+         }
++        int k = 0;
++        if (const auto* own = tex_filter ? tex_filter(e.hash, key.levels >> 8, w, h, rec.data() + at, k) : nullptr;
++            own && own->size() == (size_t)w * k * h * k * 4) {
++            rec.resize(at - 5);                    // width, height, levels again
++            put<uint16_t>((uint16_t)(w * k));
++            put<uint16_t>((uint16_t)(h * k));
++            put<uint8_t>(0x80 | 1);                // the renderer makes the smaller levels
++            std::memcpy(grow(own->size()), own->data(), own->size());
++        }
++        e.own = k > 0;
+         map_bound[m] = e.id;
+     } else if (map_bound[m] != e.id) {
+         put<uint8_t>(VC_TEXBIND);
+@@ -445,7 +464,11 @@ void efb_copy(uint32_t v) {
      if (v >> 9 & 1) { w = (w + 1) / 2; h = (h + 1) / 2; }
      uint32_t tpf = v >> 3 & 15, real = tpf / 2 + (tpf & 1) * 8;
      size_t size = gxtex_size(copy_tex_fmt(real), w, h);
@@ -255,7 +294,7 @@ index f3b4379..5627240 100644
      tex_dirty = 0xFF;
  }
  
-@@ -460,7 +469,7 @@ void bp_write(uint32_t v) {
+@@ -460,7 +483,7 @@ void bp_write(uint32_t v) {
          // when the renderer gets there, as the GP would: the game waits
          // for it asleep (GXWaitDrawDone), and its other threads (the
          // disc, the sound stream) run meanwhile
@@ -264,7 +303,7 @@ index f3b4379..5627240 100644
          pe_ctrl |= 8; ++st.done; os_raise();
          return;
      case 0x47: pe_token = (uint16_t)val; return;                      // token
-@@ -484,8 +493,15 @@ void bp_write(uint32_t v) {
+@@ -484,8 +507,15 @@ void bp_write(uint32_t v) {
      if (reg == 0x52) { ++st.copies; efb_copy(bp[reg]); }
  }
  
@@ -280,7 +319,7 @@ index f3b4379..5627240 100644
      if (addr + n > 0x1058) n = 0x1058 - addr;
      for (uint32_t i = 0; i < n; ++i) xf[addr + i] = be32(src + 4 * i);
      if (FILE* tf = trace_file()) {
-@@ -532,6 +548,18 @@ size_t parse(const uint8_t* p, size_t n, bool in_dl) {
+@@ -532,6 +562,23 @@ size_t parse(const uint8_t* p, size_t n, bool in_dl) {
          uint32_t h = be32(p + 1), cnt = (h >> 16 & 0xF) + 1, addr = h & 0xFFFF;
          size_t len = 5 + 4 * cnt;
          if (n < len) return 0;
@@ -296,10 +335,15 @@ index f3b4379..5627240 100644
 +            }
 +            return len;
 +        }
++        // an XF load to 0x1110: which of the port's own pictures the textures from here on take
++        if (addr == 0x1110 && cnt == 1) {
++            if (uint32_t v = be32(p + 5) & 0xFF; v != tex_variant) { tex_variant = v; tex_dirty = 0xFF; }
++            return len;
++        }
          xf_load(addr, cnt, p + 5);
          return len;
      }
-@@ -571,7 +599,11 @@ size_t parse(const uint8_t* p, size_t n, bool in_dl) {
+@@ -571,7 +618,11 @@ size_t parse(const uint8_t* p, size_t n, bool in_dl) {
              } else {
                  sync_textures();
              }
@@ -312,7 +356,7 @@ index f3b4379..5627240 100644
              bool extend = rec.size() == draw_end && rec[draw_hdr + 1] == (op & 0xF8);
              if (!extend) {
                  draw_hdr = rec.size();
-@@ -579,6 +611,8 @@ size_t parse(const uint8_t* p, size_t n, bool in_dl) {
+@@ -579,6 +630,8 @@ size_t parse(const uint8_t* p, size_t n, bool in_dl) {
                  put<uint8_t>(op & 0xF8);
                  put<uint8_t>(0);
                  put<uint32_t>(0);
@@ -321,7 +365,7 @@ index f3b4379..5627240 100644
              }
              size_t at = rec.size();
              put<uint32_t>(count);
-@@ -591,8 +625,13 @@ size_t parse(const uint8_t* p, size_t n, bool in_dl) {
+@@ -591,8 +644,13 @@ size_t parse(const uint8_t* p, size_t n, bool in_dl) {
              } else {
                  fl = decode_vertices(f, p + 3, count, out);
              }
@@ -336,7 +380,7 @@ index f3b4379..5627240 100644
                  rec.insert(rec.begin() + (ptrdiff_t)at, hdr, hdr + sizeof hdr);
                  draw_hdr = at;
              }
-@@ -601,6 +640,14 @@ size_t parse(const uint8_t* p, size_t n, bool in_dl) {
+@@ -601,6 +659,14 @@ size_t parse(const uint8_t* p, size_t n, bool in_dl) {
              std::memcpy(&pieces, &rec[draw_hdr + 3], 4);
              ++pieces;
              std::memcpy(&rec[draw_hdr + 3], &pieces, 4);
@@ -351,16 +395,17 @@ index f3b4379..5627240 100644
              draw_end = rec.size();
              flush(false);
          }
-@@ -698,6 +745,8 @@ static void encode_tex(uint32_t fmt, int w, int h, const uint8_t* rgba, uint8_t*
+@@ -698,6 +764,9 @@ static void encode_tex(uint32_t fmt, int w, int h, const uint8_t* rgba, uint8_t*
          }
  }
  
++void gx_set_tex_filter(TexFilter f) { tex_filter = f; }
 +void gx_copy_batch(bool on) { hw_run_locked([&] { batch_on = on; }); }
 +
  bool gx_copy_to_ram(uint32_t addr) {
      CopyRec rec_copy;
      bool known = false;
-@@ -709,7 +758,31 @@ bool gx_copy_to_ram(uint32_t addr) {
+@@ -709,7 +778,31 @@ bool gx_copy_to_ram(uint32_t addr) {
      if (!known || rec_copy.fmt > 6) return false;
      submit_record(false);
      std::vector<uint8_t> rgba;
@@ -393,7 +438,7 @@ index f3b4379..5627240 100644
      std::vector<uint8_t> out(rec_copy.size);
      encode_tex(rec_copy.fmt, rec_copy.w, rec_copy.h, rgba.data(), out.data());
      hw_run_locked([&] {
-@@ -730,7 +803,9 @@ void gx_init() {
+@@ -730,7 +823,9 @@ void gx_init() {
  // AI's, which start each audio frame's mix, above all. So does this wait.
  // A handler may switch guest threads, and another thread may hand the
  // record over in the meantime.
@@ -787,13 +832,20 @@ index 0030031..ebc6cef 100644
      }
      if (r->ExceptionCode == EXCEPTION_STACK_OVERFLOW) rt_die("host stack overflow");
 diff --git a/runtime/rt.h b/runtime/rt.h
-index daf73d5..72f95c8 100644
+index daf73d5..b65e9be 100644
 --- a/runtime/rt.h
 +++ b/runtime/rt.h
-@@ -74,6 +74,10 @@ void gx_submit_pending();                         // after a burst, outside g_hw
+@@ -74,6 +74,17 @@ void gx_submit_pending();                         // after a burst, outside g_hw
  // game that reads the copy on the CPU (the renderer otherwise keeps copies
  // on the host GPU only). False if no copy was made to addr (physical).
  bool gx_copy_to_ram(uint32_t addr);
++// A port's own pictures: asked for each texture as it is uploaded, with its bytes' hash and its decoded
++// RGBA pixels. A picture given back is drawn in its place: the same picture k times as wide and high
++// (filtered with its own smaller levels), the texture coordinates as they were. The variant is what the
++// port last wrote to XF 0x1110 (no such register), 0 at first: a texture may have one picture for each. k is 0 as
++// it comes, and left so for a texture the port has no picture for.
++using TexFilter = const std::vector<uint8_t>* (*)(uint64_t hash, uint32_t variant, int w, int h, const uint8_t* rgba, int& k);
++void gx_set_tex_filter(TexFilter f);
 +void gx_copy_batch(bool on);     // the copies made while it is on are read back together, at the first gx_copy_to_ram
 +#include <atomic>
 +extern std::atomic<int> g_dd_pending;
@@ -802,7 +854,7 @@ index daf73d5..72f95c8 100644
  void hw_run_locked(const std::function<void()>& fn);   // run fn holding the hardware lock
  
 diff --git a/runtime/video.cpp b/runtime/video.cpp
-index 80d48fd..4b8d46b 100644
+index 80d48fd..4ae8474 100644
 --- a/runtime/video.cpp
 +++ b/runtime/video.cpp
 @@ -18,6 +18,7 @@
@@ -904,7 +956,7 @@ index 80d48fd..4b8d46b 100644
  SDL_Window* win = nullptr;
  int S = 1;                                         // EFB scale
 -GLuint efb_fbo, efb_col, efb_dep, copy_fbo, vao, empty_vao, vbo, quad_ibo, xf_ubo, ps_ubo, samplers[8];
-+GLuint efb_fbo, efb_col, efb_dep, copy_fbo, vao, empty_vao, vbo, quad_ibo, samplers[8];
++GLuint efb_fbo, efb_col, efb_dep, copy_fbo, vao, empty_vao, vbo, quad_ibo, samplers[8], own_sampler;
  GLuint copy_prog;
  GLint copy_rect_loc, copy_mode_loc;
 -constexpr size_t VBO_CAP = 64u << 20;
@@ -912,7 +964,7 @@ index 80d48fd..4b8d46b 100644
  size_t vbo_off = 0;
  // The vertex buffer is a ring mapped once, persistently: draws copy their
  // vertices straight into it. glBufferSubData into a buffer the GPU is still
-@@ -96,6 +134,47 @@ GLsync vbo_fence[4] = {};
+@@ -96,13 +134,65 @@ GLsync vbo_fence[4] = {};
  constexpr size_t VBO_QUARTER = VBO_CAP / 4;
  PSUniforms ps_last;
  bool ps_valid = false;
@@ -960,7 +1012,8 @@ index 80d48fd..4b8d46b 100644
  uint32_t sampler_mode[8][2];
  bool sampler_set[8];
  
-@@ -103,6 +182,17 @@ struct Tex { GLuint name = 0; int w = 0, h = 0, levels = 0; };
+-struct Tex { GLuint name = 0; int w = 0, h = 0, levels = 0; };
++struct Tex { GLuint name = 0; int w = 0, h = 0, levels = 0; bool own = false; };   // own: the port's own picture
  std::unordered_map<uint32_t, Tex> texs;            // decoded textures, by id
  std::unordered_map<uint32_t, Tex> efb_copies;      // EFB copies to texture, by address
  std::unordered_map<uint32_t, Tex> xfbs;            // EFB copies to the XFB, by address
@@ -2026,7 +2079,11 @@ index 80d48fd..4b8d46b 100644
      ps_last = u;
      ps_valid = true;
  }
-@@ -498,11 +1460,26 @@ void bind_textures() {
+@@ -495,14 +1457,30 @@ void bind_textures() {
+     for (int m = 0; m < 8; ++m) {
+         if (!(used >> m & 1)) continue;
+         GLuint name = 0;
++        bool own = false;
          if (map_src[m] >> 32) {
              auto it = efb_copies.find((uint32_t)map_src[m]);
              if (it != efb_copies.end()) name = it->second.name;
@@ -2048,18 +2105,19 @@ index 80d48fd..4b8d46b 100644
 +            }
          } else {
              auto it = texs.find((uint32_t)map_src[m]);
-             if (it != texs.end()) name = it->second.name;
+-            if (it != texs.end()) name = it->second.name;
++            if (it != texs.end()) { name = it->second.name; own = it->second.own; }
          }
 -        glBindTextureUnit(m, name);
          int off = (m & 3) + (m >= 4 ? 0x20 : 0);
          uint32_t m0 = bp[0x80 + off], m1 = bp[0x84 + off];
          if (!sampler_set[m] || sampler_mode[m][0] != m0 || sampler_mode[m][1] != m1) {
-@@ -518,17 +1495,654 @@ void bind_textures() {
+@@ -518,17 +1496,654 @@ void bind_textures() {
              sampler_mode[m][1] = m1;
              sampler_set[m] = true;
          }
 -        glBindSampler(m, samplers[m]);
-+        bind_unit(m, name, samplers[m]);
++        bind_unit(m, name, own ? own_sampler : samplers[m]);
 +    }
 +}
 +
@@ -2715,7 +2773,7 @@ index 80d48fd..4b8d46b 100644
      }
      uint32_t cull = bp[0x00] >> 14 & 3;
      bool tri = prim < 0xA8;
-@@ -536,68 +2150,285 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
+@@ -536,68 +2151,285 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
      GLuint prog = program_for(vflags);
      if (!prog) return;
      ++cnt.draws;
@@ -3034,7 +3092,7 @@ index 80d48fd..4b8d46b 100644
  
      if (efb_dumping() && std::getenv("WIIKIT_DRAWLOG")) {         // debugging: where each draw lands
          static FILE* lf = std::fopen("drawlog.txt", "w");
-@@ -619,11 +2450,26 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
+@@ -619,11 +2451,26 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
                       v0.mtx[0], v0.pos[0], v0.pos[1], v0.pos[2], pos[0], pos[1], pos[2], c[0] / c[3], c[1] / c[3], c[3],
                       (bp[0x00] >> 10 & 15) + 1, xf[0x1009] & 3);
      }
@@ -3063,7 +3121,7 @@ index 80d48fd..4b8d46b 100644
          q = (q + 1) % 4;
          vbo_off = (q * VBO_QUARTER + sizeof(GVtx) - 1) / sizeof(GVtx) * sizeof(GVtx);
          if (vbo_fence[q]) {
-@@ -632,13 +2478,20 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
+@@ -632,13 +2479,20 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
              vbo_fence[q] = nullptr;
          }
      }
@@ -3086,7 +3144,7 @@ index 80d48fd..4b8d46b 100644
          std::memcpy(&k, pieces, 4);
          std::memcpy(vbo_ptr + vbo_off + (size_t)at * sizeof(GVtx), pieces + 4, (size_t)k * sizeof(GVtx));
          firsts.push_back(base + (GLint)at);
-@@ -646,7 +2499,16 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
+@@ -646,7 +2500,16 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
          pieces += 4 + (size_t)k * sizeof(GVtx);
          at += k;
      }
@@ -3104,7 +3162,7 @@ index 80d48fd..4b8d46b 100644
      GLenum mode;
      switch (prim) {
      case 0x80: case 0x88:                                      // quads: a static index buffer of their triangles
-@@ -703,35 +2565,498 @@ void efb_readback() {
+@@ -703,35 +2566,498 @@ void efb_readback() {
      rb_cv.notify_all();
  }
  
@@ -3617,7 +3675,7 @@ index 80d48fd..4b8d46b 100644
              xf_lo = std::min<uint32_t>(xf_lo, a);
              xf_hi = std::max<uint32_t>(xf_hi, a + n);
              break;
-@@ -739,22 +3064,26 @@ void exec(const std::vector<uint8_t>& data) {
+@@ -739,36 +3065,425 @@ void exec(const std::vector<uint8_t>& data) {
          case VC_DRAW: {
              uint8_t prim = rd<uint8_t>(p), fl = rd<uint8_t>(p);
              uint32_t pieces = rd<uint32_t>(p);
@@ -3639,19 +3697,25 @@ index 80d48fd..4b8d46b 100644
              int w = rd<uint16_t>(p), h = rd<uint16_t>(p), levels = rd<uint8_t>(p);
              Tex& t = texs[id];
 -            ensure_tex(t, w, h, levels);
++            const bool own = levels & 0x80;        // the port's own picture: one level, the others made here
++            if (own) levels = 1;
++            t.own = own;
++            const int made = own ? std::bit_width((unsigned)std::max(w, h)) : levels;
 +            // the halfway frame uploads again only a texture its frame changed
 +            // more than once (between its draws); the others hold the frame's already
 +            bool up = !ghost_mode && (!mid_mode || tex_ups[id] > 1);
 +            if (!mid_mode && opt.interpolate) ++tex_ups_cur[id];
-+            if (up) { ensure_tex(t, w, h, levels); ++hc.ups; }
++            if (up) { ensure_tex(t, w, h, made); ++hc.ups; }
              for (int l = 0; l < levels; ++l) {
                  int lw = std::max(1, w >> l), lh = std::max(1, h >> l);
 -                glTextureSubImage2D(t.name, l, 0, 0, lw, lh, GL_RGBA, GL_UNSIGNED_BYTE, p);
 +                if (up) { glTextureSubImage2D(t.name, l, 0, 0, lw, lh, GL_RGBA, GL_UNSIGNED_BYTE, p); hc.up_bytes += (uint64_t)lw * lh * 4; }
                  p += (size_t)lw * lh * 4;
              }
++            if (up && own) glGenerateTextureMipmap(t.name);
              map_src[m] = id;
-@@ -763,12 +3092,392 @@ void exec(const std::vector<uint8_t>& data) {
+             break;
+         }
          case VC_TEXBIND: { uint8_t m = rd<uint8_t>(p); map_src[m] = rd<uint32_t>(p); break; }
          case VC_TEXEFB: { uint8_t m = rd<uint8_t>(p); map_src[m] = 1ull << 32 | rd<uint32_t>(p); break; }
          case VC_FRAME: break;
@@ -4045,7 +4109,7 @@ index 80d48fd..4b8d46b 100644
  // ---- presenting -----------------------------------------------------------------------------------
  uint32_t crc_table[256];
  uint32_t crc32(const uint8_t* p, size_t n, uint32_t c = 0xFFFFFFFFu) {
-@@ -862,6 +3571,7 @@ constexpr uint32_t kStick = 1u << 16;               // L up, down, left, right,
+@@ -862,6 +3577,7 @@ constexpr uint32_t kStick = 1u << 16;               // L up, down, left, right,
  std::vector<Binding> bindings;
  int keys_input = INPUT_MODE_AUTO;                        // the key file's Input
  bool face_by_label = false;                         // the key file's Face Buttons = Label
@@ -4053,7 +4117,7 @@ index 80d48fd..4b8d46b 100644
  float dead_zone = 0.15f;                            // the key file's Dead Zone: of the sticks' travel, radial
  
  const char* DEFAULT_KEYS =
-@@ -890,7 +3600,8 @@ const char* DEFAULT_KEYS =
+@@ -890,7 +3606,8 @@ const char* DEFAULT_KEYS =
      "# wiiboot --input says the same).\n"
      "# The pad: its triggers are ZL and ZR, its shoulders L and R, Start +, Back -, its guide button Home.\n"
      "# Face Buttons = Position: the right one is A, the bottom one B, the top one X, the left one Y (the\n"
@@ -4063,7 +4127,7 @@ index 80d48fd..4b8d46b 100644
      "# Dead Zone: how far the pad's sticks move before they count, of their travel.\n"
      "Input        = Auto\n"
      "Face Buttons = Position\n"
-@@ -978,9 +3689,10 @@ bool parse_keys(const std::string& text, const std::string& path, bool remote, b
+@@ -978,9 +3695,10 @@ bool parse_keys(const std::string& text, const std::string& path, bool remote, b
                  continue;
              }
              if (SDL_strcasecmp(lhs.c_str(), "Face Buttons") == 0) {
@@ -4077,7 +4141,7 @@ index 80d48fd..4b8d46b 100644
                  continue;
              }
              if (SDL_strcasecmp(lhs.c_str(), "Dead Zone") == 0) {
-@@ -1107,6 +3819,7 @@ ClassicState classic_from_pad(SDL_Gamepad* g) {
+@@ -1107,6 +3825,7 @@ ClassicState classic_from_pad(SDL_Gamepad* g) {
      for (auto& f : face) {
          if (!SDL_GetGamepadButton(g, f.b)) continue;
          uint32_t bit = f.pos;
@@ -4085,7 +4149,7 @@ index 80d48fd..4b8d46b 100644
          if (face_by_label) switch (SDL_GetGamepadButtonLabel(g, f.b)) {
              case SDL_GAMEPAD_BUTTON_LABEL_A: case SDL_GAMEPAD_BUTTON_LABEL_CROSS: bit = CL_A; break;
              case SDL_GAMEPAD_BUTTON_LABEL_B: case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE: bit = CL_B; break;
-@@ -1220,16 +3933,38 @@ void update_pad() {
+@@ -1220,16 +3939,38 @@ void update_pad() {
          hidden = p.pointer;
          if (hidden) SDL_HideCursor(); else SDL_ShowCursor();
      }
@@ -4128,7 +4192,7 @@ index 80d48fd..4b8d46b 100644
          for (const char* q = script; *q;) {
              char* e;
              double at = std::strtod(q, &e);
-@@ -1239,6 +3974,19 @@ void update_pad() {
+@@ -1239,6 +3980,19 @@ void update_pad() {
                  float x = std::strtof(q + 1, &e), y = std::strtof(e + 1, &e);
                  if (t >= at) { sx = x; sy = y; spointer = true; }
                  q = e;
@@ -4148,7 +4212,7 @@ index 80d48fd..4b8d46b 100644
              } else {
                  for (; *q && *q != ' '; ++q) {
                      static const char names[] = "AB12+-HUDLR";
-@@ -1251,6 +3999,7 @@ void update_pad() {
+@@ -1251,6 +4005,7 @@ void update_pad() {
              }
              while (*q == ' ') ++q;
          }
@@ -4156,7 +4220,7 @@ index 80d48fd..4b8d46b 100644
          if (spointer && !p.pointer) { p.x = sx; p.y = sy; p.pointer = true; }
      }
      p.buttons |= scripted;
-@@ -1265,6 +4014,7 @@ void update_pad() {
+@@ -1265,6 +4020,7 @@ void update_pad() {
                                                    {0x0008, CL_UP}, {0x0004, CL_DOWN}, {0x0001, CL_LEFT}, {0x0002, CL_RIGHT}};
          for (auto& m : from_remote)
              if (scripted & m[0]) cl |= m[1];
@@ -4164,7 +4228,7 @@ index 80d48fd..4b8d46b 100644
          ClassicState& k = c[0];
          k.connected = true;
          k.buttons = cl & 0xFFFF;
-@@ -1275,18 +4025,143 @@ void update_pad() {
+@@ -1275,18 +4031,143 @@ void update_pad() {
          k.ry = dir(4) - dir(5);
          if (k.lx && k.ly) { k.lx *= 0.7071f; k.ly *= 0.7071f; }
          if (k.rx && k.ry) { k.rx *= 0.7071f; k.ry *= 0.7071f; }
@@ -4308,7 +4372,7 @@ index 80d48fd..4b8d46b 100644
      ++cnt.presents;
      int ww = 0, wh = 0;
      SDL_GetWindowSizeInPixels(win, &ww, &wh);
-@@ -1295,10 +4170,22 @@ void present() {
+@@ -1295,10 +4176,22 @@ void present() {
      glColorMask(1, 1, 1, 1);
      glClearColor(0, 0, 0, 1);
      glClear(GL_COLOR_BUFFER_BIT);
@@ -4335,7 +4399,7 @@ index 80d48fd..4b8d46b 100644
          Rect r = picture_rect((float)ww, (float)wh);
          int dx = (int)std::lround(r.x), dy = (int)std::lround(r.y);
          int dw = (int)std::lround(r.w), dh = (int)std::lround(r.h);
-@@ -1306,13 +4193,20 @@ void present() {
+@@ -1306,13 +4199,20 @@ void present() {
          glBlitNamedFramebuffer(copy_fbo, 0, 0, 0, t.w, t.h, dx, dy + dh, dx + dw, dy,   // top row first
                                 GL_COLOR_BUFFER_BIT, GL_LINEAR);
      }
@@ -4358,7 +4422,7 @@ index 80d48fd..4b8d46b 100644
          write_png(std::string(opt.dump_dir) + name, ww, wh, flip.data());
      }
      SDL_GL_SwapWindow(win);
-@@ -1337,6 +4231,23 @@ void setup() {
+@@ -1337,6 +4237,23 @@ void setup() {
      glNamedFramebufferTexture(efb_fbo, GL_DEPTH_ATTACHMENT, efb_dep, 0);
      if (glCheckNamedFramebufferStatus(efb_fbo, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
          rt_die("video: the EFB framebuffer is incomplete");
@@ -4382,7 +4446,7 @@ index 80d48fd..4b8d46b 100644
      glCreateFramebuffers(1, &copy_fbo);
      glBindFramebuffer(GL_FRAMEBUFFER, efb_fbo);
      glClearColor(0, 0, 0, 1);
-@@ -1379,18 +4290,22 @@ void setup() {
+@@ -1379,18 +4296,27 @@ void setup() {
      }
      glBindVertexArray(vao);
  
@@ -4400,6 +4464,11 @@ index 80d48fd..4b8d46b 100644
 +    glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &ua);
 +    ubo_align = (size_t)std::max(ua, 16);
      glCreateSamplers(8, samplers);
++    glCreateSamplers(1, &own_sampler);
++    glSamplerParameteri(own_sampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++    glSamplerParameteri(own_sampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++    glSamplerParameteri(own_sampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++    glSamplerParameteri(own_sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
  
      copy_prog = link(FULLSCREEN_VS, COPY_FS);
      if (!copy_prog) rt_die("video: the EFB copy program does not build");
@@ -4411,7 +4480,7 @@ index 80d48fd..4b8d46b 100644
  }
  
  }  // namespace
-@@ -1454,15 +4369,19 @@ bool video_efb_read(std::vector<uint32_t>& argb, std::vector<uint32_t>& z) {
+@@ -1454,15 +4380,19 @@ bool video_efb_read(std::vector<uint32_t>& argb, std::vector<uint32_t>& z) {
  }
  
  bool video_copy_read(uint32_t addr, int w, int h, std::vector<uint8_t>& rgba) {
@@ -4435,7 +4504,7 @@ index 80d48fd..4b8d46b 100644
      }
      if (wake) SDL_SignalSemaphore(wake);
      while (!rb_ready) {                              // taking interrupts meanwhile, as video_efb_read
-@@ -1504,6 +4423,42 @@ void video_retrace() {
+@@ -1504,6 +4434,42 @@ void video_retrace() {
      if (wake) SDL_SignalSemaphore(wake);
  }
  
@@ -4478,7 +4547,7 @@ index 80d48fd..4b8d46b 100644
  // ---- the window --------------------------------------------------------------------------------
  void video_run(const char* title) {
      if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) rt_die("video: SDL_Init: %s", SDL_GetError());
-@@ -1524,8 +4479,11 @@ void video_run(const char* title) {
+@@ -1524,8 +4490,11 @@ void video_run(const char* title) {
      SDL_GLContext ctx = SDL_GL_CreateContext(win);
      if (!ctx) rt_die("video: no OpenGL 4.5 context: %s", SDL_GetError());
      SDL_GL_MakeCurrent(win, ctx);
@@ -4491,7 +4560,7 @@ index 80d48fd..4b8d46b 100644
      rt_log("video: %s, %s", (const char*)glGetString(GL_RENDERER), (const char*)glGetString(GL_VERSION));
      if (debug) {
          glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
-@@ -1544,8 +4502,26 @@ void video_run(const char* title) {
+@@ -1544,8 +4513,26 @@ void video_run(const char* title) {
      }
      rt_log("video: internal resolution x%d (EFB %d x %d)", S, EFB_W * S, EFB_H * S);
      setup();
@@ -4518,7 +4587,7 @@ index 80d48fd..4b8d46b 100644
      uint64_t frames_then = 0;
      uint32_t seen = retraces.load();
      std::string base_title = title;
-@@ -1562,6 +4538,11 @@ void video_run(const char* title) {
+@@ -1562,6 +4549,11 @@ void video_run(const char* title) {
                   ((e.key.scancode == SDL_SCANCODE_RETURN || e.key.scancode == SDL_SCANCODE_KP_ENTER) &&
                    (e.key.mod & SDL_KMOD_ALT))))
                  SDL_SetWindowFullscreen(win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN));
@@ -4530,7 +4599,7 @@ index 80d48fd..4b8d46b 100644
              // F12: the next frame's GX commands to a file (debugging, as WIIKIT_GXTRACE)
              if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F12 && !e.key.repeat)
                  gx_trace_next_frame();
-@@ -1579,13 +4560,45 @@ void video_run(const char* title) {
+@@ -1579,13 +4571,45 @@ void video_run(const char* title) {
                  if (SDL_ShowMessageBox(&box, &choice) && choice == 1) quit = true;
              }
          }
@@ -4576,7 +4645,7 @@ index 80d48fd..4b8d46b 100644
              gx_report();
              std::fflush(stdout);
              std::_Exit(0);
-@@ -1604,16 +4617,59 @@ void video_run(const char* title) {
+@@ -1604,16 +4628,59 @@ void video_run(const char* title) {
          if (now - t_title >= std::chrono::seconds(1)) {
              double s = std::chrono::duration<double>(now - t_title).count();
              char buf[256];
@@ -4639,7 +4708,7 @@ index 80d48fd..4b8d46b 100644
              frames_then = cnt.frames;
              t_title = now;
          }
-@@ -1626,28 +4682,79 @@ void video_run(const char* title) {
+@@ -1626,28 +4693,79 @@ void video_run(const char* title) {
                  c = std::move(q.front());
                  q.pop_front();
              }

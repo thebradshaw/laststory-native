@@ -685,3 +685,30 @@ animation: its name, the scale, and the point it shrinks towards.
 - Checked at the cave's save point against the game's own controls: the same shot on R as on A before, the closer view
   on A. The SHOOT prompt still shows A: that belongs to the button pictures, not done yet.
 - WIIKIT_PAD: "[a" holds A, "]a" lets it go.
+
+## Build 57: the Xbox pad's buttons
+
+ICONS=xbox (default; TLS_ICONS=a or b, after CONFIRM), ICONS=original. tools/icons.cpp, tools/padfilm.cpp.
+
+- **Pictures.** The button prompts are cells of ui_font_con (white letters, the ring is another picture), the marks in
+  texts and tutorials cells of icon_tutorial_c. wiikit's gx asks a filter of the port (gx_set_tex_filter in rt.h) for
+  each texture as it is uploaded; the two sheets are known by their bytes' hash and drawn again four times as large, the
+  letters from strokes of our own. The renderer makes their smaller levels and filters them with a sampler of its own.
+- **Which button.** The game has a table of its marks ($TBa, $MBczl ...) at 8073CE90, 52 bytes each: the text (UTF-16, 20
+  bytes), the picture, its cell with the Remote (+0x18) and with the Classic (+0x1C). It pairs A with a, B with R (b in
+  menus), C with L, Z with ZL, 1 with -, 2 with +, + with y, - with x. So the texts show the Classic's by themselves, but
+  for the $M marks, whose two cells are the same.
+- **Texts.** Message_Find (801F3E20) looks a text up by its number; it is put right in place first (icons_text). The first
+  tutorials (8000000-8000999) give the Remote's button, an empty line, then the Classic's: cut at the line, the $M
+  marks turned into the Classic's. The table's texts have CR LF. 8006201 (aiming) swaps shoot and zoom with CROSSBOW=R.
+  In English it says RT, as the prompt; elsewhere RB (both shoot), as a text may not grow.
+- **SHOOT.** An XF load to 0x1110 (no such register) says which picture a sheet with more than one takes: while
+  aiming, ZR where the A is. The interface's draws only queue their pictures, so it is set for as long as the aiming lasts.
+- **Films.** movie/tt001 to tt008 have the Wii Remote and the Nunchuk painted in. After THPPlayer_DecodeNext the decoded
+  planes (player at 807C9AA0: +0x14C, frame number +0x158, frames +0x50, size +0x80) get a panel with a pad over them.
+  When they show and what is lit was read off every frame (the colours that leave the sepia); films are known by their
+  number of frames. tt009 has none.
+- Not changed: the options' controller page (ui_controller1_*: a Classic Controller), 1 and 2 on icon_tutorial_c.
+- Checked here: the first tutorial from a new game, four from the menu's list (three with films, lit as painted), the SAVE and SHOOT
+  prompts, the options' controller page (its list agrees with the texts), CONFIRM=B, X skips, Y opens the menu, LB resets
+  the options. Headless and under Wine, not on a real pad. The films' pad was laid over all nine offline.

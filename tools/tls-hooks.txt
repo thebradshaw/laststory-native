@@ -28,3 +28,4 @@ D2ATask_Init
 D2ATask_Draw
 D2ACommon_Placement
 Text_Draw
+Message_Find
