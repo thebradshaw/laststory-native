@@ -357,7 +357,7 @@ void mix_music(float dt) {
     loud = on ? std::min(1.0f, loud + dt / 1.5f) : std::max(0.0f, loud - dt / (leaving ? 2.8f : 0.4f));
     if (loud == was) return;
     if (was == 0) SDL_ResumeAudioStreamDevice(music);
-    SDL_SetAudioStreamGain(music, 0.35f * loud * loud);
+    SDL_SetAudioStreamGain(music, 0.175f * loud * loud);
     if (loud == 0) SDL_PauseAudioStreamDevice(music);                            // it goes on from here next time
 }
 void music_button() {                                // in the corner of every page
@@ -798,7 +798,7 @@ int main(int argc, char** argv) {
         std::filesystem::current_path(std::filesystem::path((const char8_t*)base), e);
     }
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
-    SDL_SetAppMetadata("The Last Story SETUP", "66", nullptr);
+    SDL_SetAppMetadata("The Last Story SETUP", "67", nullptr);
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SETUP", SDL_GetError(), nullptr); return 1; }
     settings.load();
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
