@@ -84,3 +84,5 @@ addr	name	evidence
 801ED928	D2ACommon_Placement	an element of a .d2a animation on the screen, its parents taken in: r4 out x, y, scale x, scale y, z; r5 colour; r6 turn; r7 tint (calls itself for the parent)
 80067480	Text_Draw	a string on the screen: +0x10 the text (UTF-16), +0x14 x, +0x18 y, +0x1C letter width, +0x20 letter height, +0x24 colour, +0x60 how it is aligned
 801F3E20	Message_Find	(table, out, id): copies the text with that number to the string at out, 0 if there is none; the table is a count, then a pointer to pairs of a number and a UTF-16 text, 0 at its end (text tables such as the tutorials', mv_tt*)
+80046228	DiscWait_Turn	one turn of the wait for a blocking disc read (8059DC50, 8059DD4C): runs what is queued for the main thread, sleeps
+80046398	DiscRead_Done	DVDReadAsync's callback for the blocking reads: r13-0x6840 = 1 (it is done), r13-0x683C = the length read

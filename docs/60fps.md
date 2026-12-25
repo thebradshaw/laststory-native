@@ -792,3 +792,38 @@ SETUP's Texture pack page takes a folder (or an archive that Windows' tar can un
 Texture pack, Get the UHD pack: the player's browser opens the pack's forum page, and SETUP waits for the file to arrive in the
 Downloads folder, unpacks it to `texture-packs/NAME` and sets `HDTEX=own`. The pack itself is neither hosted nor included.
 Tested with made-up packs (.7z under Wine and Linux, a 1.2 GB .zip on Linux only). The forum page and the real pack were not.
+
+## Build 71: the graphics chip as the slow part (ROG Ally)
+
+Chris's log from a ROG Ally (Radeon graphics in the processor, a 120 Hz variable-refresh screen, FPS=60): the game at its 30 and the
+renderer's own work at 5 to 17 ms of 33, yet 28 to 57 frames shown and 10 to 30 dropped a second. Two causes:
+
+- The presenter learnt the screen's rate from its first 120 flips (15.04 ms, 66.5 Hz) and counted by it from then on. Such a
+  screen flips at the pace it is fed, and each flip also waited for all of the chip's work (`glFinish`). Now a learnt rate that is
+  not what the screen says it has is not used: the presenter sleeps until a frame's time, by the clock, and does not wait for the
+  chip. The same on every screen of 90 Hz or more that isn't locked to. 60 Hz screens go on as before. For `FPS=120` such a screen
+  was taken for too slow (one in-between frame); it is believed now.
+- The resolution was three times the Wii's (1,584 lines) for a screen of 1,080. `SCALE=0` now goes by quarters between about 0.6 of the
+  screen's lines and what it was before (`S`, `S_least`, `S_most`; explicit scales stay fixed). Built-in graphics start at the screen's own lines.
+
+`GpuLoad` reads two timestamps per game frame, some frames later, so nothing waits: how long the chip took, and how long after the
+last command it was done. Six of twelve frames late: a quarter or half a step down. Five calm seconds, and a time that would still
+fit: a quarter up; where that was too soon, twice as long until the next. The buffers keep their largest size; only the part in use
+changes, between two game frames.
+
+- The frame's start state is no longer copied whole twice: the copy to the XFB clears 448 of 528 lines, so those are cleared again
+  (checked against the old copies: 0 of 10 million pixels differ, color and depth).
+- With `FPS=120` the resolution gives way before the in-between frames do.
+- When the retraces come from the screen's flips and none has come for 0.1 s, the clock gives them.
+- Testing: `WIIKIT_FLIP_MS=15` (a flip takes this long), `WIIKIT_FAKE_GPU=45` (ms a frame takes at the largest scale; from frame
+  `WIIKIT_FAKE_FROM`), `WIIKIT_SCALE=1.25`, `WIIKIT_STARTCOPY=1` (the start state copied whole).
+- Not measured on the Ally. The black picture Chris saw there with FPS=120 was not reproduced.
+- **The black screen at the start** (three frames, then nothing; seen since build 59, and on Chris's ROG Ally with
+  FPS=120, first try only). The game's blocking disc reads (8059DC50, 8059DD4C) call DVDReadAsync and only then clear
+  the flag its callback sets. A read that is done by then has its answer wiped, and the wait never ends. No Wii disc is
+  that quick; a cached file is, when the thread is held up for a moment. The callback's answer is now kept and given
+  again (disc_turn, tools/tls.cpp). TLS_DISC_FAST=2 brings the hang about every time, =1 the same with the repair.
+- **A slow game at 120.** Chris's second log: the screen learnt as 119.75 Hz and the game's clock tied to it, then 13 to
+  27 game frames a second with the game thread and the renderer idle: the flips came late (x3 is too much for that chip)
+  and the retraces with them. After two seconds with more than 15% of the flips missing the game goes by the clock
+  again; a screen below 90 Hz is learnt anew after 10 s (then 20, 40, ... 300). Test: WIIKIT_FLIP_LATER=MS,FROM,TO.

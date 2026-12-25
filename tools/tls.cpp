@@ -829,7 +829,46 @@ void loading_show(PPCContext& c) {
     if (loading_notice) o_loading(c);
 }
 
+// The game's blocking disc reads (8059DC50, 8059DD4C) start the read, and only then clear the flag its
+// callback sets. A Wii's disc never answers that soon; a PC's can, and the cleared flag then left the game
+// waiting for good: a black screen after three frames. The callback's answer is kept, and given again to a
+// wait that finds the flag cleared. TLS_DISC_FAST=1 brings it about each time: these reads are done before
+// DVDReadAsync returns (TLS_DISC_FAST=2: without the repair).
+PPCFunc o_dvd_read, o_disc_turn, o_disc_done;
+std::atomic<bool> g_disc_done{false};
+std::atomic<uint32_t> g_disc_got{0};
+int disc_fast = std::getenv("TLS_DISC_FAST") ? std::atoi(std::getenv("TLS_DISC_FAST")) : 0;
+constexpr uint32_t DISC_DONE_CB = 0x80046398, DISC_FLAG = 0x6840, DISC_GOT = 0x683C;
+void dvd_read(PPCContext& c) {
+    const bool blocking = c.r[7] == DISC_DONE_CB;
+    if (blocking) g_disc_done = false;
+    o_dvd_read(c);
+    if (blocking && disc_fast)
+        for (int64_t t = now_us(); !g_disc_done && now_us() - t < 2000000;) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            PPC_POLL(c);
+        }
+}
+void disc_done(PPCContext& c) {
+    g_disc_got = c.r[3];
+    o_disc_done(c);
+    g_disc_done = true;
+}
+void disc_turn(PPCContext& c) {
+    if (g_disc_done && !ld32(c.r[13] - DISC_FLAG) && disc_fast != 2) {
+        static int told = 0;
+        if (told++ < 3) rt_log("tls: a disc read was done before the game waited for it: its answer given again");
+        st32(c.r[13] - DISC_GOT, g_disc_got);
+        st32(c.r[13] - DISC_FLAG, 1);
+        return;
+    }
+    o_disc_turn(c);
+}
+
 void install() {
+    o_dvd_read = ppc_hook("DVDReadAsync", dvd_read);
+    o_disc_turn = ppc_hook("DiscWait_Turn", disc_turn);
+    o_disc_done = ppc_hook("DiscRead_Done", disc_done);
     o_unswizzle = ppc_hook("atnTex_Unswizzle", unswizzle);
     o_swap = ppc_hook("atnGfx_SwapFrame", swap_frame);
     o_strap = ppc_hook("StrapTask_Update", strap_update);
