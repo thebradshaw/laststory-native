@@ -712,3 +712,16 @@ ICONS=xbox (default; TLS_ICONS=a or b, after CONFIRM), ICONS=original. tools/ico
 - Checked here: the first tutorial from a new game, four from the menu's list (three with films, lit as painted), the SAVE and SHOOT
   prompts, the options' controller page (its list agrees with the texts), CONFIRM=B, X skips, Y opens the menu, LB resets
   the options. Headless and under Wine, not on a real pad. The films' pad was laid over all nine offline.
+
+## Build 58: the films' pad drawn from a real one
+
+Chris: base the pad on free Xbox controller art, and match the tutorial's style. tools/padfilm.cpp.
+
+- **Shape.** Kat21's xbox_one_black.svg (github.com/datkat21/controlleroverlays, GPL-3.0, as this repository is).
+  tools/pad-art.py takes the outlines of the shell and bumpers into tools/pad_art.h and rounds the grips' ends; the logo is
+  left out. The rest (sticks, D-pad, buttons, triggers) is drawn at the drawing's places. The triggers sit lower than in it.
+- **Style.** That of the films' own Remote, read off them: cream (Y 229, U 99, V 148), pen lines, a soft shadow, presses as
+  blurred color in the films' own colors. Except A: green, as the pad's (the films' blue would read as X).
+- **No box.** Build 57 hid the painted Remote and Nunchuk with a panel. The pad now covers nearly the same area; what
+  shows beside it (cord, stick ring, the Remote's edges: `painted()`) is filled from the nearest film on four sides.
+- Cost: about 0.2 ms a film frame, 0.12 s once at the start (on this slow CPU).

@@ -52,3 +52,6 @@ which belongs to its rights holders.
 Parts from upstream stay under the MIT licence they came with, and their notices are kept:
 pc-thelaststory (`licenses/pc-thelaststory-MIT.txt`: the tools and `docs/upstream`) and wiikit
 (`licenses/wiikit-MIT.txt`: the submodule, which `patches/` changes).
+
+The Xbox pad in the tutorials' films (`tools/pad_art.h`) is made from a drawing by Kat21 in
+[controlleroverlays](https://github.com/datkat21/controlleroverlays) (GPL-3.0).
