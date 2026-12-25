@@ -269,7 +269,8 @@ void button(const char* pad, const char* key, const std::string& what, float& x,
 enum Screen { Title, Menu, Disc, Working, Options, Undub, Message, Leaving, Playing };
 Screen screen = Title, next = Title;
 float turning = 0;                                   // above 0: the old page fades; below: the new one comes
-int sel = 0, tab = 0;
+int sel = 0, tab = 0, tab_next = 0;
+float tab_turning = 0;                               // the same between the pages of the settings
 bool quit = false;
 Settings settings;
 std::unique_ptr<Job> job;
@@ -286,6 +287,8 @@ bool uncover;                                        // the player would rather 
 
 int next_sel;
 void turn(Screen s, int at = 0) { if (turning <= 0) { next = s; next_sel = at; turning = 1; } }
+void turn_tab(int to) { if (to == tab_next) return; tab_next = to; if (tab_turning <= 0) tab_turning = std::max(0.01f, 1 + tab_turning); }    // from as far as the page had come
+float ease(float t) { return t * t * (3 - 2 * t); }
 void say(const std::string& title, const std::string& what, Screen then) { message_title = title; message = what; after = then; turn(Message); }
 
 // Files come from a dialog (answered on any thread), or are dropped on the window.
@@ -427,10 +430,11 @@ void act(Act a) {
         if (back && job) job->stop = true;
         break;
     case Options:
+        if (tab_turning > 0 && a != Before && a != Next && !back) break;
         step((int)rows().size());
         if (a == Less) change(-1);
         if (a == More || a == Yes) change(1);
-        if (a == Before || a == Next) { tab = (tab + (a == Next ? 1 : (int)kPages.size() - 1)) % (int)kPages.size(); sel = 0; }
+        if (a == Before || a == Next) turn_tab((tab_next + (a == Next ? 1 : (int)kPages.size() - 1)) % (int)kPages.size());
         if (a == Reset) settings.reset(tab);
         if (back) {
             if (!settings.save()) say("Not saved", "settings.txt could not be written. Is this folder read-only?", Menu);
@@ -525,11 +529,13 @@ void draw_page() {
         const float each = 170, x0 = 640 - each * (float)(kPages.size() - 1) / 2;
         for (size_t i = 0; i < kPages.size(); ++i) {
             const float x = x0 + each * (float)i;
-            const bool on = (int)i == tab;
+            const bool on = (int)i == tab_next;
             write(Serif, 32, kPages[i], x, 112, on ? kInk : kFaint);
             if (on) rule(x - 80, x + 80, 126, kInk, 0.9f);
             spot(x - each / 2, 76, each, 60, 100 + (int)i);
         }
+        const float was = page;
+        page *= ease(tab_turning > 0 ? tab_turning : 1 + tab_turning);
         const auto r = rows();
         const float step = 58, y0 = 214;
         for (size_t i = 0; i < r.size(); ++i) {
@@ -546,6 +552,7 @@ void draw_page() {
             spot(710, y - 34, 320, step, (int)i, More);
         }
         if (sel < (int)r.size()) paragraph(16, r[(size_t)sel]->help, 640, 600, 860, 22, kGrey);
+        page = was;
         button("B", "Esc", "Save", hx, hy, No);
         button("X", "R", "Defaults", hx, hy, Reset);
         button("RB", "E", "Next page", hx, hy, Next);
@@ -651,7 +658,8 @@ void mouse(float mx, float my, bool click) {
     for (const Spot& s : spots) if (x >= s.r.x && x < s.r.x + s.r.w && y >= s.r.y && y < s.r.y + s.r.h) hit = &s;    // the last drawn wins
     if (!hit || turning > 0) return;
     const Spot s = *hit;
-    if (s.item >= 100) { if (click) { tab = s.item - 100; sel = 0; } return; }
+    if (s.item >= 100) { if (click) turn_tab(s.item - 100); return; }
+    if (screen == Options && s.item >= 0 && tab_turning > 0) return;
     if (s.item >= 0) sel = s.item;
     if (click) act(s.act);
 }
@@ -745,7 +753,7 @@ int main(int argc, char** argv) {
         std::filesystem::current_path(std::filesystem::path((const char8_t*)base), e);
     }
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
-    SDL_SetAppMetadata("The Last Story SETUP", "62", nullptr);
+    SDL_SetAppMetadata("The Last Story SETUP", "63", nullptr);
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SETUP", SDL_GetError(), nullptr); return 1; }
     settings.load();
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
@@ -767,7 +775,7 @@ int main(int argc, char** argv) {
     if (argc > 1) { screen = Disc; take(argv[1]); }  // a disc image dropped on the program itself
 
     double last = 0;
-    float white = 1;                                 // it starts from white
+    float white = 1, opening = 0;                    // it starts from white, then the empty page, then its words
     while (!quit) {
         const Uint64 t0 = SDL_GetTicksNS();
         now = (double)t0 / 1e9;
@@ -780,9 +788,12 @@ int main(int argc, char** argv) {
             { const std::lock_guard<std::mutex> l(picked_lock); f.swap(picked); }
             if (!f.empty()) take(f);
         }
-        if (turning > 0 && (turning -= dt / (next == Leaving ? 1.2f : 0.22f)) <= 0) { screen = next; sel = next_sel; turning = -1; spots.clear(); }
-        else if (turning < 0) turning = std::min(0.0f, turning + dt / 0.35f);
-        page = turning > 0 ? turning : 1 + turning;
+        if (turning > 0 && (turning -= dt / (next == Leaving ? 1.2f : 0.6f)) <= 0) { screen = next; sel = next_sel; turning = -1; opening = 1; spots.clear(); }
+        else if (turning < 0) turning = std::min(0.0f, turning + dt / 0.9f);
+        if (tab_turning > 0 && (tab_turning -= dt / 0.45f) <= 0) { tab = tab_next; sel = 0; tab_turning = -1; }
+        else if (tab_turning < 0) tab_turning = std::min(0.0f, tab_turning + dt / 0.7f);
+        opening = std::min(1.0f, opening + dt / 3.2f);                                // the first third of it empty
+        page = ease(turning > 0 ? turning : 1 + turning) * ease(std::clamp(opening * 1.5f - 0.5f, 0.0f, 1.0f));
         if (screen == Working && turning == 0 && job && job->finished) {
             job->thread.join();
             const bool stopped = job->stop;
@@ -803,7 +814,7 @@ int main(int argc, char** argv) {
         draw_page();
         music_button();
         if (white > 0) {
-            white = std::max(0.0f, white - dt / 1.2f);
+            white = std::max(0.0f, white - dt / 1.6f);
             SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
             SDL_SetRenderDrawColor(ren, 255, 255, 255, (Uint8)(255 * white));
             SDL_RenderFillRect(ren, nullptr);
