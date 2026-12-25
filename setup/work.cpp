@@ -461,7 +461,7 @@ void watch_downloads(Watch& w) {
                 if (s.before && n.find("story") == n.npos && n.find("texture") == n.npos && n.find("uhd") == n.npos && n.find("tls") == n.npos) continue;
                 if ((!still && !s.before) || s.judged || size < 100000) { if (!still && !s.before) coming = std::max(coming, size); continue; }
                 const Contents c = look_into(f);
-                if (!c.read) { stuck |= ++s.unread > 15 && !s.before; continue; }    // (looked into again in a second)
+                if (!c.read) { stuck |= ++s.unread > 6 && !s.before; continue; }    // (looked into again in a second)
                 s.judged = true;
                 const std::lock_guard<std::mutex> l(w.lock);
                 if (c.dds && (w.found.empty() || (w.before && !s.before))) { w.found = utf8(f); w.before = s.before; }
