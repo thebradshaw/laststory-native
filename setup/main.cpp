@@ -266,7 +266,7 @@ void button(const char* pad, const char* key, const std::string& what, float& x,
     x -= 34;
 }
 
-enum Screen { Title, Menu, Disc, Working, Options, Undub, Pack, Message, Leaving, Playing };
+enum Screen { Title, Menu, Disc, Working, Options, Undub, Pack, Fetch, Message, Leaving, Playing };
 Screen screen = Title, next = Title;
 float turning = 0;                                   // above 0: the old page fades; below: the new one comes
 int sel = 0, tab = 0, tab_next = 0;
@@ -299,7 +299,30 @@ void on_pick(void*, const char* const* files, int) {
     const std::lock_guard<std::mutex> l(picked_lock);
     picked = *files;
 }
+// The pack most players ask for. It is fetched by the browser, from where its makers offer it.
+const char* const kPackPage = "https://forums.dolphin-emu.org/Thread-the-last-story-uhd-texture-pack";
+std::unique_ptr<Watch> watch;
+bool page_opened;
+void open_page() {
+    page_opened = true;
+    if (!SDL_OpenURL(kPackPage)) SDL_Log("no browser: %s", SDL_GetError());
+}
+void fetch() {
+    page_opened = false;
+    watch = std::make_unique<Watch>();
+    watch_downloads(*watch);
+    turn(Fetch);
+}
+std::string found_pack(bool& before) {
+    if (!watch) return {};
+    const std::lock_guard<std::mutex> l(watch->lock);
+    before = watch->before;
+    return watch->found;
+}
+
 void pick() {
+    static const SDL_DialogFileFilter packs[] = {{"Texture packs", "7z;zip;001;rar"}, {"All files", "*"}};
+    if (screen == Fetch) { SDL_ShowOpenFileDialog(on_pick, nullptr, window, packs, 2, nullptr, false); return; }
     static const SDL_DialogFileFilter discs[] = {{"Wii disc images", "wbfs;iso;rvz;wia;ciso"}, {"All files", "*"}};
     if (screen == Disc) SDL_ShowOpenFileDialog(on_pick, nullptr, window, discs, 2, nullptr, false);
     else SDL_ShowOpenFolderDialog(on_pick, nullptr, window, nullptr, false);
@@ -317,7 +340,8 @@ void take(const std::string& file) {
         work = Voices; working = "Adding the Japanese voices";
         build_undub(*job, p);
         turn(Working);
-    } else if (screen == Pack) {
+    } else if (screen == Pack || screen == Fetch) {
+        if (watch) watch->stop = true;
         job = std::make_unique<Job>();
         work = Textures; working = "Adding the texture pack";
         add_pack(*job, p);
@@ -453,10 +477,23 @@ void act(Act a) {
         if (back) turn(Title);
         break;
     }
-    case Disc: case Undub: case Pack:
+    case Disc: case Undub:
         if (a == Yes) pick();
-        if (back) turn(Menu, screen == Undub ? 2 : screen == Pack ? 3 : 0);
+        if (back) turn(Menu, screen == Undub ? 2 : 0);
         break;
+    case Pack:
+        step(2);
+        if (a == Yes) { if (sel == 0) fetch(); else pick(); }
+        if (back) turn(Menu, 3);
+        break;
+    case Fetch: {
+        bool before = false;
+        const std::string f = found_pack(before);
+        if (a == Yes) { if (!f.empty() && before) take(f); else pick(); }
+        if (a == Reset) open_page();
+        if (back) { watch->stop = true; turn(Pack); }
+        break;
+    }
     case Working:
         if (back && job) job->stop = true;
         break;
@@ -531,10 +568,9 @@ void draw_page() {
         button("B", "Esc", "Back", hx, hy, No);
         break;
     }
-    case Disc: case Undub: case Pack: {
-        const bool d = screen == Disc, t = screen == Pack;
-        heading(d ? "Your disc" : t ? "Texture pack" : "Japanese voices");
-        if (t) {                                     // pictures, one behind the other
+    case Pack: case Fetch: {
+        heading(screen == Pack ? "Texture pack" : "UHD texture pack");
+        {                                            // pictures, one behind the other
             SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
             for (int k = 2; k >= 0; --k) {
                 const float x = 580 + 26.0f * (float)k - 26, y = 262 - 20.0f * (float)k + 20;
@@ -545,16 +581,50 @@ void draw_page() {
                 SDL_RenderFillRect(ren, &in);
             }
             ring(614, 327, 24 + 1.5f * (float)std::sin(now * 1.6), 1.5f, kGrey, 0.6f); disc(614, 327, 7, kGrey, 0.6f);
+        }
+        if (screen == Pack) {
+            static const char* const names[] = {"Get the UHD pack", "Choose a folder"};
+            static const char* const notes[] = {"Opens its page on the Dolphin forum. SETUP does the rest once you have downloaded it.", "A pack made for Dolphin that you have already, or drop it on this window"};
+            for (int i = 0; i < 2; ++i) {
+                const float y = 462 + 74 * (float)i;
+                const bool on = i == sel;
+                const float w = write(Serif, 34, names[i], 640, y, on ? kInk : kGrey);
+                if (on) { marker(640 - w / 2 - 30, y - 10); write(Sans, 14, notes[i], 640, y + 22, kGrey); }
+                spot(340, y - 38, 600, 74, i);
+            }
+            paragraph(14, "The DDS version, for the USA disc or for all regions. Very large packs need a fast drive and a graphics card with plenty of memory.", 640, 612, 700, 21, kGrey);
+            button("A", "Enter", "Select", hx, hy, Yes);
+            button("B", "Esc", "Back", hx, hy, No);
+            break;
+        }
+        bool before = false;
+        const std::string f = found_pack(before);
+        const uint64_t coming = watch ? watch->coming.load() : 0;
+        if (!f.empty() && before) {
+            paragraph(20, "A pack is in your Downloads folder already: " + short_name(f), 640, 452, 700, 29, kInk);
+            paragraph(15, "Add it, or open the pack's page for another one.", 640, 526, 640, 22, kGrey);
         } else {
+            paragraph(20, watch && watch->png ? "That download has PNG pictures. The port needs the DDS version: please take that one."
+                                              : "Download the pack in your browser, the DDS version, and leave SETUP open.", 640, 452, 640, 29, kInk);
+            paragraph(15, "Once it is in your Downloads folder, SETUP unpacks it into its own folder and switches it on. If you save it elsewhere, choose the file here or drop it on this window.", 640, 526, 640, 22, kGrey);
+            write(Sans, 15, coming ? "Downloading: " + size_text(coming) + " so far" : watch && watch->stuck ? "A file has arrived that can't be read yet. Is it complete, with all its parts?" : "Waiting for the download", 640, 612, kInk, Mid, 0.65f + 0.35f * (float)std::sin(now * 2.2));
+        }
+        button("A", "Enter", !f.empty() && before ? "Add it" : "Choose file", hx, hy, Yes);
+        button("X", "R", "Open the page", hx, hy, Reset);
+        button("B", "Esc", "Back", hx, hy, No);
+        break;
+    }
+    case Disc: case Undub: {
+        const bool d = screen == Disc;
+        heading(d ? "Your disc" : "Japanese voices");
+        {
             ring(640, 318, 74, 2, kGrey, 0.8f); ring(640, 318, 70, 1, kGrey, 0.4f);        // a disc
             ring(640, 318, 24, 1.5f, kGrey, 0.8f); ring(640, 318, 9, 1.5f, kGrey, 0.8f);
             ring(640, 318, 48, 14, kWhite, 0.35f + 0.15f * (float)std::sin(now * 1.6));
         }
         paragraph(20, d ? "Choose the image of your own The Last Story disc, or drop it on this window."
-                        : t ? "Unpack a texture pack made for Dolphin, then choose its folder, or drop it on this window."
                         : "Unpack the undub patch v1.2, then choose its folder, or drop it on this window.", 640, 452, 640, 29, kInk);
         paragraph(15, d ? "USA version, as a .wbfs, .iso or .rvz file. It is unpacked once, into about 5 GB next to this program. Your file is not changed."
-                        : t ? "The DDS version, for the USA disc or for all regions. The folder stays where it is and is not changed. Very large packs need a fast drive and a graphics card with plenty of memory."
                         : "The folder has \"PatchIt!\" and \"data\" in it. This takes about 2.5 GB. English stays one switch away.", 640, 526, 640, 22, kGrey);
         spot(400, 220, 480, 330, 0);
         button("A", "Enter", d ? "Choose file" : "Choose folder", hx, hy, Yes);
@@ -593,7 +663,10 @@ void draw_page() {
             if (on) { marker(262, y - 7); rule(250, 1030, y + 18, kGrey, 0.5f); }
             write(Sans, 21, r[i]->title, 290, y, on ? kInk : kGrey, Left);
             write(Sans, 21, off ? "Off" : shown, 830, y, off ? kFaint : on ? kInk : kGrey);
-            if (on && !off) { write(Sans, 24, "<", 652, y + 1, kGrey); write(Sans, 24, ">", 1008, y + 1, kGrey); }
+            if (on && !off) {                        // at the same place for all but the long ones
+                const float half = std::max(178.0f, text(Sans, 21, shown, 0).w / 2 + 24);
+                write(Sans, 24, "<", 830 - half, y + 1, kGrey); write(Sans, 24, ">", 830 + half, y + 1, kGrey);
+            }
             spot(250, y - 34, 780, step, (int)i, None);
             spot(620, y - 34, 90, step, (int)i, Less);
             spot(710, y - 34, 320, step, (int)i, More);
@@ -800,7 +873,7 @@ int main(int argc, char** argv) {
         std::filesystem::current_path(std::filesystem::path((const char8_t*)base), e);
     }
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
-    SDL_SetAppMetadata("The Last Story SETUP", "69", nullptr);
+    SDL_SetAppMetadata("The Last Story SETUP", "70", nullptr);
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SETUP", SDL_GetError(), nullptr); return 1; }
     settings.load();
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
@@ -846,6 +919,7 @@ int main(int argc, char** argv) {
             const bool stopped = job->stop;
             const std::string why = job->problem;
             const size_t count = job->count;
+            const bool unpacked = job->unpacked;
             job.reset();
             if (!why.empty()) say("That did not work", why, work == Unpacking ? Disc : work == Textures ? Pack : Undub);
             else if (stopped) turn(Menu);
@@ -854,10 +928,18 @@ int main(int argc, char** argv) {
                 if (work == Textures) {
                     settings.values["HDTEX"] = "own";
                     settings.save();
-                    say("Added", "Your texture pack is switched on: " + std::to_string(count) + " pictures. The settings, under Picture, switch it off or back to the one that came with the port.", Menu);
+                    say("Added", "Your texture pack is switched on: " + std::to_string(count) + " pictures. The settings, under Picture, switch it off or back to the one that came with the port." + (unpacked ? " The downloaded file is not needed any more." : ""), Menu);
+                    SDL_FlashWindow(window, SDL_FLASH_UNTIL_FOCUSED);
                 } else turn(Menu);
             }
         }
+        if (screen == Fetch && turning == 0 && watch && watch->looked) {
+            bool before = false;
+            const std::string f = found_pack(before);
+            if (!f.empty() && !before) { SDL_FlashWindow(window, SDL_FLASH_BRIEFLY); take(f); }
+            else if (f.empty() && !page_opened) open_page();
+        }
+        if (watch && screen != Fetch && screen != Pack) watch.reset();
         mix_music(gone);
         if (screen == Playing) { leave(); SDL_Delay(100); continue; }
         measure();

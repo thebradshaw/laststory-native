@@ -146,43 +146,126 @@ fs::path patch_in(const fs::path& dir) {
         if (fs::exists(i->path() / mark, e)) return i->path();
     return {};
 }
-// Windows' own tar: that of newer versions reads .7z as well
-bool unpack_archive(Job& job, const fs::path& archive, const fs::path& to) {
+// ---- archives: the 7zr that comes with SETUP reads .7z, Windows' own tar .zip (and .rar in newer versions)
+std::string lower(std::string s) { for (char& c : s) c = (char)SDL_tolower((unsigned char)c); return s; }
+bool ends(const std::string& s, const char* with) { return s.ends_with(with); }
+bool seven(const fs::path& archive) { const std::string n = lower(utf8(archive.filename())); return ends(n, ".7z") || ends(n, ".7z.001"); }
+bool is_archive(const fs::path& f) { const std::string n = lower(utf8(f.filename())); return seven(f) || ends(n, ".zip") || ends(n, ".rar"); }
+std::string seven_tool() { return utf8(fs::path("tools") / (std::string("7zr") + kExe)); }
+std::string tar_tool() {
+#ifdef _WIN32
+    const char* root = SDL_getenv("SystemRoot");
+    return std::string(root ? root : "C:\\Windows") + "\\System32\\tar.exe";
+#else
+    return "bsdtar";
+#endif
+}
+
+// What an archive holds. Of one that is not whole yet, `read` stays false: both kinds have their list at the end.
+struct Contents { bool read = false, link = false; size_t dds = 0, png = 0; uint64_t bytes = 0; };
+void count_name(const std::string& path, uint64_t size, Contents& c) {
+    const std::string n = path.substr(path.find_last_of("/\\") + 1), l = lower(n);
+    if (!n.starts_with("tex1_")) return;
+    c.dds += ends(l, ".dds") && l.find("_mip") == l.npos;
+    c.png += ends(l, ".png");
+    c.bytes += size;
+}
+Contents look_into(const fs::path& archive) {
+    const bool z = seven(archive);
+    const std::string file = utf8(archive), tool = z ? seven_tool() : tar_tool();
+    const char* a7[] = {tool.c_str(), "l", "-slt", "-ba", "-sccUTF-8", "--", file.c_str(), nullptr};
+    const char* at[] = {tool.c_str(), "-tvf", file.c_str(), nullptr};
+    const SDL_PropertiesID p = SDL_CreateProperties();
+    SDL_SetPointerProperty(p, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void*)(z ? a7 : at));
+    SDL_SetNumberProperty(p, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
+    SDL_SetNumberProperty(p, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER, SDL_PROCESS_STDIO_NULL);
+    SDL_SetBooleanProperty(p, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
+    SDL_Process* proc = SDL_CreateProcessWithProperties(p);
+    SDL_DestroyProperties(p);
+    Contents c;
+    if (!proc) return c;
+    size_t n = 0;
+    char* text = (char*)SDL_ReadProcess(proc, &n, nullptr);
+    SDL_DestroyProcess(proc);
+    if (!text) return c;
+    std::istringstream all(std::string(text, n));
+    SDL_free(text);
+    std::string path;
+    for (std::string l; std::getline(all, l);) {
+        if (!l.empty() && l.back() == '\r') l.pop_back();
+        if (z) {
+            if (l.starts_with("Path = ")) { path = l.substr(7); c.read = true; }
+            else if (l.starts_with("Size = ")) count_name(path, SDL_strtoull(l.c_str() + 7, nullptr, 10), c);
+            else if (l.starts_with("Attributes = ")) c.link |= l.find('L', 13) != l.npos || l.find(" l") != l.npos;
+        } else {                                     // -rw-r--r--  0 user group SIZE Mon DD HH:MM NAME
+            std::istringstream w(l);
+            std::string mode, x, size, name;
+            if (!(w >> mode >> x >> x >> x >> size >> x >> x >> x) || mode.size() != 10) continue;
+            std::getline(w, name);
+            c.read = true;
+            c.link |= mode[0] == 'l';
+            count_name(name, SDL_strtoull(size.c_str(), nullptr, 10), c);
+        }
+    }
+    return c;
+}
+// `only`: a pattern for the names wanted, or null for all
+fs::path unpacking_to;                               // (one job at a time)
+uint64_t unpacking_bytes;
+bool unpack_archive(Job& job, const fs::path& archive, const fs::path& to, const char* only = nullptr, uint64_t bytes = 0) {
     std::error_code e;
     fs::create_directories(to, e);
-    const char* root = SDL_getenv("SystemRoot");
-    const std::string tar = root ? std::string(root) + "\\System32\\tar.exe" : "tar";
-    if (run({tar, "-xf", utf8(archive), "-C", utf8(to)}, job, nullptr) == 0) return true;
-    if (!job.stop) job.problem = "Windows could not unpack this file. Unpack it with 7-Zip, then choose the folder it makes.";
+    std::vector<std::string> a;
+    if (seven(archive)) {
+        a = {seven_tool(), "x", "-y", "-bso0", "-bsp0", "-o" + utf8(to), utf8(archive)};
+        if (only) a.insert(a.end(), {"-r", only});
+    } else {
+        a = {tar_tool(), "-xf", utf8(archive), "-C", utf8(to)};
+        if (only) a.insert(a.end(), {"--include", std::string("*") + only});
+    }
+    unpacking_to = to;
+    unpacking_bytes = bytes;
+    if (run(a, job, !bytes ? nullptr : [](Job& j) { j.done = std::min(0.99f, (float)((double)bytes_in(unpacking_to) / (double)unpacking_bytes)); }) == 0) return true;
+    if (!job.stop) job.problem = "This file could not be unpacked. It may be damaged, or packed in a way SETUP can't read. Unpack it with 7-Zip, then choose the folder it makes.";
     return false;
 }
 void texture_pack(Job& job, const fs::path& given) {
+    static const char* kPng = "This pack has PNG pictures. The port reads the DDS version, which most packs offer as well.";
+    static const char* kNone = "There are no Dolphin textures in here (files named tex1_... .dds). If it holds a .7z or .zip file, unpack that first.";
     std::error_code e;
     fs::path from = fs::absolute(given, e);
-    const fs::path mine = "texture-pack";              // where an archive is unpacked to
     struct Cleaner { fs::path p; ~Cleaner() { std::error_code e; if (!p.empty()) fs::remove_all(p, e); } } cleaner;
-    if (!fs::is_directory(given, e)) {
-        if (fs::exists(mine, e)) { job.problem = "There is a texture-pack folder next to SETUP already. Move it away or delete it first, or choose a folder."; return; }
-        if (!room_for(fs::file_size(given, e) * 2)) { job.problem = "There is not enough room on this drive to unpack the pack."; return; }
-        cleaner.p = mine;
-        if (!unpack_archive(job, given, mine)) return;
-        from = mine;
-    }
     size_t dds = 0, png = 0;
+    if (!fs::is_directory(given, e)) {               // an archive: its textures go to a folder next to SETUP
+        if (!is_archive(given)) { job.problem = "This is not a folder, nor a .7z or .zip file."; return; }
+        const Contents c = look_into(given);
+        if (!c.read) { job.problem = "This file could not be read. The download may not be complete, or parts of it are missing. If it opens in 7-Zip, unpack it there, then choose the folder it makes."; return; }
+        if (!c.dds) { job.problem = c.png ? kPng : kNone; return; }
+        if (c.link) { job.problem = "This archive holds links to other files, which a texture pack has no need of. SETUP does not unpack it."; return; }
+        if (!room_for(c.bytes + (200u << 20))) { job.problem = "There is not enough room on this drive. The unpacked pack takes " + size_text(c.bytes) + "."; return; }
+        std::string name = utf8(given.filename());
+        name.resize(name.size() - (ends(lower(name), ".7z.001") ? 7 : ends(lower(name), ".7z") ? 3 : 4));
+        while (!name.empty() && (name.back() == ' ' || name.back() == '.')) name.pop_back();    // (Windows drops these)
+        if (name.empty()) name = "pack";
+        const fs::path all = "texture-packs", part = all / "unpacking";
+        fs::remove_all(part, e);                     // left by an unpacking that was cut off
+        cleaner.p = part;
+        if (!unpack_archive(job, given, part, "tex1_*", c.bytes)) return;
+        from = all / fs::path((const char8_t*)name.c_str());
+        for (int i = 2; fs::exists(from, e); ++i) from = all / fs::path((const char8_t*)(name + " " + std::to_string(i)).c_str());
+        fs::rename(part, from, e);
+        if (e) { job.problem = "The unpacked files could not be moved into place: " + e.message(); return; }
+        cleaner.p = from;
+        job.unpacked = true;
+    }
     for (fs::recursive_directory_iterator i(from, fs::directory_options::skip_permission_denied | fs::directory_options::follow_directory_symlink, e), end; !e && i != end && !job.stop; i.increment(e)) {
-        const std::string n = utf8(i->path().filename());
-        if (!n.starts_with("tex1_")) continue;
-        std::string x = utf8(i->path().extension());
-        for (char& c : x) c = (char)SDL_tolower(c);
-        dds += x == ".dds" && n.find("_mip") == n.npos;
-        png += x == ".png";
+        Contents c;
+        count_name(utf8(i->path().filename()), 0, c);
+        dds += c.dds;
+        png += c.png;
     }
     if (job.stop) return;
-    if (!dds) {
-        job.problem = png ? "This pack has PNG pictures. The port reads the DDS version, which most packs offer as well."
-                          : "There are no Dolphin textures in here (files named tex1_... .dds). If it holds a .7z or .zip file, unpack that first.";
-        return;
-    }
+    if (!dds) { job.problem = png ? kPng : kNone; return; }
     std::ofstream f(kOwnPack, std::ios::binary);
     f << utf8(from) << "\n";
     if (!f.flush()) { job.problem = "texture-pack.txt could not be written. Is this folder read-only?"; return; }
@@ -251,7 +334,7 @@ void undub(Job& job, const fs::path& given) {
 // ---- settings ----------------------------------------------------------------------------------
 const std::vector<const char*> kPages = {"Picture", "Effects", "Controls", "Extras", "Testing"};
 const std::vector<Setting> kSettings = {
-    {"FPS", "Frame rate", "Draws extra frames between the game's own 30; its timing stays untouched. 120 is experimental: it needs a 120 Hz screen and a fast PC, and drops to 60 where the PC falls behind.", {{"60", "60"}, {"120", "120 (experimental)"}, {"30", "30, as on the Wii"}, {"native", "60 by the game itself (experimental)"}}, 0},
+    {"FPS", "Frame rate", "Draws extra frames between the game's own 30; its timing stays untouched. 120 is experimental: it needs a 120 Hz screen and a fast PC, and drops to 60 where the PC falls behind.", {{"60", "60"}, {"120", "120 (experimental)"}, {"30", "30, as on the Wii"}, {"native", "60 by the game (experimental)"}}, 0},
     {"SCALE", "Resolution", "Automatic matches your screen, up to 4K.", {{"0", "Automatic"}, {"1", "Wii"}, {"2", "1080p"}, {"3", "1440p"}, {"4", "4K"}}, 0},
     {"HDTEX", "HD textures", "Matrix2525's HD GUI+ pack sharpens menus, text, maps, skies and more. Your own pack: add one under Texture pack in the menu; Matrix2525's fills in what it lacks.", {{"1", "Matrix2525's pack"}, {"own", "Your own pack"}, {"0", "Off"}}, 0},
     {"FULLSCREEN", "Full screen", "F11 also switches it while playing.", {{"0", "Off"}, {"1", "On"}}, 0},
@@ -338,6 +421,59 @@ std::string own_pack() {
     while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
     std::error_code e;
     return !l.empty() && fs::is_directory(fs::path((const char8_t*)l.c_str()), e) ? l : std::string();
+}
+
+std::string size_text(uint64_t bytes) {
+    char b[32];
+    if (bytes < 1000000000) SDL_snprintf(b, sizeof b, "%d MB", (int)(bytes / 1000000));
+    else SDL_snprintf(b, sizeof b, "%.1f GB", (double)bytes / 1e9);
+    return b;
+}
+
+// Looks into the Downloads folder every second. A download is whole once its size holds still and its list, at its
+// end, can be read; browsers give an unfinished one another ending (.crdownload, .part).
+void watch_downloads(Watch& w) {
+    w.thread = std::thread([&w] {
+        const char* there = SDL_getenv("SETUP_DOWNLOADS");      // (for trying it)
+        if (!there) there = SDL_GetUserFolder(SDL_FOLDER_DOWNLOADS);
+        struct Seen { uint64_t size = 0; int unread = 0; bool before = false, judged = false; };
+        std::map<fs::path, Seen> seen;
+        for (bool first = true; !w.stop && there; first = false) {
+            std::error_code e;
+            uint64_t coming = 0;
+            bool stuck = false;
+            for (fs::directory_iterator i(fs::path((const char8_t*)there), e), end; !e && i != end && !w.stop; i.increment(e)) {
+                std::error_code x;
+                const fs::path& f = i->path();
+                const std::string n = lower(utf8(f.filename()));
+                const bool whole = is_archive(f), part = ends(n, ".crdownload") || ends(n, ".part") || ends(n, ".download");
+                if ((!whole && !part) || !i->is_regular_file(x)) continue;
+                const uint64_t size = i->file_size(x);
+                if (x) continue;
+                Seen& s = seen[f];
+                const bool still = s.size == size;
+                s.size = size;
+                if (first) s.before = true;
+                if (!still) { s.judged = false; s.unread = 0; }
+                if (!still && !first) s.before = false;             // (it grows: a download that was under way)
+                if (part) { if (!s.before) coming = std::max(coming, size); continue; }
+                // Of what was there before, only what may well be it is looked into, and it is offered, not taken.
+                if (s.before && n.find("story") == n.npos && n.find("texture") == n.npos && n.find("uhd") == n.npos && n.find("tls") == n.npos) continue;
+                if ((!still && !s.before) || s.judged || size < 100000) { if (!still && !s.before) coming = std::max(coming, size); continue; }
+                const Contents c = look_into(f);
+                if (!c.read) { stuck |= ++s.unread > 15 && !s.before; continue; }    // (looked into again in a second)
+                s.judged = true;
+                const std::lock_guard<std::mutex> l(w.lock);
+                if (c.dds && (w.found.empty() || (w.before && !s.before))) { w.found = utf8(f); w.before = s.before; }
+                else if (c.png && !c.dds && !s.before) w.png = true;
+            }
+            w.stuck = stuck;
+            w.coming = coming;
+            w.looked = true;
+            for (int k = 0; k < 10 && !w.stop; ++k) SDL_Delay(100);
+        }
+        w.looked = true;
+    });
 }
 
 std::string disc_problem(const fs::path& image) {

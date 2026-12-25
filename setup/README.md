@@ -4,6 +4,10 @@ The launcher: from the player's own disc image to the game's title screen, in th
 It is a program of its own and holds nothing of the game's.
 
 - `main.cpp`: the screens (SDL3's renderer; every shape is drawn by the program), pad, keyboard and mouse.
+- Archives: `.7z` by `tools/7zr.exe`, others by Windows' own tar. 7zr is 7-Zip 23.01's Alone7z (GNU LGPL), built with mingw from
+  Ubuntu's `7zip` source package; only the `tex1_*` files are taken out of a texture pack, and one with links in it is refused.
+- Texture packs: `watch_downloads` looks into the Downloads folder while the UHD pack's page is open in the browser. To try it:
+  `SETUP_DOWNLOADS=folder`.
 - `work.cpp`: checks and unpacks the disc image (nodtool), applies the undub patch (its own xdelta3),
   reads and writes `settings.txt`, and starts the game with the same arguments and environment as `without-setup/2-play.bat`.
   A new setting goes in `kSettings` and in `start_game` here, and in `without-setup/2-play.bat`.

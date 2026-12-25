@@ -786,3 +786,9 @@ SETUP's Texture pack page takes a folder (or an archive that Windows' tar can un
 - The title bar says only the game's name (`WIIKIT_TITLE`). `SHOWFPS=1` (`WIIKIT_TITLE_FPS=1`) or F10 puts the frame rate back.
 - wiiboot.exe is a windowed program on Windows, so no console opens with it, however it is started. What it says goes to stderr
   as before, which SETUP and 2-play.bat send to log.txt. The package's batch files moved to its `without-setup` folder.
+
+## Build 70: SETUP fetches the UHD texture pack
+
+Texture pack, Get the UHD pack: the player's browser opens the pack's forum page, and SETUP waits for the file to arrive in the
+Downloads folder, unpacks it to `texture-packs/NAME` and sets `HDTEX=own`. The pack itself is neither hosted nor included.
+Tested with made-up packs (.7z under Wine and Linux, a 1.2 GB .zip on Linux only). The forum page and the real pack were not.

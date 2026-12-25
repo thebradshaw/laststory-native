@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -42,13 +43,30 @@ struct Job {
     std::atomic<float> done{0};                      // 0 to 1
     std::atomic<bool> finished{false}, stop{false};
     size_t count = 0;                                // how many pictures a texture pack has
+    bool unpacked = false;                           // it was an archive, which is not needed any more
     std::string problem;                             // read it once finished; empty: it worked
     std::thread thread;
     ~Job() { stop = true; if (thread.joinable()) thread.join(); }
 };
 void unpack_disc(Job& job, const std::filesystem::path& image);
-void add_pack(Job& job, const std::filesystem::path& pack);      // a folder, or an archive Windows can unpack
+void add_pack(Job& job, const std::filesystem::path& pack);      // a folder, or a .7z or .zip file
 void build_undub(Job& job, const std::filesystem::path& patch);
+
+std::string size_text(uint64_t bytes);
+
+// ---- a texture pack's download: the browser fetches it, this sees it arrive
+struct Watch {
+    std::atomic<bool> stop{false}, looked{false};    // looked: once round, so what was there before is known
+    std::atomic<bool> png{false};                    // a pack came in that has PNG pictures only
+    std::atomic<bool> stuck{false};                  // one has stopped growing, but can't be read
+    std::atomic<uint64_t> coming{0};                 // how much of one that is under way is there
+    std::mutex lock;
+    std::string found;                               // a whole pack; `before`: it was there from the start
+    bool before = false;
+    std::thread thread;
+    ~Watch() { stop = true; if (thread.joinable()) thread.join(); }
+};
+void watch_downloads(Watch& w);
 
 // ---- the game
 struct Window { int x, y, w, h; bool fullscreen; };
