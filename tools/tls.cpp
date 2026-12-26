@@ -376,6 +376,64 @@ void icons_variant(uint32_t v) {                       // (an XF load to 0x1110:
     st32(0xCC008000, 0x1110);
     st32(0xCC008000, v);
 }
+// Build 79: LB, RB, LT and RT in the prompts have their own shapes. A prompt's button is three kinds of pictures, queued
+// one after the other: a ring (ui_circle_line), a disc (ui_circle_white) and the letters over them (ui_font_con, a cell of
+// it, several times for their dark edge). Where the letters are a shoulder button's, the ring and the disc around them
+// become that button's line and body, which the redrawn letters' sheet has in its empty cells. Colours, fades and
+// movement stay the animation's own.
+void prompt_shapes(uint32_t from, uint32_t to, uint32_t variant) {
+    constexpr uint32_t kTwoTextures = 0x807779F0, kNode = 0xB4;
+    auto ok = [](uint32_t x) { return !(x & 3) && ((x >= 0x80000000 && x < 0x81700000) || (x >= 0x90000000 && x < 0x93F00000)); };
+    auto f = [](uint32_t at) { return std::bit_cast<float>(ld32(at)); };
+    enum { Ring, Disc, Letters };
+    struct Part { int kind; uint32_t verts, tex_at, tex; float x, y, w; };
+    Part parts[48];
+    int n = 0;
+    for (uint32_t a = from; a + 0x18 <= to && n < 48;) {
+        if (ld32(a) != kTwoTextures || !ok(ld32(a + 8)) || !ok(ld32(a + 0x10)) || !ok(ld32(ld32(a + 0x10) + 0x24))) { a += 4; continue; }
+        const uint32_t q = ld32(a + 8), t = ld32(a + 0x10), name = ld32(t + 0x24) + 6;
+        auto is = [&](const char* s) { for (uint32_t i = 0; ; ++i) { if (ld8(name + i) != (uint8_t)s[i]) return false; if (!s[i]) return true; } };
+        const int kind = is("data/texture/ui_circle_line.texture") ? Ring : is("data/texture/ui_circle_white.texture") ? Disc : is("data/texture/ui_font_con.texture") ? Letters : -1;
+        if (kind >= 0) {
+            Part p{kind, q, a + 0x10, t, 0, 0, 0};
+            for (int i = 0; i < 4; ++i) { p.x += f(q + 0x20 * i) / 4; p.y += f(q + 0x20 * i + 4) / 4; }
+            p.w = std::hypot(f(q + 0x20) - f(q), f(q + 0x24) - f(q + 4));
+            parts[n++] = p;
+        }
+        a += kNode;
+    }
+    for (int l = 0; l < n; ++l) {
+        if (parts[l].kind != Letters) continue;
+        float u = 0, v = 0;
+        for (int i = 0; i < 4; ++i) { u += f(parts[l].verts + 0x20 * i + 0x10); v += f(parts[l].verts + 0x20 * i + 0x14); }
+        IconShape s;
+        if (!icons_shape((int)u, (int)v, s, variant)) continue;      // (the sum of four corners is the cell's middle, in cells)
+        for (int k = 0; k < n; ++k) {
+            Part& p = parts[k];
+            if (p.kind >= Letters || std::hypot(p.x - parts[l].x, p.y - parts[l].y) > parts[l].w * 0.5f) continue;
+            // the picture's own directions on the screen, from its corners: right and down
+            float rx = 0, ry = 0, dx = 0, dy = 0;
+            for (int i = 0; i < 4; ++i) {
+                const uint32_t q = p.verts + 0x20 * i;
+                const float a = f(q + 0x10) > 0.5f ? 0.25f : -0.25f, b = f(q + 0x14) > 0.5f ? 0.25f : -0.25f;
+                rx += f(q) * a, ry += f(q + 4) * a, dx += f(q) * b, dy += f(q + 4) * b;
+            }
+            const float* at = p.kind == Ring ? s.line : s.body;
+            for (int i = 0; i < 4; ++i) {
+                const uint32_t q = p.verts + 0x20 * i;
+                const float a = f(q + 0x10) > 0.5f ? 1.0f : -1.0f, b = f(q + 0x14) > 0.5f ? 1.0f : -1.0f;
+                st32(q, std::bit_cast<uint32_t>(p.x + rx * a * s.wide + dx * (b * s.tall - s.high)));
+                st32(q + 4, std::bit_cast<uint32_t>(p.y + ry * a * s.wide + dy * (b * s.tall - s.high)));
+                for (uint32_t set : {0x10, 0x18}) {                 // (the white under it, then the shape)
+                    st32(q + set, std::bit_cast<uint32_t>(at[(a > 0) == s.left ? 2 : 0]));
+                    st32(q + set + 4, std::bit_cast<uint32_t>(at[b > 0 ? 3 : 1]));
+                }
+            }
+            st32(p.tex_at, parts[l].tex);
+            p.kind = Letters + 1;                                    // (done: the letters come more than once)
+        }
+    }
+}
 void d2a_draw(PPCContext& c) {
     auto it = d2a_paths.find(c.r[3]);
     if (it != d2a_paths.end()) {
@@ -388,7 +446,10 @@ void d2a_draw(PPCContext& c) {
     // and not around this draw, which only queues its pictures.
     static bool shoot = false;
     if (const bool now = !crossbow_a && aiming(); now != shoot) { shoot = now; icons_variant(now ? kIconsAiming : 0); }
+    if (static const bool force = std::getenv("TLS_ICONTEST") != nullptr; force && !shoot) { shoot = true; icons_variant(kIconsAiming); }
+    const uint32_t mgr = ld32(c.r[13] - 0x6810), from = ld32(mgr + 0xC);
     o_d2a_draw(c);
+    prompt_shapes(ld32(mgr + 4) + from, ld32(mgr + 4) + ld32(mgr + 0xC), shoot ? kIconsAiming : 0);
     d2a_now = nullptr;
     d2a_drawn = nullptr;
 }
@@ -895,7 +956,7 @@ void disc_turn(PPCContext& c) {
     o_disc_turn(c);
 }
 
-constexpr int BUILD = 78;                          // the test build (setup/main.cpp has it too)
+constexpr int BUILD = 79;                          // the test build (setup/main.cpp has it too)
 void install() {
     rt_log("tls: build %d", BUILD);
     o_dvd_read = ppc_hook("DVDReadAsync", dvd_read);

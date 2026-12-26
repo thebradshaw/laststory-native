@@ -52,6 +52,20 @@ void unpack_disc(Job& job, const std::filesystem::path& image);
 void add_pack(Job& job, const std::filesystem::path& pack);      // a folder, or a .7z or .zip file
 void build_undub(Job& job, const std::filesystem::path& patch);
 
+// The game's graphics effects are built for this PC's driver while SETUP shows (wiiboot --prepare-shaders), so that
+// the first load does not have to do it: some hundred on a new PC or driver, none after that.
+struct Effects {
+    std::vector<SDL_Process*> at_work;
+    size_t total = 0, done = 0;
+    std::atomic<bool> begun{false};                  // until then they are the thread's
+    std::thread thread;
+    void start_building();
+    void begin();
+    bool building();                                 // ask now and then: it takes in how far they are
+    void stop();
+    ~Effects() { stop(); }
+};
+
 std::string size_text(uint64_t bytes);
 
 // ---- a texture pack's download: the browser fetches it, this sees it arrive

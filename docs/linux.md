@@ -1,6 +1,9 @@
 # Linux and Steam Deck
 
-One package for both, `TheLastStory-testNN-linux.tar.gz`: SETUP and the game as native programs (build 78 on).
+**Experimental.** It gets the same changes and the same checks as the Windows version with every build, but only in a container with software
+rendering: nobody has played it on a Steam Deck or a Linux PC yet. SETUP's first page, the package's name and its README say so.
+
+One package for both, `TheLastStory-testNN-linux-experimental.tar.gz`: SETUP and the game as native programs (build 78 on).
 
 **What it needs.** Both programs load only libc and libm by themselves; SDL3 (static) opens X11, Wayland, PipeWire, PulseAudio, udev and
 the rest as it finds them. glibc 2.35 or later: built against Ubuntu 22.04's libraries, older than SteamOS 3.5's. Graphics: OpenGL 4.5.

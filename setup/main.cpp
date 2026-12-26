@@ -281,6 +281,8 @@ Screen after = Menu;                                 // where a message leads
 SDL_Process* game;
 float note;                                          // how much of "getting ready" shows
 double left_at;                                      // when the game was started
+bool preparing = false;                              // the game waits for them
+Effects effects;                                     // the graphics effects being built for this PC
 int starts;                                          // of the game, for this Play
 bool dissolving;                                     // into the game
 double quiet_at;                                     // since when page and music are gone, before the game starts
@@ -433,7 +435,7 @@ std::vector<Item> menu() {
         m.push_back({"Japanese voices", undub_ready() ? (settings.get("UNDUB") == "1" ? "Ready, switched on" : "Ready, switched off") : "Needs the undub patch",
                      [] { if (undub_ready()) { settings.values["UNDUB"] = settings.get("UNDUB") == "1" ? "0" : "1"; settings.save(); } else turn(Undub); }});
         const std::string own = my_pack();
-        m.push_back({"Texture pack (Beta)", own.empty() ? "Add one of your own" : "Yours: " + short_name(own), [] { turn(Pack); }});
+        m.push_back({"Texture pack (Beta)", own.empty() ? std::string() : settings.get("HDTEX") == "own" ? "In use: " + short_name(own) : "", [] { turn(Pack); }});
         m.push_back({"Unpack a disc again", "Replaces the unpacked game, not your saves", [] { turn(Disc); }});
     }
     m.push_back({"Quit", "", [] { quit = true; }});
@@ -572,7 +574,11 @@ void draw_page() {
         rule(640 - w / 2 - 40, 640 + w / 2 + 40, 332, kGrey, 0.5f);
         write(Serif, 78, "SETUP", 640, 396, kInk, Mid, 1, 5);
         push(640, 512, "PUSH");
+#ifdef _WIN32
         write(Sans, 14, "An unofficial PC port. It needs your own USA disc.", 640, 640, kGrey);
+#else
+        write(Sans, 14, "An unofficial port. It needs your own USA disc. Linux and Steam Deck version: experimental.", 640, 640, kGrey);
+#endif
         if (hd_ready()) write(Sans, 14, "HD textures (Beta) by Matrix2525 (The Last Story HD GUI+)", 640, 664, kGrey);
         spot(0, 0, 1280, 720, 0);
         break;
@@ -719,7 +725,8 @@ void draw_page() {
         if (page > 0) {
             for (int i = 0; i < 2; ++i) { const float t = (float)std::fmod(now / 2.4 + i * 0.5, 1.0); ring(640, 512, 6 + 26 * t, 2.2f, kWhite, 0.95f * (1 - t) * std::min(1.0f, t * 6)); }
             disc(640, 512, 5, kGrey, 0.85f);
-            write(Sans, 15, "Getting ready. The first start takes longer.", 640, 580, kGrey);
+            write(Sans, 15, preparing ? "Preparing the picture for this PC, once: " + std::to_string(std::min(effects.done, effects.total)) + " of " + std::to_string(effects.total)
+                                      : std::string("Getting ready. The first start takes longer."), 640, 580, kGrey);
         }
         page = was;
         spot(0, 0, 1280, 720, 0);
@@ -735,6 +742,12 @@ void leave() {
         if (!starts) {                               // a breath of silence on the empty page first
             if (quiet_at <= 0 || loud > 0) quiet_at = now;
             if (now - quiet_at < 1) return;
+            // The effects first, else the game builds them during its first load. Two minutes at the most.
+            preparing = effects.building() && now - quiet_at < 120;
+            note = preparing ? std::min(note + 0.03f, 1.0f) : note - 0.04f;
+            if (preparing || note > 0) return;
+            effects.stop();
+            note = 0;
             quiet_at = 0;
         }
         std::string why;
@@ -910,9 +923,10 @@ int main(int argc, char** argv) {
         std::filesystem::current_path(std::filesystem::path((const char8_t*)base), e);
     }
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
-    SDL_SetAppMetadata("The Last Story SETUP", "78", nullptr);
+    SDL_SetAppMetadata("The Last Story SETUP", "79", nullptr);
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SETUP", SDL_GetError(), nullptr); return 1; }
     settings.load();
+    effects.start_building();
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
     if (settings.get("FULLSCREEN") == "1") flags |= SDL_WINDOW_FULLSCREEN;
     if (!SDL_CreateWindowAndRenderer("The Last Story", 1280, 720, flags, &window, &ren)) {

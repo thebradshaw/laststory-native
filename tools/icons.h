@@ -11,6 +11,14 @@ enum class Icons {
 constexpr uint32_t kIconsAiming = 1;
 void icons_install(Icons m, bool shoot_r);
 // a text of the game with the buttons it names put right: true if it changed (never longer than it was)
+// A cell of the prompts' sheet (ui_font_con, 4 x 4 cells) that shows a shoulder button, and the shape for its circle.
+struct IconShape {
+    bool trigger, left;
+    float high;                                      // of its middle over the letters', in half heights
+    float wide, tall;                                // against the circle it takes the place of
+    float line[4], body[4];                          // where on that sheet: u0, v0, u1, v1 (for the left button)
+};
+bool icons_shape(int col, int row, IconShape& s, uint32_t variant);
 bool icons_text(uint32_t id, std::u16string& t);
 void padfilm_ready();                                // its drawing made (35 ms) before a film needs it
 // the Xbox pad over the Wii Remote painted into a tutorial film's decoded frame (padfilm.cpp)

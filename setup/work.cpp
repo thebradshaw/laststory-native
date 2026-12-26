@@ -518,16 +518,13 @@ void build_undub(Job& job, const fs::path& patch) {
     });
 }
 
-// ---- starting the game: the same as without-setup/2-play.bat -------------------------------------------------
-SDL_Process* start_game(const Settings& s, const Window& at, std::string& problem) {
+// ---- the graphics effects, built for this PC's driver before the game needs them
+// Shaders are kept per user, so a new copy of this folder keeps them. The sources that came with it are put there.
+std::string shader_cache() {
     std::error_code e;
-    fs::create_directories("nand", e);
-    fs::remove(kReady, e);
-    // Shaders are kept per user, so a new copy of this folder keeps them.
 #ifdef _WIN32
     const char* local = SDL_getenv("LOCALAPPDATA");
-    const std::string home = local ? local : ".";
-    const std::string cache = home + "\\TheLastStoryNative\\shadercache";
+    const std::string cache = std::string(local ? local : ".") + "\\TheLastStoryNative\\shadercache";
 #else
     const char *own = SDL_getenv("XDG_CACHE_HOME"), *user = SDL_getenv("HOME");
     const std::string home = own && *own == '/' ? own : user && *user ? std::string(user) + "/.cache" : fs::current_path(e).string();
@@ -537,6 +534,56 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
     fs::create_directories(sources, e);
     for (fs::directory_iterator i(fs::path("shadercache") / "sources2", e), end; !e && i != end; i.increment(e))
         if (i->path().extension() == ".src") { std::error_code x; fs::copy_file(i->path(), sources / i->path().filename(), fs::copy_options::update_existing, x); }
+    return cache;
+}
+
+void Effects::start_building() {                     // (copying the sources can take a while: not in the pages' way)
+    if (!thread.joinable()) thread = std::thread([this] { begin(); begun = true; });
+}
+void Effects::begin() {
+    const std::string cache = shader_cache(), exe = utf8(fs::path("bin") / (std::string("wiiboot") + kExe));
+    std::error_code e;
+    total = done = 0;
+    for (fs::directory_iterator i(fs::path((const char8_t*)cache.c_str()) / "sources2", e), end; !e && i != end; i.increment(e)) total += i->path().extension() == ".src";
+    const int parts = std::clamp(SDL_GetNumLogicalCPUCores() / 2, 1, 6);
+    for (int k = 0; k < parts; ++k) {
+        const std::string part = std::to_string(k), of = std::to_string(parts);
+        const char* args[] = {exe.c_str(), "--prepare-shaders", cache.c_str(), part.c_str(), of.c_str(), nullptr};
+        const SDL_PropertiesID p = SDL_CreateProperties();
+        SDL_SetPointerProperty(p, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void*)args);
+        SDL_SetNumberProperty(p, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
+        SDL_SetNumberProperty(p, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER, SDL_PROCESS_STDIO_NULL);
+        SDL_SetBooleanProperty(p, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);      // (no console window)
+        if (SDL_Process* one = SDL_CreateProcessWithProperties(p)) at_work.push_back(one);
+        SDL_DestroyProperties(p);
+    }
+}
+bool Effects::building() {
+    if (!thread.joinable()) return false;
+    if (!begun) return true;
+    for (size_t i = 0; i < at_work.size();) {
+        char dots[256];
+        size_t n = 0;
+        SDL_IOStream* out = SDL_GetProcessOutput(at_work[i]);
+        while (out && (n = SDL_ReadIO(out, dots, sizeof dots)) > 0) done += n;
+        if (out && SDL_GetIOStatus(out) == SDL_IO_STATUS_NOT_READY) { ++i; continue; }
+        SDL_DestroyProcess(at_work[i]);                  // (its output has ended: so has it)
+        at_work.erase(at_work.begin() + (ptrdiff_t)i);
+    }
+    return !at_work.empty();
+}
+void Effects::stop() {
+    if (thread.joinable()) thread.join();
+    for (SDL_Process* p : at_work) { SDL_KillProcess(p, true); SDL_DestroyProcess(p); }
+    at_work.clear();
+}
+
+// ---- starting the game: the same as without-setup/2-play.bat -------------------------------------------------
+SDL_Process* start_game(const Settings& s, const Window& at, std::string& problem) {
+    std::error_code e;
+    fs::create_directories("nand", e);
+    fs::remove(kReady, e);
+    const std::string cache = shader_cache();
 
     SDL_Environment* env = SDL_CreateEnvironment(true);
     auto set = [&](const char* k, const std::string& v) { SDL_SetEnvironmentVariable(env, k, v.c_str(), true); };

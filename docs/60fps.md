@@ -937,3 +937,26 @@ turning, a fortune teller's hood went dark in the in-between frame, and does not
 **Profile-guided build.** Everything compiled once with -fprofile-generate, played in three saves (town, tavern, cave; a scratch source
 writes the profile after 100 s, one file per process: `%p`), then compiled at -O2 with -fprofile-use. The profile is not in the repo (it
 names the game's functions). Game thread a frame, side by side: town 19.3 to 17.6 ms, tavern 7.2 to 6.3. Linux: docs/linux.md.
+
+## Build 79: reflections, the first load, button shapes
+
+**Reflections in polished floors** (Chris: the castle's move at a lower frame rate, at 120). The hall's floor samples a 320 x 224 EFB copy: the
+hall drawn from under the floor by a mirrored camera. The in-between frame draws that picture anew, with halfway matrices, but the floor
+read it where the real frame's floor does: coordinates that sample an EFB copy kept the real frame's place (right for shadow maps, drawn from
+the light with the real frame's casters). Now a copy of a part of the EFB that was drawn with a camera's projection counts as a mirror
+(`mirror_copies`) for draws whose texture matrix is that camera's bare projection, and its coordinates follow the floor's halfway place: P' = P Mhalf Mreal^-1. WIIKIT_MIRRORS=0 or variant 21: as before.
+Checked in Chris's castle save, camera moving, against the two real frames carried half the floor's movement: average difference 27 before,
+7 after, where the two ways differ. The city's water (a 160 x 112 copy) had the same
+fault. The marble's and metal's shine (sphere maps) went halfway already in every draw looked at.
+
+**The first load** (Chris, ROG Ally: lag and crunchy sound, most after an install). Three causes. The game's disc reads ran in its own
+thread under the devices' lock: a slow file open (cold cache, virus scanner) stopped game and sound; now a thread of their own does them
+(`disc_later`, ios.cpp; WIIKIT_DISC_SYNC=1: as before), and the large files are opened once in the background at the start. About 350 GPU programs
+were built while the save loaded; SETUP now has `wiiboot --prepare-shaders CACHE PART PARTS` do it while it is open, and waits for it, at
+most 2 minutes, before the first start. The sound had 50 ms ready: it now starts with 120, sinks to 50 while all is calm and goes up to 160
+after a shortage, with a short fade where it does run out (WIIKIT_AUDIO_MS fixes it). WIIKIT_DISC_SLOW=OPEN_MS,MS_PER_MB pretends a slow disk:
+with 700 ms an open, 3 breaks in the sound before, none after.
+
+**Shoulder buttons' shapes.** Tutorials and texts: drawn into icon_tutorial_c (icons.cpp, `shoulder`). Prompts are animations of three pictures:
+ring, disc, letters; `prompt_shapes` (tls.cpp) looks through what an animation queued and, where the letters are a shoulder button's, gives
+ring and disc that button's line and body from the letters' sheet's two empty cells. TLS_ICONTEST=1 shows RT in place of A everywhere.
