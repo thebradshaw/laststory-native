@@ -862,3 +862,21 @@ over half of that thread in the runtime, not the game:
 City, same place, CPU a game frame of the game thread: 47.1 -> 32.1 ms (19 -> 28 game frames a second, no rasterizing).
 Tavern: 13.5 -> 8.4 ms.
 Tried without gain: __restrict on the context, -O2 and x86-64-v3 for the recompiled code (as many instructions).
+
+## Build 74: display lists kept on the graphics card
+
+Measured first: the city draws 158,000 vertices a frame in 1,100 display lists of nothing but draws, 97 of 100 the same as in the
+frame before (the tavern 23,000 in 200, 98 of 100): the engine poses its people by matrices, not by writing vertices.
+Every one was read, written as 132 bytes into the record (20 MB a frame), and copied to the card. FaceShip keeps such geometry.
+
+- **gx.cpp, call_dl**: a list seen in a second frame becomes a KeptMesh (video.h): its VC_DRAWs, and the same as triangles
+  with every different vertex once. At each call its bytes and the stretches of the arrays it reaches are summed; the same:
+  one VC_KEPT with its address goes into the record. Changed: read as before, kept again after 16 frames, longer each time.
+- **video.cpp**: vertices and triangles go behind the ring and behind the quads' indices in the same two buffers; one
+  glDrawElementsBaseVertex a part. No room: drawn from its pieces, through the ring. VC_KEPTEND gives one up, freed 12 frames on.
+- A list's draws begin and end with it, kept or not, so the in-between frame pairs them as before; a pair out of one kept list
+  needs no comparing.
+- WIIKIT_KEPT=0 switches it off; WIIKIT_KEPTCHECK=1 reads every kept list again and compares: 220,000 lists, 0 different.
+
+CPU a game frame, game thread and renderer (build 72, 73, 74): city 47.1/21.1, 32.1/19.7, 25.0/14.8 ms; tavern 13.5/6.3, 8.4/6.4,
+6.6/5.0 ms.
