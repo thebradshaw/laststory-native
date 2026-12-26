@@ -1,0 +1,40 @@
+# Making a release
+
+The public packages hold no code or data of the game. They hold the port (as object files), a compiler and the
+recompiler, and SETUP makes the game's program out of the player's own disc:
+
+1. SETUP unpacks the disc image (`tools/nodtool`) into `game/`.
+2. `kit/build-game.py` translates the game's program to C++, compiles it and links it with the port. SETUP shows its
+   progress. The result is `bin/wiiboot[.exe]`, `bin/symbols.tsv` and `bin/built.txt`; the last says which kit made
+   them, and SETUP builds again when the kit is another. A build that was stopped goes on where it was.
+3. SETUP builds the graphics effects, once, and offers Play.
+
+## The kit
+
+`tools/kit/make-kit.sh windows|linux OUT` makes it. What it needs is at the top of the script.
+
+| Part | Windows | Linux |
+|---|---|---|
+| Compiler and linker | llvm-mingw 20240619 (clang and lld 18.1.8), only the files used | Zig 0.13's `zig clang` and `zig ld.lld` |
+| Python | python.org 3.12.8 (from NuGet) | python-build-standalone 3.12.8 |
+| `kit/lib` | the port as object files, the libraries it links to, one preprocessed header (`ppc.h`), `compile.txt`, `link.txt` | the same |
+| `kit/wiikit`, `kit/tools` | the recompiler and the port's scripts for it | the same |
+
+The port's build directory must be compiled with the same flags as the packages (see docs/linux.md). The profile
+(`PROFILE`, optional) holds function addresses and counts only.
+
+## The packages
+
+`tools/kit/package.sh windows|linux OUT` puts everything in one folder; it stops if it finds a file of the game's or a
+finished program there. Then:
+
+    zip -r TheLastStory-1.0-windows-x64.zip TheLastStory-1.0
+    tar -czf TheLastStory-1.0-linux-x64-experimental.tar.gz TheLastStory-1.0
+
+Never add: a built `wiiboot`, `symbols.tsv`, `recomp_*`, `game/`, `nand/`, `undub/`, texture packs.
+
+Before publishing, start SETUP from a fresh copy with a disc image and play the result: on Linux in a bare Ubuntu
+22.04 root, for Windows at least under Wine.
+
+The version is written in `tools/tls.cpp`, `setup/main.cpp`, `tools/kit/make-kit.sh` and the READMEs in
+`tools/kit/package/`.

@@ -1,0 +1,130 @@
+The Last Story - native PC port, version 1.0
+============================================
+
+An unofficial port of the Wii game, for the USA disc (SLSEXJ). It is not an
+emulator: SETUP turns the program on your own disc into one for your PC.
+
+No game code, pictures, sound or text are in this download. You need your
+own disc image of The Last Story, USA.
+
+How to run
+----------
+1. Unzip this folder somewhere with 7 GB free. A folder of your own, such as
+   Games on your drive, is better than Program Files.
+2. Double-click SETUP.exe. It works with a pad, a keyboard or a mouse.
+3. Choose your disc image (.wbfs, .iso or .rvz), or drop it on the window.
+   It is checked and unpacked into a "game" folder.
+4. SETUP then builds the game from it, by itself. That takes a few minutes:
+   the more cores your processor has, the faster. You only do this once.
+5. Choose Play.
+
+Windows may warn about an unknown program the first time: choose "More info",
+then "Run anyway". If your virus scanner stops the build, allow this folder
+and choose Build the game again; it goes on where it was.
+
+Saves are in the "nand" folder. For a new version, copy "game" and "nand" over
+to its folder and choose Build the game there.
+
+Needs: 64-bit Windows 10 or 11, a graphics card with OpenGL 4.5.
+
+Japanese voices (optional)
+--------------------------
+Unpack "The Last Story UNDUB patch v1.2" with 7-Zip, then choose Japanese voices in
+SETUP and pick the folder that has "PatchIt!" and "data" in it. It makes an
+"undub" folder of about 2.5 GB. Your disc image and the "game" folder are not
+changed. The same line switches the voices off and on again.
+
+HD textures (Beta, optional)
+----------------------------
+Packs made for Dolphin can be added under Texture pack in SETUP's menu:
+- Get the UHD pack opens the pack's page on the Dolphin forum. Download the
+  DDS version and leave SETUP open: once the file is in your Downloads
+  folder, SETUP unpacks it into the texture-packs folder and switches it on.
+- Choose a folder is for a pack you have already. You can also drop a folder
+  or a .7z or .zip file on the window.
+The port's HD texture support was made with "The Last Story HD GUI+ Texture
+Pack" by Matrix2525. Thank you! The pack is not in this download; its DDS
+version can be added the same way.
+
+Settings
+--------
+All of these are in SETUP, under Settings. They are kept in settings.txt:
+
+  FPS=auto       auto: 120 on a screen set to 120 Hz or more, otherwise 60.
+                 60: in-between frames from the engine's data. The game runs at its own
+                 30, untouched, and a frame halfway between each pair is
+                 drawn, so motion is smooth and no timing can drift.
+                 Costs about one extra 60th of a second of input delay.
+                 120: EXPERIMENTAL. Three in-between frames for each of the
+                 game's own. Needs a screen of 120 Hz or more and a fast PC;
+                 it drops to 60 on a slower screen and for a while where the
+                 PC can't keep up (log.txt says when).
+                 30: the original, no interpolation.
+                 native: the game itself runs 60 times a second (no
+                 in-between frames). Experimental.
+  CONFIRM=A      A: Xbox A (bottom) confirms, B (right) cancels; the top
+                 and left buttons work as the Classic Controller's top (X)
+                 and left (Y), by position.
+                 B: the Wii layout by position (Xbox B confirms).
+  ICONS=xbox     the game's button pictures and tutorials show the Xbox
+                 pad's buttons, matching CONFIRM. original: the Wii's.
+  SCALE=0        Internal resolution. 0 matches your window or screen
+                 automatically (4K on a 4K screen in fullscreen), and gives
+                 way in small steps while playing where the graphics chip
+                 can't keep up. Or set a multiple of the Wii's 640x528, which
+                 stays as it is: 1.75 is about 900p, 2 about 1080p, 4 about 4K.
+  FULLSCREEN=1   0 starts in a window. F11 toggles it in game.
+  SHOWFPS=0      1 shows the frame rate in the title bar. F10 toggles it in game.
+  STRAP=0        1 brings back the wrist strap screen.
+  LOADING=0      1 brings back the loading notice at screen transitions.
+  PRESENT=new    old: frames on the game's own timer, as in build 27.
+  PROJFIX=new    old: projected floor textures placed as in build 29
+                 (and their moving light shown as in build 30).
+  CAMERA=game    old: in-between frames as in build 36 (each piece of
+                 the world moved halfway on its own).
+  FLASHGUARD=0   1: hold back an in-between frame that flashes (a light
+                 shaft or lamp glow). Off by default: it cost smoothness.
+  FLASHFIX=0     1: build 45's flash repair. Off by default: it dulled bright
+                 areas to a greenish tint (it is kept for comparison).
+  AIM=smooth     smooth: the camera eases into and out of aiming (LT, then RT
+                 to look closer), over about a third of a second.
+                 original: the game's own quick, even steps.
+  CROSSBOW=R     while aiming the crossbow, R (RB or RT) fires and A looks
+                 closer. A: the game's own way round, A fires.
+  PROFILE=0      1: every 10 seconds, log.txt lists which code the game is
+                 busy in. For finding slow spots; leave it at 0 otherwise.
+  VSYNC=0        1 makes each frame wait for your screen's refresh. It
+                 slowed the game down in build 5, so it is off by default.
+  SHADOWS=0      1: always the high-quality shadows (no blocky simplified ones).
+  GRADING=1      0: turns off the color-grading pass (a less tinted picture).
+  DOF=1          soft: a quarter of the depth-of-field blur.
+  GODRAYS=1      half: light shafts at half strength.
+                 These four are the Dolphin wiki's visual codes.
+  EDGES=1        smooths jagged edges when the picture is smaller than your
+                 screen. 0 leaves them.
+  BLOOM=100      the glow around bright things, in percent: 100 as the game
+                 has it, 50 half as strong, 0 none.
+  COPYRIGHT=60   size of the copyright line on the title screen, in percent:
+                 100 as on the disc, 0 hides it.
+  BATTLESTART=70 size of the BATTLE START label over the button, in percent:
+                 100 as on the disc.
+  UNDUB=0        1: Japanese voices, from the undub patch (see above).
+  HDTEX=0        (Beta) own: a texture pack you added, see HD textures below.
+                 0: the disc's own.
+
+If something goes wrong
+-----------------------
+log.txt, next to SETUP, says what the game did, and build-log.txt what the
+build did. Please attach them to your report, with what you saw:
+https://github.com/thebradshaw/laststory-native/issues
+For flicker: press both sticks in together while it shows; a "snap" folder
+with pictures appears (the game stops for some seconds).
+
+Credits and licences
+--------------------
+The Last Story is the intellectual property of its rights holders. This port
+is unofficial and not connected with them.
+The port is free software under the GNU GPL, version 3; its source is at
+https://github.com/thebradshaw/laststory-native
+It is built on pc-thelaststory and wiikit by Samuele Voltan (MIT). What else
+is in here, by whom and under which licence, is in the "licenses" folder.
