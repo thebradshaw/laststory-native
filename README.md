@@ -11,13 +11,13 @@
 
 <p align="center"><img alt="The title screen at NEW GAME" src="docs/screenshots/title.jpg" width="820"></p>
 
-**To play:** download, unzip, run `SETUP`, choose your disc image and press Play. The first time, SETUP unpacks your disc and builds the game from it on your PC, which takes a few minutes. After that, Play goes straight to the title screen.
+**To play:** download, unzip, run `SETUP`, choose your disc image and press Play. The first time, SETUP unpacks your disc and builds the game from it on your PC, which takes a few minutes (about 5 on a 4-core PC) and needs 7 GB free. After that, Play goes straight to the title screen.
 
 **You need your own copy of the game.** No game code, data, pictures or sound are in this repository or its downloads. Everything comes from your own disc image of the **USA** release (`.wbfs`, `.iso` or `.rvz`, game ID `SLSEXJ`). SETUP checks the image before it uses it.
 
 A fan project, not affiliated with or endorsed by Mistwalker, AQ Interactive, Nintendo or XSEED. The Last Story is a trademark of its owners.
 
-Needs 64-bit Windows 10 or 11 and a graphics card with OpenGL 4.5. The Linux and Steam Deck version is new and has not been played on real hardware yet, so it may not be stable. Older versions are on the [releases page](../../releases).
+Needs 64-bit Windows 10 or 11 and a graphics card with OpenGL 4.5. The programs are not signed, so Windows may warn the first time: choose *More info*, then *Run anyway*. The Linux and Steam Deck version is new and has not been played on real hardware yet, so it may not be stable. Older versions are on the [releases page](../../releases).
 
 ## What's new compared with the Wii
 
@@ -80,6 +80,8 @@ A native port, built by static recompilation: the game's PowerPC code is transla
   as a submodule at `wiikit/`.
 
 ## Building
+
+How the release packages are made: `docs/release.md`. To build by hand:
 
 Python 3.8+, CMake, Ninja, clang and SDL3; OpenGL 4.5 to run.
 
