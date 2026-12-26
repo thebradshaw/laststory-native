@@ -865,7 +865,7 @@ void disc_turn(PPCContext& c) {
     o_disc_turn(c);
 }
 
-constexpr int BUILD = 74;                          // the test build (setup/main.cpp has it too)
+constexpr int BUILD = 75;                          // the test build (setup/main.cpp has it too)
 void install() {
     rt_log("tls: build %d", BUILD);
     o_dvd_read = ppc_hook("DVDReadAsync", dvd_read);

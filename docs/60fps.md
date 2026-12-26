@@ -880,3 +880,14 @@ Every one was read, written as 132 bytes into the record (20 MB a frame), and co
 
 CPU a game frame, game thread and renderer (build 72, 73, 74): city 47.1/21.1, 32.1/19.7, 25.0/14.8 ms; tavern 13.5/6.3, 8.4/6.4,
 6.6/5.0 ms.
+
+## Build 75: a ghost pass inside a kept list
+
+Chris on build 74: "ran a lot better", but stray shapes and a crash (read at +5e9ee, in draw). In the in-between frame, draw() runs
+the ghost pass before the first draw laid over the scenery. That replays part of the frame before through exec_bytes, whose
+kept lists replaced kept_mesh of the draw it interrupted: the rest of that list was taken out of another mesh's memory.
+ghost_pass now keeps and restores kept_mesh, kept_part and draw_rows, and the loop over a list's parts holds its own pointer.
+(draw_rows was already lost this way before build 74: such a draw could be paired by the wrong rows.)
+
+- Reproduced with the memory checker in the cave save (camera turning): build 74 stops at the same place in draw.
+- WIIKIT_KEPTCHECK=1 also counts ghost passes inside a kept list. The tests of build 74 had none, or too few: they must be > 0.
