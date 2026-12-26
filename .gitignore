@@ -44,3 +44,5 @@ nand/
 *.pkh
 *.pfs
 extracted/
+# Screenshots for the front page (pictures of the running game, no disc files).
+!docs/screenshots/*.jpg

@@ -1,12 +1,71 @@
-# laststory-native
+<h1 align="center">The Last Story: Native PC Port</h1>
 
-A native PC port of **The Last Story** (Wii, Mistwalker / AQ Interactive) for the **USA disc**
-(`SLSEXJ`), built by static recompilation: the game's PowerPC code translated to C++ and run on
-a replacement for the Wii's hardware. No emulator at run time.
+<p align="center">Mistwalker's 2012 Wii JRPG, running natively on Windows at 60 fps (120 experimental), up to 4K, with Xbox controls, HD textures and a new launcher.<br>Made by Vibe Slop Studios.</p>
 
-Goals beyond the original: 4K, a locked 60 fps, a bloom toggle, shaders compiled before play,
-the Classic Controller layout on an Xbox pad with Xbox button icons in game, and a SETUP launcher
-in the style of the title screen that walks the player through adding their disc.
+<p align="center">
+  <a href="https://github.com/thebradshaw/laststory-native/releases/latest/download/TheLastStory-1.0-windows-x64.zip"><img alt="Download for Windows" src="https://img.shields.io/badge/Download-Windows%20(x64)-8a6d3b?style=for-the-badge&logo=windows&logoColor=white" height="44"></a>
+  &nbsp;
+  <a href="https://github.com/thebradshaw/laststory-native/releases/latest/download/TheLastStory-1.0-linux-x64-experimental.tar.gz"><img alt="Download for Linux and Steam Deck (experimental)" src="https://img.shields.io/badge/Download-Linux%20%26%20Steam%20Deck%20(experimental)-555555?style=for-the-badge&logo=linux&logoColor=white" height="44"></a>
+</p>
+<p align="center"><a href="https://github.com/thebradshaw/laststory-native/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/thebradshaw/laststory-native?label=latest%20release&style=flat-square"></a></p>
+
+<p align="center"><img alt="The title screen at NEW GAME" src="docs/screenshots/title.jpg" width="820"></p>
+
+**To play:** download, unzip, run `SETUP`, choose your disc image and press Play. The first time, SETUP unpacks your disc and builds the game from it on your PC, which takes a few minutes. After that, Play goes straight to the title screen.
+
+**You need your own copy of the game.** No game code, data, pictures or sound are in this repository or its downloads. Everything comes from your own disc image of the **USA** release (`.wbfs`, `.iso` or `.rvz`, game ID `SLSEXJ`). SETUP checks the image before it uses it.
+
+A fan project, not affiliated with or endorsed by Mistwalker, AQ Interactive, Nintendo or XSEED. The Last Story is a trademark of its owners.
+
+Needs 64-bit Windows 10 or 11 and a graphics card with OpenGL 4.5. The Linux and Steam Deck version is new and has not been played on real hardware yet, so it may not be stable. Older versions are on the [releases page](../../releases).
+
+## What's new compared with the Wii
+
+**Picture**
+- **60 frames a second.** The game still runs its own logic at 30, untouched, so no timing drifts; the engine draws a frame halfway between each pair from its own data.
+- **120 fps (experimental)** on screens of 120 Hz or more: three in-between frames for each of the game's own. *Automatic* picks 120 or 60 from your screen's refresh rate.
+- **Up to 4K.** The internal resolution follows your screen and gives way in small steps where the graphics card can't keep up, so the frame rate stays steady on handhelds such as the ROG Ally. AMD FidelityFX upscaling and edge smoothing when the picture is smaller than the screen.
+- **Bloom control:** the glow around bright things at 100%, 50% or off.
+- **The Dolphin wiki's visual fixes as settings:** high-quality shadows everywhere, colour grading off, softer depth of field, half-strength light shafts.
+- **Shaders prepared before you play**, so the first visit to a place doesn't stutter.
+- **HD textures (beta):** SETUP finds the popular UHD texture pack for you and unpacks it, or takes any Dolphin-format pack you already have.
+
+**Controls**
+- **Xbox pad layout,** translated from the Classic Controller: A confirms and B cancels (or the Wii's layout by position, if you prefer).
+- **Every button picture is an Xbox one:** prompts, texts and the tutorials' films, with LB, RB, LT and RT drawn as bumpers and triggers.
+- **Smoother aiming:** the camera eases into and out of aiming. While aiming the crossbow, RB fires and A looks closer.
+
+**Sound and comfort**
+- **Japanese voices:** point SETUP at the undub patch and switch between English and Japanese in one click. Your disc image is never changed.
+- **No wrist-strap screen or loading notices** (both can come back), and a smaller copyright line and BATTLE START label.
+- **Faster, smoother loading:** the disc is read beside the game instead of in its way.
+
+**The SETUP launcher**
+An original launcher in the style of the game's title screen, with its own music, that walks you through adding your disc, the texture pack and Japanese voices, holds every setting, and fades to white straight into the game's title. It works with a pad, the keyboard or the mouse.
+
+| | |
+|---|---|
+| ![SETUP's first page](docs/screenshots/setup-title.jpg) | ![SETUP's menu](docs/screenshots/setup-menu.jpg) |
+| SETUP | Its menu |
+| ![Xbox buttons in a tutorial](docs/screenshots/tutorial-xbox.jpg) | ![SETUP's effects settings](docs/screenshots/setup-settings.jpg) |
+| Xbox buttons in the tutorials | Settings, Effects page |
+| ![Basic Fighting tutorial with Xbox buttons](docs/screenshots/tutorial-fighting.jpg) | ![Aiming the crossbow](docs/screenshots/crossbow.jpg) |
+| Tutorials and texts | Aiming the crossbow |
+
+![Bloom at 100%, 50% and off](docs/screenshots/bloom.jpg)
+<p align="center"><i>Bloom at 100%, 50% and off</i></p>
+
+![Bumpers and triggers drawn as the buttons they are](docs/screenshots/xbox-shoulder-buttons.jpg)
+
+<p align="center"><a href="https://buymeacoffee.com/chrisbradshaw"><img alt="Buy me a coffee" src="docs/coffee.svg" width="400"></a></p>
+
+## Status
+
+Version 1.0. Played from the start through the castle town on Windows PCs and a ROG Ally; nobody has played it to the end on this port yet, so please report anything that breaks. Known open points: the city market can slow down at 120 fps, and the Options screen still draws a Classic Controller. Every setting, with its default, is in the package's `README.txt` and in SETUP.
+
+## How it works
+
+A native port, built by static recompilation: the game's PowerPC code is translated to C++ and compiled for your PC, running on a replacement for the Wii's hardware. No emulator runs while you play. Because that translated code comes from the disc, it is made on your own PC from your own copy and is never shipped. The 60 fps work is described build by build in `docs/60fps.md`, and Linux in `docs/linux.md`.
 
 ## Built on
 
@@ -15,16 +74,6 @@ in the style of the title screen that walks the player through adding their disc
   It reaches Chapter 1 on the European disc.
 - **[wiikit](https://github.com/vs-sr-dev/wiikit)** (MIT), the game-agnostic Wii toolkit,
   as a submodule at `wiikit/`.
-
-## Where it stands
-
-The USA disc boots and plays into Chapter 1 (`docs/usa.md`) at 30 frames a second. 60 is an
-experiment (`TLS_FPS=60`, `docs/60fps.md`). Next:
-the rest of the goals above.
-
-## BYOA: Bring Your Own Assets
-
-No game code, data or assets are in this repository. You need your own disc image.
 
 ## Building
 
