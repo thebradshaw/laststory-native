@@ -922,3 +922,18 @@ Chris asked for SETUP to detect the refresh rate. FPS=auto, the first choice: SE
 on (screen_rate) and starts the game with --hfr from 115 Hz up, else --interpolate. The row shows what it came to; the help names the
 rate, and says so when the display lists 115 Hz or more at this size but is set lower. 2-play.bat passes --hfr, which looks for itself.
 SETUP_SCREEN_HZ=now,most pretends. No rate reported: 60.
+
+## Build 78: light on bodies, and a compiler that has seen play
+
+**The flicker on clothes and hair** (Chris: a dress in the soldiers' parade, then Lisa's hair, snap 6). A band across the hair had its
+shine from elsewhere, in in-between frames only, at 60 as at 120. Variants 1 and 5 of the snapshot (no projected coordinates' fix)
+and 6 were clean. That fix places texture coordinates made from positions (light patterns, shadows) by one matrix for a draw, taken from the
+row of its first vertex. A body's draw has several bones, some without a pair, and vertices the game posed itself under a row without a
+name. Now, for draws of several rows or whose row has no pair, by the camera: P V for each frame, halfway between, times the in-between
+camera's inverse; the same matrix for every piece of a body. On EFB copies (shadows): a row with a name is looked for, else so too.
+WIIKIT_POSTROW=0: as before. Variant 20 (WIIKIT_SNAPVARS=20,0) draws the old way beside the new on the same frame: in the town save, camera
+turning, a fortune teller's hood went dark in the in-between frame, and does not now. Scenery is as it was.
+
+**Profile-guided build.** Everything compiled once with -fprofile-generate, played in three saves (town, tavern, cave; a scratch source
+writes the profile after 100 s, one file per process: `%p`), then compiled at -O2 with -fprofile-use. The profile is not in the repo (it
+names the game's functions). Game thread a frame, side by side: town 19.3 to 17.6 ms, tavern 7.2 to 6.3. Linux: docs/linux.md.

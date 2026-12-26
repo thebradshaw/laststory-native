@@ -285,8 +285,12 @@ void undub(Job& job, const fs::path& given) {
     job.done = 0.05f;
     const fs::path patch = patch_in(from);
     if (patch.empty()) { job.problem = "This is not the undub patch: there is no data\\UNDUB in it. If it holds a .7z file, unpack that too."; return; }
+#ifdef _WIN32
     const fs::path tool = patch / "tools" / "xdelta3.exe";
     if (!fs::exists(tool, e)) { job.problem = "The patch's own tools\\xdelta3.exe is missing."; return; }
+#else
+    const fs::path tool = fs::path("tools") / "xdelta3";       // (the patch brings one for Windows only)
+#endif
     if (!room_for(2600ull << 20)) { job.problem = "There is not enough room on this drive. The Japanese voices take about 2.5 GB."; return; }
 
     struct Step { fs::path from, to, base; uint64_t size; };
@@ -520,11 +524,13 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
     fs::create_directories("nand", e);
     fs::remove(kReady, e);
     // Shaders are kept per user, so a new copy of this folder keeps them.
+#ifdef _WIN32
     const char* local = SDL_getenv("LOCALAPPDATA");
     const std::string home = local ? local : ".";
-#ifdef _WIN32
     const std::string cache = home + "\\TheLastStoryNative\\shadercache";
 #else
+    const char *own = SDL_getenv("XDG_CACHE_HOME"), *user = SDL_getenv("HOME");
+    const std::string home = own && *own == '/' ? own : user && *user ? std::string(user) + "/.cache" : fs::current_path(e).string();
     const std::string cache = home + "/TheLastStoryNative/shadercache";
 #endif
     const fs::path sources = fs::path((const char8_t*)cache.c_str()) / "sources2";
