@@ -843,3 +843,22 @@ Chris (2026-12-25): the player should not have to find out which resolution is t
 - **Looked at and not taken.** Busy waiting: the whole game took about half a core at the title, nothing to win.
   Redrawing only for copies (exact.rs): the port draws no such frame. Pictures between recorded once (KeptScene) and the
   pairing on a thread of its own: the first needs Vulkan's command buffers; the second is open.
+
+## Build 73: the game's own thread
+
+Chris's Ally log (build 71 or 72, 2026-12-26): resolution at its least, the graphics chip done in 10 to 23 ms, the game at 22 to 28
+of its 30 steps in busy scenes while it waits for nothing: the game thread is over its 33 ms. perf (tavern, city) showed
+over half of that thread in the runtime, not the game:
+
+- **Checksums** (hash_mem, 8 bytes at a time, one after another): a third of the thread in the tavern. 20 MB a frame, of it 13 MB
+  only to see whether the game had written over a screen copy. hash_seen does 64 bytes at a time (XXH3's scheme, SSE2);
+  copies look at one line in eight (hash_lines). hash_mem stays where a hash names a picture (icons, films).
+  Against the full check: 0 of 140,000 looks answered differently.
+- **Vertices** (decode_vertices): an attribute at a time, its format settled before the loop; the formats worked out only when
+  their registers change. WIIKIT_VTXCHECK=1 compares with the old reader: 31 million draws, 0 different.
+- **psq_l/psq_st** of plain floats in place instead of two calls each (ppc.h; 40 million against the old way, 0 different).
+- The pipe's bursts and words copied whole, the trace switch and the timers cheap.
+
+City, same place, CPU a game frame of the game thread: 47.1 -> 32.1 ms (19 -> 28 game frames a second, no rasterizing).
+Tavern: 13.5 -> 8.4 ms.
+Tried without gain: __restrict on the context, -O2 and x86-64-v3 for the recompiled code (as many instructions).
