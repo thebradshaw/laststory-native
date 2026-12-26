@@ -935,8 +935,8 @@ WIIKIT_POSTROW=0: as before. Variant 20 (WIIKIT_SNAPVARS=20,0) draws the old way
 turning, a fortune teller's hood went dark in the in-between frame, and does not now. Scenery is as it was.
 
 **Profile-guided build.** Everything compiled once with -fprofile-generate, played in three saves (town, tavern, cave; a scratch source
-writes the profile after 100 s, one file per process: `%p`), then compiled at -O2 with -fprofile-use. The profile is not in the repo (it
-names the game's functions). Game thread a frame, side by side: town 19.3 to 17.6 ms, tavern 7.2 to 6.3. Linux: docs/linux.md.
+writes the profile after 100 s, one file per process: `%p`), then compiled at -O2 with -fprofile-use. The profile is not in the repo
+(18,414 function addresses with counts; no code and no names of the game's). Game thread a frame, side by side: town 19.3 to 17.6 ms, tavern 7.2 to 6.3. Linux: docs/linux.md.
 
 ## Build 79: reflections, the first load, button shapes
 
@@ -960,3 +960,9 @@ with 700 ms an open, 3 breaks in the sound before, none after.
 **Shoulder buttons' shapes.** Tutorials and texts: drawn into icon_tutorial_c (icons.cpp, `shoulder`). Prompts are animations of three pictures:
 ring, disc, letters; `prompt_shapes` (tls.cpp) looks through what an animation queued and, where the letters are a shoulder button's, gives
 ring and disc that button's line and body from the letters' sheet's two empty cells. TLS_ICONTEST=1 shows RT in place of A everywhere.
+
+## Version 1.0: SETUP builds the game
+
+The public packages hold no game code: SETUP translates and compiles the game's program from the player's disc, with a compiler that comes
+along. How: docs/release.md. The result is the program of build 79 (same translated files, same machine code). The recompiler keeps what
+its first look through the program found (`_kept`, discover.py), so translating takes a third less time.

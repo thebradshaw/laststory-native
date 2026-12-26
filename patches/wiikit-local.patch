@@ -1,3 +1,52 @@
+diff --git a/recomp/discover.py b/recomp/discover.py
+index 5131fba..5952997 100644
+--- a/recomp/discover.py
++++ b/recomp/discover.py
+@@ -169,9 +169,17 @@ def _is_prologue(i):
+     return (i.op == "stwu" and i.f["D"] == 1 and i.f["A"] == 1) or         (i.op == "mfspr" and i.f["spr"] == 8 and i.f["D"] == 0)
+ 
+ 
++_kept = {}      # what discover learned of a program's code, for a second look at the same one in this process
++
++
+ def discover(img, seeds=(), log=print):
+     """[(start, end)] of the units of a stripped executable, and the set of
+     entries found inside units (fall-through merges)."""
++    same = tuple((s.vaddr, hash(bytes(s.data))) for s in img.segments)
++    if same in _kept:
++        code, pointers, cache, strong = _kept[same]
++        strong = strong | set(a for a in seeds if a in code.words)
++        return _settle(img, code, pointers, cache, strong, log)[:2]
+     code = Code(img)
+     strong = set(a for a in seeds if a in code.words)
+     entry = getattr(img, "entry", None)
+@@ -190,8 +198,15 @@ def discover(img, seeds=(), log=print):
+             a += 4
+         if a < hi:
+             strong.add(a)
+-    pointers = _data_pointers(img, code)
+-    rounds, cache = 0, {}
++    pointers, cache = _data_pointers(img, code), {}
++    units, inner, strong = _settle(img, code, pointers, cache, strong, log)
++    _kept[same] = code, pointers, cache, strong
++    return units, inner
++
++
++def _settle(img, code, pointers, cache, strong, log):
++    """Units from the starts known, until looking into them gives no new ones."""
++    rounds = 0
+     while True:
+         rounds += 1
+         units, inner = _units(code, strong)
+@@ -203,7 +218,7 @@ def discover(img, seeds=(), log=print):
+     log(f"discover: {len(units)} units, {len(inner)} inner entries, {len(strong)} seeds, "
+         f"{rounds} rounds, {len(pointers)} data pointers into code "
+         f"({len(unreached_ptrs)} to unreached code)")
+-    return units, inner
++    return units, inner, strong
+ 
+ 
+ def _units(code, strong):
 diff --git a/runtime/audio.cpp b/runtime/audio.cpp
 index 4050960..fc8702e 100644
 --- a/runtime/audio.cpp

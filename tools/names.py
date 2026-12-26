@@ -15,7 +15,7 @@ same source, is ambiguous and dropped. A signature name is dropped where a
 string or a hand name says otherwise: look-alike functions (WPAD's three
 callback setters) share a signature but not a string.
 
-    python tools/names.py build/extract/sys/main.dol
+    python tools/names.py build/extract/sys/main.dol [LastWorld.sel names.tsv]
 """
 import bisect
 import collections
@@ -106,7 +106,7 @@ def main():
     units, _ = symbolise(img, log=lambda m: None)
     starts = [s for s, _ in units]
     manual = dict(read_tsv(os.path.join(ROOT, "tools", "names-manual.tsv"), 1))
-    sel = sel_names(img, os.path.join(ROOT, "build", "extract", "files", "LastWorld.sel"))
+    sel = sel_names(img, sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "build", "extract", "files", "LastWorld.sel"))
     strings = string_names(img, starts)
     sig = unique((a, n.split("(")[0].replace(" ", "_").replace("::", "__"))
                  for a, n in read_tsv(os.path.join(ROOT, "build", "sig_guess.tsv"), 2))
@@ -118,7 +118,7 @@ def main():
                 continue
             names[a], source[a] = n, src
             taken.add(n)
-    out = os.path.join(ROOT, "build", "names.tsv")
+    out = sys.argv[3] if len(sys.argv) > 3 else os.path.join(ROOT, "build", "names.tsv")
     with open(out, "w", encoding="utf-8") as f:
         f.write("addr\tname\tsource\n")
         for a in sorted(names):

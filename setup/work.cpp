@@ -21,6 +21,7 @@ const fs::path kOwnPack = "texture-pack.txt";          // names the folder of th
 const fs::path kUndub = "undub", kReady = "title.ready";
 constexpr uint64_t kGameBytes = 5043092217ull;       // the unpacked disc's files, together
 constexpr uint32_t kMainCrc = 0x4eea8b72;            // of sys/main.dol, the program this port was made from
+constexpr const char* kBuildLog = "build-log.txt";
 constexpr const char* kExe =
 #ifdef _WIN32
     ".exe";
@@ -79,13 +80,13 @@ uint64_t bytes_in(const fs::path& dir) {
 }
 
 // Runs a program without a window of its own; `while_running` is asked every so often. Its exit code, or -1.
-int run(const std::vector<std::string>& args, Job& job, void (*watch)(Job&), std::string* said = nullptr) {
+int run(const std::vector<std::string>& args, Job& job, void (*watch)(Job&), std::string* said = nullptr, const char* log_name = "setup-log.txt") {
     std::vector<const char*> a;
     for (const auto& s : args) a.push_back(s.c_str());
     a.push_back(nullptr);
     const SDL_PropertiesID p = SDL_CreateProperties();
     SDL_SetPointerProperty(p, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void*)a.data());
-    SDL_IOStream* log = log_file("setup-log.txt");
+    SDL_IOStream* log = log_file(log_name);
     if (log) {
         SDL_SetNumberProperty(p, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_REDIRECT);
         SDL_SetPointerProperty(p, SDL_PROP_PROCESS_CREATE_STDOUT_POINTER, log);
@@ -135,6 +136,30 @@ void unpack(Job& job, const fs::path& image) {
     if (e) { job.problem = "The unpacked files could not be moved into place: " + e.message(); return; }
     fs::remove_all(kOld, e);
     job.done = 1;
+}
+
+// The game's program: kit/build-game.py translates the disc's to C++ and compiles that, and tells how far it is in
+// lines of "0 to 1, a tab, what". What was done is kept if it is stopped.
+void build(Job& job) {
+    if (!room_for(700u << 20)) { job.problem = "There is not enough room on this drive. Building the game takes about 700 MB for a while."; return; }
+#ifdef _WIN32
+    const fs::path python = fs::path("kit") / "py" / "python.exe";
+#else
+    const fs::path python = fs::path("kit") / "py" / "bin" / "python3";
+#endif
+    std::string said;
+    const int code = run({utf8(python), "-I", "-B", "kit/build-game.py", utf8(kGame)}, job, [](Job& j) {
+        std::ifstream f(kBuildLog, std::ios::binary | std::ios::ate);
+        const auto end = (std::streamoff)f.tellg();
+        f.seekg(std::max<std::streamoff>(0, end - 4096));
+        for (std::string l; std::getline(f, l);)
+            if (l.size() > 6 && (l[0] == '0' || l[0] == '1') && l[1] == '.' && l.find('\t') == 6) j.done = std::clamp((float)SDL_atof(l.c_str()), j.done.load(), 1.0f);
+    }, &said, kBuildLog);
+    if (job.stop) return;
+    if (!said.empty()) job.problem = "The build could not be started: " + said;
+    else if (code != 0 || !program_ready())
+        job.problem = "The game could not be built. If your virus scanner stepped in, allow this folder and try again. What went wrong is in build-log.txt, next to this program.";
+    else job.done = 1;
 }
 
 // The patch's folder: the one given, or one just inside it.
@@ -340,7 +365,7 @@ const std::vector<const char*> kPages = {"Picture", "Effects", "Controls", "Extr
 const std::vector<Setting> kSettings = {
     {"FPS", "Frame rate", "Draws extra frames between the game's own 30; its timing stays untouched. Automatic goes by your screen. 120 is experimental: it needs a 120 Hz screen, and drops to 60 where the PC falls behind.", {{"auto", "Automatic"}, {"60", "60"}, {"120", "120 (experimental)"}, {"30", "30, as on the Wii"}, {"native", "60 by the game (experimental)"}}, 0},
     {"SCALE", "Resolution", "Automatic matches your screen, up to 4K, and gives way in small steps while playing where the graphics card can't keep up. The others stay as they are.", {{"0", "Automatic"}, {"1", "Wii"}, {"1.75", "900p"}, {"2", "1080p"}, {"3", "1440p"}, {"4", "4K"}}, 0},
-    {"HDTEX", "HD textures (Beta)", "Still being tried out. Matrix2525's HD GUI+ pack sharpens menus, text, maps, skies and more. Your own pack: add one under Texture pack in the menu; Matrix2525's fills in what it lacks.", {{"0", "Off"}, {"1", "Matrix2525's pack"}, {"own", "Your own pack"}}, 0},
+    {"HDTEX", "HD textures (Beta)", "Still being tried out. Sharpens menus, text, maps, skies and more with a pack made for Dolphin, such as Matrix2525's HD GUI+ or the UHD pack. Add one under Texture pack in the menu.", {{"0", "Off"}, {"1", "Matrix2525's pack"}, {"own", "Your own pack"}}, 0},
     {"FULLSCREEN", "Full screen", "For SETUP and the game. F11 also switches it while playing.", {{"1", "On"}, {"0", "Off"}}, 0},
     {"SHOWFPS", "Frame rate in the title bar", "Shows the frames per second in the window's title bar. F10 also switches it while playing.", {{"0", "Off"}, {"1", "On"}}, 0},
     {"VSYNC", "Wait for the screen", "Holds each frame for the screen's refresh. Leave it off if the game slows down.", {{"0", "Off"}, {"1", "On"}}, 0},
@@ -416,6 +441,13 @@ bool Settings::save() const {
 
 // ---- the disc ----------------------------------------------------------------------------------
 bool game_ready() { std::error_code e; return fs::exists(kGame / "sys" / "main.dol", e); }
+bool program_ready() {
+    std::error_code e;
+    if (!fs::exists(fs::path("bin") / (std::string("wiiboot") + kExe), e)) return false;
+    auto first = [](const fs::path& p) { std::ifstream f(p); std::string l; std::getline(f, l); while (!l.empty() && l.back() == '\r') l.pop_back(); return l; };
+    const std::string kit = first(fs::path("kit") / "version.txt");
+    return kit.empty() || first(fs::path("bin") / "built.txt") == kit;      // (a copy without a kit has its program built already)
+}
 bool undub_ready() { std::error_code e; return fs::exists(kUndub / "ready.txt", e); }
 bool hd_ready() { std::error_code e; return fs::is_directory("hdtextures", e); }
 std::string own_pack() {
@@ -505,6 +537,12 @@ void unpack_disc(Job& job, const fs::path& image) {
         job.finished = true;
     });
 }
+void build_program(Job& job) {
+    job.thread = std::thread([&job] {
+        try { build(job); } catch (const std::exception& x) { job.problem = x.what(); }
+        job.finished = true;
+    });
+}
 void add_pack(Job& job, const fs::path& pack) {
     job.thread = std::thread([&job, pack] {
         try { texture_pack(job, pack); } catch (const std::exception& x) { job.problem = x.what(); }
@@ -544,6 +582,7 @@ void Effects::begin() {
     const std::string cache = shader_cache(), exe = utf8(fs::path("bin") / (std::string("wiiboot") + kExe));
     std::error_code e;
     total = done = 0;
+    if (!program_ready()) return;
     for (fs::directory_iterator i(fs::path((const char8_t*)cache.c_str()) / "sources2", e), end; !e && i != end; i.increment(e)) total += i->path().extension() == ".src";
     const int parts = std::clamp(SDL_GetNumLogicalCPUCores() / 2, 1, 6);
     for (int k = 0; k < parts; ++k) {

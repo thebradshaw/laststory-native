@@ -275,7 +275,7 @@ float tab_turning = 0;                               // the same between the pag
 bool quit = false;
 Settings settings;
 std::unique_ptr<Job> job;
-enum Work { Unpacking, Voices, Textures } work;
+enum Work { Unpacking, Building, Voices, Textures } work;
 std::string working, message_title, message;
 Screen after = Menu;                                 // where a message leads
 SDL_Process* game;
@@ -329,6 +329,18 @@ void pick() {
     static const SDL_DialogFileFilter discs[] = {{"Wii disc images", "wbfs;iso;rvz;wia;ciso"}, {"All files", "*"}};
     if (screen == Disc) SDL_ShowOpenFileDialog(on_pick, nullptr, window, discs, 2, nullptr, false);
     else SDL_ShowOpenFolderDialog(on_pick, nullptr, window, nullptr, false);
+}
+void start_build() {
+    job = std::make_unique<Job>();
+    work = Building; working = "Building the game";
+    build_program(*job);
+    turn(Working);
+}
+bool ready() {                                       // to play. Looked at once a second: the pages ask at every frame
+    static bool is = false;
+    static double at = -9;
+    if (now - at > 1) { at = now; is = game_ready() && program_ready(); }
+    return is;
 }
 void take(const std::string& file) {
     const std::filesystem::path p((const char8_t*)file.c_str());
@@ -428,7 +440,8 @@ bool offered(const Setting& s, const std::string& value) {
 struct Item { std::string name, note; std::function<void()> act; };
 std::vector<Item> menu() {
     std::vector<Item> m;
-    if (game_ready()) m.push_back({"Play", "To the title screen", [] { left_at = 0; turn(Leaving); }});
+    if (ready()) m.push_back({"Play", "To the title screen", [] { left_at = 0; turn(Leaving); }});
+    else if (game_ready()) m.push_back({"Build the game", "From your unpacked disc. A few minutes, once", start_build});
     else m.push_back({"Choose your disc", "The Last Story, USA", [] { turn(Disc); }});
     m.push_back({"Settings", "Picture, effects, controls", [] { settings.load(); turn(Options); }});
     if (game_ready()) {
@@ -579,7 +592,7 @@ void draw_page() {
 #else
         write(Sans, 14, "An unofficial port. It needs your own USA disc. Linux and Steam Deck version: experimental.", 640, 640, kGrey);
 #endif
-        if (hd_ready()) write(Sans, 14, "HD textures (Beta) by Matrix2525 (The Last Story HD GUI+)", 640, 664, kGrey);
+        write(Sans, 14, hd_ready() ? "HD textures (Beta) by Matrix2525 (The Last Story HD GUI+)" : "HD texture support (Beta) made with The Last Story HD GUI+ by Matrix2525", 640, 664, kGrey);
         spot(0, 0, 1280, 720, 0);
         break;
     }
@@ -668,7 +681,8 @@ void draw_page() {
         ring(640, 372, 96, 5, kInk, 0.9f, k);
         for (int i = 0; i < 2; ++i) { const float t = (float)std::fmod(now / 3 + i * 0.5, 1.0); ring(640, 372, 100 + 46 * t, 2, kWhite, 0.9f * (1 - t) * std::min(1.0f, t * 6)); }
         write(Serif, 52, std::to_string((int)(k * 100)) + "%", 640, 389, kInk);
-        paragraph(15, job && job->stop ? "Stopping..." : "This takes a few minutes, once. You can use your PC meanwhile.", 640, 552, 700, 22, kGrey);
+        paragraph(15, job && job->stop ? "Stopping..." : work == Building ? "SETUP turns your disc's program into one for this PC. This takes a few minutes, once. You can use your PC meanwhile."
+                                                       : "This takes a few minutes, once. You can use your PC meanwhile.", 640, 552, 700, 22, kGrey);
         button("B", "Esc", "Stop", hx, hy, No);
         break;
     }
@@ -923,7 +937,7 @@ int main(int argc, char** argv) {
         std::filesystem::current_path(std::filesystem::path((const char8_t*)base), e);
     }
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
-    SDL_SetAppMetadata("The Last Story SETUP", "79", nullptr);
+    SDL_SetAppMetadata("The Last Story SETUP", "1.0", nullptr);
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SETUP", SDL_GetError(), nullptr); return 1; }
     settings.load();
     effects.start_building();
@@ -972,14 +986,16 @@ int main(int argc, char** argv) {
             const size_t count = job->count;
             const bool unpacked = job->unpacked;
             job.reset();
-            if (!why.empty()) say("That did not work", why, work == Unpacking ? Disc : work == Textures ? Pack : Undub);
+            if (!why.empty()) say("That did not work", why, work == Unpacking ? Disc : work == Building ? Menu : work == Textures ? Pack : Undub);
             else if (stopped) turn(Menu);
+            else if (work == Unpacking && !program_ready()) start_build();
             else {
+                if (work == Building) { effects.stop(); effects.begun = false; effects.start_building(); SDL_FlashWindow(window, SDL_FLASH_UNTIL_FOCUSED); }
                 if (work == Voices) { settings.values["UNDUB"] = "1"; settings.save(); }
                 if (work == Textures) {
                     settings.values["HDTEX"] = "own";
                     settings.save();
-                    say("Added", "Your texture pack is switched on: " + std::to_string(count) + " pictures. The settings, under Picture, switch it off or back to the one that came with the port." + (unpacked ? " The downloaded file is not needed any more." : ""), Menu);
+                    say("Added", "Your texture pack is switched on: " + std::to_string(count) + " pictures. The settings, under Picture, switch it off and on." + (unpacked ? " The downloaded file is not needed any more." : ""), Menu);
                     SDL_FlashWindow(window, SDL_FLASH_UNTIL_FOCUSED);
                 } else turn(Menu);
             }
