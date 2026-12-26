@@ -334,7 +334,7 @@ void undub(Job& job, const fs::path& given) {
 // ---- settings ----------------------------------------------------------------------------------
 const std::vector<const char*> kPages = {"Picture", "Effects", "Controls", "Extras", "Testing"};
 const std::vector<Setting> kSettings = {
-    {"FPS", "Frame rate", "Draws extra frames between the game's own 30; its timing stays untouched. 120 is experimental: it needs a 120 Hz screen and a fast PC, and drops to 60 where the PC falls behind.", {{"60", "60"}, {"120", "120 (experimental)"}, {"30", "30, as on the Wii"}, {"native", "60 by the game (experimental)"}}, 0},
+    {"FPS", "Frame rate", "Draws extra frames between the game's own 30; its timing stays untouched. Automatic goes by your screen. 120 is experimental: it needs a 120 Hz screen, and drops to 60 where the PC falls behind.", {{"auto", "Automatic"}, {"60", "60"}, {"120", "120 (experimental)"}, {"30", "30, as on the Wii"}, {"native", "60 by the game (experimental)"}}, 0},
     {"SCALE", "Resolution", "Automatic matches your screen, up to 4K, and gives way in small steps while playing where the graphics card can't keep up. The others stay as they are.", {{"0", "Automatic"}, {"1", "Wii"}, {"1.75", "900p"}, {"2", "1080p"}, {"3", "1440p"}, {"4", "4K"}}, 0},
     {"HDTEX", "HD textures (Beta)", "Still being tried out. Matrix2525's HD GUI+ pack sharpens menus, text, maps, skies and more. Your own pack: add one under Texture pack in the menu; Matrix2525's fills in what it lacks.", {{"0", "Off"}, {"1", "Matrix2525's pack"}, {"own", "Your own pack"}}, 0},
     {"FULLSCREEN", "Full screen", "For SETUP and the game. F11 also switches it while playing.", {{"1", "On"}, {"0", "Off"}}, 0},
@@ -578,8 +578,8 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
         a.push_back("--window");
         a.push_back(std::to_string(at.w) + "x" + std::to_string(at.h));
     }
-    if (is("FPS", "60")) a.push_back("--interpolate");
-    if (is("FPS", "120")) a.push_back("--hfr");
+    if (is("FPS", "60") || (is("FPS", "auto") && !at.fast)) a.push_back("--interpolate");
+    if (is("FPS", "120") || (is("FPS", "auto") && at.fast)) a.push_back("--hfr");
     if (is("VSYNC", "1")) a.push_back("--vsync");
     std::vector<const char*> args;
     for (const auto& x : a) args.push_back(x.c_str());

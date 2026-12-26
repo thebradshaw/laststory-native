@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -443,6 +444,29 @@ std::vector<const Setting*> rows() {
     for (const Setting& s : kSettings) if (s.page == tab) r.push_back(&s);
     return r;
 }
+// What the screen SETUP is on is set to, and the most it can do at that size (0: it doesn't say)
+struct Rate { float now = 0, most = 0; bool fast() const { return now >= 115; } };      // (115: as the game has it)
+Rate screen_rate() {
+    Rate r;
+    if (const char* e = SDL_getenv("SETUP_SCREEN_HZ")) { SDL_sscanf(e, "%f,%f", &r.now, &r.most); return r; }      // testing: "60,120"
+    const SDL_DisplayID d = SDL_GetDisplayForWindow(window);
+    const SDL_DisplayMode* now = SDL_GetCurrentDisplayMode(d);
+    if (!now) return r;
+    r.now = r.most = now->refresh_rate;
+    int n = 0;
+    if (SDL_DisplayMode** all = SDL_GetFullscreenDisplayModes(d, &n)) {
+        for (int i = 0; i < n; ++i) if (all[i]->w == now->w && all[i]->h == now->h) r.most = std::max(r.most, all[i]->refresh_rate);
+        SDL_free(all);
+    }
+    return r;
+}
+std::string rate_help(const Rate& r) {
+    if (r.now <= 0) return "";
+    const std::string now = std::to_string((int)std::lround(r.now));
+    if (!r.fast() && r.most >= 115)
+        return " Your screen is set to " + now + " Hz but can do " + std::to_string((int)std::lround(r.most)) + ": choose that in the system's display settings for 120.";
+    return " Your screen runs at " + now + " Hz.";
+}
 void change(int by) {
     const Setting& s = *rows()[(size_t)sel];
     const std::string v = settings.get(s.name);
@@ -655,11 +679,15 @@ void draw_page() {
         page *= ease(tab_turning > 0 ? tab_turning : 1 + tab_turning);
         const auto r = rows();
         const float step = 58, y0 = 214;
+        static Rate rate;                            // (looked at once a second: the window can move, the rate be changed)
+        static double looked = -1;
+        if (looked < 0 || now - looked >= 1) { rate = screen_rate(); looked = now; }
         for (size_t i = 0; i < r.size(); ++i) {
             const float y = y0 + step * (float)i;
             const bool on = (int)i == sel, off = !offered(*r[i], settings.get(r[i]->name));
             std::string v = settings.get(r[i]->name), shown = v;
             for (const Choice& c : r[i]->choices) if (!SDL_strcasecmp(c.value, v.c_str())) shown = c.shown;
+            if (!std::strcmp(r[i]->name, "FPS") && shown == "Automatic") shown = rate.fast() ? "Automatic (120)" : "Automatic (60)";
             if (on) { marker(262, y - 7); rule(250, 1030, y + 18, kGrey, 0.5f); }
             write(Sans, 21, r[i]->title, 290, y, on ? kInk : kGrey, Left);
             write(Sans, 21, off ? "Off" : shown, 830, y, off ? kFaint : on ? kInk : kGrey);
@@ -671,7 +699,7 @@ void draw_page() {
             spot(620, y - 34, 90, step, (int)i, Less);
             spot(710, y - 34, 320, step, (int)i, More);
         }
-        if (sel < (int)r.size()) paragraph(16, r[(size_t)sel]->help, 640, 600, 860, 22, kGrey);
+        if (sel < (int)r.size()) paragraph(16, r[(size_t)sel]->help + (std::strcmp(r[(size_t)sel]->name, "FPS") ? "" : rate_help(rate)), 640, 600, 860, 22, kGrey);
         page = was;
         button("B", "Esc", "Save", hx, hy, No);
         button("X", "R", "Defaults", hx, hy, Reset);
@@ -714,6 +742,7 @@ void leave() {
         at.fullscreen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) || settings.get("FULLSCREEN") == "1";
         SDL_GetWindowPosition(window, &at.x, &at.y);
         SDL_GetWindowSize(window, &at.w, &at.h);
+        at.fast = screen_rate().fast();
         game = start_game(settings, at, why);
         if (!game) { starts = 0; return say("Not started", why, Menu); }
         SDL_QuitSubSystem(SDL_INIT_GAMEPAD);         // the pad is the game's now
@@ -881,7 +910,7 @@ int main(int argc, char** argv) {
         std::filesystem::current_path(std::filesystem::path((const char8_t*)base), e);
     }
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
-    SDL_SetAppMetadata("The Last Story SETUP", "76", nullptr);
+    SDL_SetAppMetadata("The Last Story SETUP", "77", nullptr);
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SETUP", SDL_GetError(), nullptr); return 1; }
     settings.load();
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;

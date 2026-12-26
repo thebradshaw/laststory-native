@@ -69,7 +69,7 @@ struct Watch {
 void watch_downloads(Watch& w);
 
 // ---- the game
-struct Window { int x, y, w, h; bool fullscreen; };
+struct Window { int x, y, w, h; bool fullscreen; bool fast; };      // fast: on a screen of 120 Hz or more
 SDL_Process* start_game(const Settings& s, const Window& at, std::string& problem);
 uint64_t game_said();                                // how much is in its log.txt
 void keep_log(int start);                            // as log-stuck-N.txt, before another start

@@ -915,3 +915,10 @@ Chris on build 75: no crash, no orange line; hitches where areas and screens com
 - Testing: the pad script's *3 draws nothing, to walk somewhere quickly; WIIKIT_PADFILE writes its time to FILE.now; TLS_TEXTLOG=1
   logs each text the game draws. (Outfits are drawn at the load: with *3 on then, they stay black.)
 - Open: Chris sees an NPC's dress flicker at 120 in the soldiers' parade. Not reproduced: 60 and 120 checked in the plaza and streets.
+
+## Build 77: the frame rate from the screen
+
+Chris asked for SETUP to detect the refresh rate. FPS=auto, the first choice: SETUP reads the current mode of the display its window is
+on (screen_rate) and starts the game with --hfr from 115 Hz up, else --interpolate. The row shows what it came to; the help names the
+rate, and says so when the display lists 115 Hz or more at this size but is set lower. 2-play.bat passes --hfr, which looks for itself.
+SETUP_SCREEN_HZ=now,most pretends. No rate reported: 60.
