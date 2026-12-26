@@ -18,8 +18,9 @@ in the style of the title screen that walks the player through adding their disc
 
 ## Where it stands
 
-The USA disc boots through the strap screen to the title menu (`docs/usa.md`). Next: 60 fps,
-then the rest of the goals above.
+The USA disc boots and plays into Chapter 1 (`docs/usa.md`) at 30 frames a second. 60 is an
+experiment (`TLS_FPS=60`, `docs/60fps.md`). Next:
+the rest of the goals above.
 
 ## BYOA: Bring Your Own Assets
 
@@ -44,5 +45,24 @@ Keys: F11 fullscreen, F12 a GX trace; `build/keys.txt` maps the keyboard.
 
 ## Licence
 
-MIT, as upstream. It covers this repository's tools and documentation only, not The Last Story,
+GNU General Public License, version 3 (`LICENSE`), since build 46. It covers this repository's
+tools, patches and documentation only, not The Last Story,
 which belongs to its rights holders.
+
+Parts from upstream stay under the MIT licence they came with, and their notices are kept:
+pc-thelaststory (`licenses/pc-thelaststory-MIT.txt`: the tools and `docs/upstream`) and wiikit
+(`licenses/wiikit-MIT.txt`: the submodule, which `patches/` changes).
+
+The Xbox pad in the tutorials' films (`tools/pad_art.h`) is made from a drawing by Kat21 in
+[controlleroverlays](https://github.com/datkat21/controlleroverlays) (GPL-3.0).
+Pictures smaller than the screen go through AMD's FidelityFX Super Resolution 1
+(`licenses/fidelityfx-fsr-MIT.txt`), and the rule that raises the resolution again follows an idea of
+[FaceShip](https://github.com/tangerineturtle1/Faceship) (GPL-3.0).
+
+HD textures: the port reads texture packs in Dolphin's layout (`docs/60fps.md`, build 65). The launcher credits
+**Matrix2525**, who made "The Last Story HD GUI+ Texture Pack", which it was written for. The pack is not in this repository.
+
+The launcher (`setup/`) uses the fonts Cormorant SC and Jura (SIL Open Font License, texts in
+`setup/fonts`), and `stb_truetype.h` and `stb_vorbis.c` by Sean Barrett (public domain). Its music is an original
+piece made by `setup/music/make-music.py` with instruments from Versilian Studios'
+[VSCO 2 Community Edition](https://github.com/sgossner/VSCO-2-CE) (CC0).

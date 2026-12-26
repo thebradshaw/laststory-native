@@ -1,3 +1,10 @@
 # The port's targets, included by the generated build with
 # -DWIIKIT_EXTRA=<this file>: the game's own layer linked into wiiboot.
-target_sources(wiiboot PRIVATE ${CMAKE_CURRENT_LIST_DIR}/tls.cpp)
+target_sources(wiiboot PRIVATE ${CMAKE_CURRENT_LIST_DIR}/tls.cpp ${CMAKE_CURRENT_LIST_DIR}/natives.cpp ${CMAKE_CURRENT_LIST_DIR}/icons.cpp ${CMAKE_CURRENT_LIST_DIR}/padfilm.cpp)
+# The runtime and the port's layer fully optimized (build 52). The recompiled game code stays at the
+# build's own -O1: -O2 measured no faster for it, and is slower to compile.
+foreach(t wiikit_hw wiiboot)
+  if(TARGET ${t})
+    target_compile_options(${t} PRIVATE -O2)
+  endif()
+endforeach()
