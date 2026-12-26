@@ -210,7 +210,8 @@ Sheet tutorial(const uint8_t* src) {
 const std::vector<uint8_t>* own_picture(uint64_t hash, uint32_t variant, int w, int h, const uint8_t* rgba, int& k) {
     const bool p = hash == kPrompts && w == 128 && h == 128, t = hash == kTutorial && w == 256 && h == 256;
     if (!p && !t) return nullptr;
-    k = K;
+    k = rgba ? K : -1;
+    if (!rgba) return nullptr;                       // (only asked whether there is one)
     if (mode == Icons::Original && (t || !variant)) return nullptr;
     static std::map<uint64_t, Sheet> made;           // (asked for under the graphics lock)
     auto [it, fresh] = made.try_emplace(hash ^ (p ? variant : 0));

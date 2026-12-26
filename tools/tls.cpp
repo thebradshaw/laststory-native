@@ -16,6 +16,7 @@
 #include <fstream>
 #include <string>
 #include <thread>
+#include <set>
 #include <unordered_map>
 #include <vector>
 #ifdef _WIN32
@@ -356,6 +357,8 @@ std::unordered_map<uint32_t, std::string> d2a_paths;
 uint32_t g_aim_frame = 0;                                // when the crossbow's mark (ui_seek.d2a) was last drawn
 const bool crossbow_a = std::getenv("TLS_CROSSBOW_A") != nullptr;
 bool aiming() { return g_aim_frame && g_update - g_aim_frame <= 2; }
+uint32_t g_menu_frame = 0;                               // when a part of the menus (camp_*.d2a) was last drawn
+bool in_menu() { return g_menu_frame && g_update - g_menu_frame <= 2; }
 const D2aScale* d2a_now = nullptr;                      // the scale of the one being drawn
 const char* d2a_drawn = nullptr;                        // and its name
 const bool d2a_log = std::getenv("TLS_D2ALOG") != nullptr;   // (all of them, and where each element lands)
@@ -379,6 +382,7 @@ void d2a_draw(PPCContext& c) {
         for (const D2aScale& k : d2a_scales) if (it->second.find(k.name) != std::string::npos) d2a_now = &k;
         d2a_drawn = it->second.c_str();
         if (it->second == "ui_seek.d2a") g_aim_frame = g_update;
+        if (it->second.starts_with("camp_")) g_menu_frame = g_update;
     }
     // the action prompt while aiming says SHOOT: its A is R's then (crossbow_buttons). Set from here on
     // and not around this draw, which only queues its pictures.
@@ -421,6 +425,12 @@ bool text_is(uint32_t at, const char* s) {               // the game's text is U
 }
 void text_draw(PPCContext& c) {
     const uint32_t t = c.r[3], str = ld32(t + 0x10);
+    if (static const bool log = std::getenv("TLS_TEXTLOG") != nullptr; log && str) {     // each text the first time it is drawn
+        static std::set<std::string> seen;
+        std::string a;
+        for (uint32_t i = 0; i < 60; ++i) { const uint32_t ch = ld16(str + 2 * i); if (!ch) break; a += ch < 127 ? (char)ch : '?'; }
+        if (seen.insert(a).second) rt_log("text: frame %u at %08X \"%s\"", g_update, str, a.c_str());
+    }
     // (the label is centred by its caller, which sets where it starts: these are the widths, in letter widths)
     const float width = !str || ld16(str) != 'B' ? 0 : text_is(str, "BATTLE START") ? 9.33f : text_is(str, "BATTLE RESUME") ? 10.3f : 0;
     if (!width || battle_percent == 100) { o_text(c); return; }
@@ -549,6 +559,26 @@ int64_t now_us();
 // eases in and out; the player's own turning meanwhile is not held back, and the game's camera itself
 // is not touched: only what it hands to the graphics (atnGfx_SetCamera: eye +8, target +0x14, angle of
 // view +0x50). TLS_AIM_RAW=1: as the game has it.
+// The triggers do what the bumpers do (build 76). RT (ZR) presses R as well. LT (ZL) has jobs of its own:
+// in the field it aims, and there it is left alone; in the menus a short press is L (the character
+// before), and held it is ZL (turning the figure on the Equip screen). TLS_TRIGGERS=own: as the game has it.
+void trigger_buttons(int chan, ClassicState& s) {
+    constexpr uint32_t ZR = 0x0004, ZL = 0x0080, R = 0x0200, L = 0x2000, kHeld = 7, kTap = 3;   // (game frames of 1/30 s)
+    struct Lt { bool down = false, menu = false; uint32_t since = 0, tap = 0; };
+    static Lt lts[4];
+    if (chan < 0 || chan > 3) return;
+    if (s.buttons & ZR) s.buttons |= R;
+    Lt& t = lts[chan];
+    const bool down = s.buttons & ZL;
+    if (down && !t.down) { t.menu = in_menu(); t.since = g_update; }
+    if (t.menu) {
+        const bool held = g_update - t.since >= kHeld;
+        if (down && !held) s.buttons &= ~ZL;
+        if (!down && t.down && !held) t.tap = g_update + kTap;
+    }
+    t.down = down;
+    if (t.tap) { if (g_update < t.tap) s.buttons |= L; else t.tap = 0; }
+}
 // The crossbow's buttons (build 56): the game shoots with A and looks closer with R or ZR; here R and ZR
 // shoot and A looks closer, while the aiming mark (ui_seek.d2a) is on the screen. A button keeps the job
 // it was pressed for until it is let go. TLS_CROSSBOW_A=1: as the game has it.
@@ -865,7 +895,7 @@ void disc_turn(PPCContext& c) {
     o_disc_turn(c);
 }
 
-constexpr int BUILD = 75;                          // the test build (setup/main.cpp has it too)
+constexpr int BUILD = 76;                          // the test build (setup/main.cpp has it too)
 void install() {
     rt_log("tls: build %d", BUILD);
     o_dvd_read = ppc_hook("DVDReadAsync", dvd_read);
@@ -910,7 +940,11 @@ void install() {
     o_d2a_draw = ppc_hook("D2ATask_Draw", d2a_draw);
     o_d2a_place = ppc_hook("D2ACommon_Placement", d2a_place);
     o_text = ppc_hook("Text_Draw", text_draw);
-    if (!crossbow_a) wpad_set_classic_filter(crossbow_buttons);
+    wpad_set_classic_filter([](int chan, ClassicState& st) {
+        static const bool own = [] { const char* e = std::getenv("TLS_TRIGGERS"); return e && !std::strcmp(e, "own"); }();
+        if (!own) trigger_buttons(chan, st);
+        if (!crossbow_a) crossbow_buttons(chan, st);
+    });
     // TLS_ICONS=a or b: the buttons' pictures as on an Xbox pad where A, or B, confirms
     const char* icons = icons_env;
     if (icons) padfilm_ready();

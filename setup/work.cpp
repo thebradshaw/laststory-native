@@ -335,12 +335,13 @@ void undub(Job& job, const fs::path& given) {
 const std::vector<const char*> kPages = {"Picture", "Effects", "Controls", "Extras", "Testing"};
 const std::vector<Setting> kSettings = {
     {"FPS", "Frame rate", "Draws extra frames between the game's own 30; its timing stays untouched. 120 is experimental: it needs a 120 Hz screen and a fast PC, and drops to 60 where the PC falls behind.", {{"60", "60"}, {"120", "120 (experimental)"}, {"30", "30, as on the Wii"}, {"native", "60 by the game (experimental)"}}, 0},
-    {"SCALE", "Resolution", "Automatic matches your screen, up to 4K, and gives way in small steps while playing where the graphics card can't keep up. The others stay as they are.", {{"0", "Automatic"}, {"1", "Wii"}, {"2", "1080p"}, {"3", "1440p"}, {"4", "4K"}}, 0},
-    {"HDTEX", "HD textures", "Matrix2525's HD GUI+ pack sharpens menus, text, maps, skies and more. Your own pack: add one under Texture pack in the menu; Matrix2525's fills in what it lacks.", {{"1", "Matrix2525's pack"}, {"own", "Your own pack"}, {"0", "Off"}}, 0},
-    {"FULLSCREEN", "Full screen", "F11 also switches it while playing.", {{"0", "Off"}, {"1", "On"}}, 0},
+    {"SCALE", "Resolution", "Automatic matches your screen, up to 4K, and gives way in small steps while playing where the graphics card can't keep up. The others stay as they are.", {{"0", "Automatic"}, {"1", "Wii"}, {"1.75", "900p"}, {"2", "1080p"}, {"3", "1440p"}, {"4", "4K"}}, 0},
+    {"HDTEX", "HD textures (Beta)", "Still being tried out. Matrix2525's HD GUI+ pack sharpens menus, text, maps, skies and more. Your own pack: add one under Texture pack in the menu; Matrix2525's fills in what it lacks.", {{"0", "Off"}, {"1", "Matrix2525's pack"}, {"own", "Your own pack"}}, 0},
+    {"FULLSCREEN", "Full screen", "For SETUP and the game. F11 also switches it while playing.", {{"1", "On"}, {"0", "Off"}}, 0},
     {"SHOWFPS", "Frame rate in the title bar", "Shows the frames per second in the window's title bar. F10 also switches it while playing.", {{"0", "Off"}, {"1", "On"}}, 0},
     {"VSYNC", "Wait for the screen", "Holds each frame for the screen's refresh. Leave it off if the game slows down.", {{"0", "Off"}, {"1", "On"}}, 0},
 
+    {"EDGES", "Smooth edges", "Takes the jagged look off edges when the game draws fewer lines than your screen has. Costs next to nothing.", {{"1", "On"}, {"0", "Off"}}, 1},
     {"BLOOM", "Bloom", "The glow around bright things.", {{"100", "100%, as on the Wii"}, {"75", "75%"}, {"50", "50%"}, {"25", "25%"}, {"0", "Off"}}, 1},
     {"SHADOWS", "Shadows", "High always uses the detailed shadows, never the blocky simple ones.", {{"0", "As on the Wii"}, {"1", "High"}}, 1},
     {"DOF", "Depth of field", "How blurred the distance is.", {{"1", "As on the Wii"}, {"soft", "A quarter"}}, 1},
@@ -554,6 +555,7 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
     if (is("GRADING", "0")) set("TLS_NO_GRADING", "1");
     if (is("DOF", "soft")) set("TLS_DOF_SOFT", "1");
     if (is("GODRAYS", "half")) set("TLS_GODRAYS_HALF", "1");
+    if (is("EDGES", "0")) set("WIIKIT_EDGES", "0");
     if (!is("BLOOM", "100")) set("TLS_BLOOM", s.get("BLOOM"));
     set("TLS_COPYRIGHT", s.get("COPYRIGHT"));
     set("TLS_BATTLESTART", s.get("BATTLESTART"));

@@ -432,7 +432,7 @@ std::vector<Item> menu() {
         m.push_back({"Japanese voices", undub_ready() ? (settings.get("UNDUB") == "1" ? "Ready, switched on" : "Ready, switched off") : "Needs the undub patch",
                      [] { if (undub_ready()) { settings.values["UNDUB"] = settings.get("UNDUB") == "1" ? "0" : "1"; settings.save(); } else turn(Undub); }});
         const std::string own = my_pack();
-        m.push_back({"Texture pack", own.empty() ? "Add one of your own" : "Yours: " + short_name(own), [] { turn(Pack); }});
+        m.push_back({"Texture pack (Beta)", own.empty() ? "Add one of your own" : "Yours: " + short_name(own), [] { turn(Pack); }});
         m.push_back({"Unpack a disc again", "Replaces the unpacked game, not your saves", [] { turn(Disc); }});
     }
     m.push_back({"Quit", "", [] { quit = true; }});
@@ -549,7 +549,7 @@ void draw_page() {
         write(Serif, 78, "SETUP", 640, 396, kInk, Mid, 1, 5);
         push(640, 512, "PUSH");
         write(Sans, 14, "An unofficial PC port. It needs your own USA disc.", 640, 640, kGrey);
-        if (hd_ready()) write(Sans, 14, "HD textures by Matrix2525 (The Last Story HD GUI+)", 640, 664, kGrey);
+        if (hd_ready()) write(Sans, 14, "HD textures (Beta) by Matrix2525 (The Last Story HD GUI+)", 640, 664, kGrey);
         spot(0, 0, 1280, 720, 0);
         break;
     }
@@ -569,7 +569,7 @@ void draw_page() {
         break;
     }
     case Pack: case Fetch: {
-        heading(screen == Pack ? "Texture pack" : "UHD texture pack");
+        heading(screen == Pack ? "Texture pack (Beta)" : "UHD texture pack (Beta)");
         {                                            // pictures, one behind the other
             SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
             for (int k = 2; k >= 0; --k) {
@@ -831,6 +831,14 @@ void event(const SDL_Event& e) {
         }
         break;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
+        if (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || e.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {     // as the bumpers
+            static bool down[2];
+            const bool right = e.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
+            const bool to = e.gaxis.value > (down[right] ? 9000 : 16000);
+            if (to && !down[right]) { device = Pad; act(right ? Next : Before); }
+            down[right] = to;
+            break;
+        }
         const bool x = e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX, y = e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY;
         if (!x && !y) break;
         int& held = x ? held_x : held_y;
@@ -873,7 +881,7 @@ int main(int argc, char** argv) {
         std::filesystem::current_path(std::filesystem::path((const char8_t*)base), e);
     }
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
-    SDL_SetAppMetadata("The Last Story SETUP", "75", nullptr);
+    SDL_SetAppMetadata("The Last Story SETUP", "76", nullptr);
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SETUP", SDL_GetError(), nullptr); return 1; }
     settings.load();
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;

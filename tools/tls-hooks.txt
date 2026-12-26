@@ -32,3 +32,13 @@ Message_Find
 DVDReadAsync
 DiscWait_Turn
 DiscRead_Done
+Fill_Memory
+memcpy
+strlen
+Find_Letter
+CXUncompress
+Block_Take
+Block_Take2
+Run_Find
+PSMTXConcat
+PSMTXMultVec

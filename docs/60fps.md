@@ -891,3 +891,27 @@ ghost_pass now keeps and restores kept_mesh, kept_part and draw_rows, and the lo
 
 - Reproduced with the memory checker in the cave save (camera turning): build 74 stops at the same place in draw.
 - WIIKIT_KEPTCHECK=1 also counts ghost passes inside a kept list. The tests of build 74 had none, or too few: they must be > 0.
+
+## Build 76: loads, triggers, edges
+
+Chris on build 75: no crash, no orange line; hitches where areas and screens come in (ROG Ally), stress in the tavern.
+
+- **Long steps named** (gx.cpp, step_end): a game step over 45 ms is logged with what it was at; WIIKIT_STEPSTAMP=1 adds when, on
+  perf's `-k CLOCK_MONOTONIC`. The town's load had six; four were the game's own library loops: memset, strlen, strchr, LZ77, a bit
+  map search in the small-block allocator, each byte by byte.
+- **tools/natives.cpp**: those by the host, with memcpy, a table of runs, PSMTXConcat and PSMTXMultVec. TLS_NATIVECHECK=1 runs both
+  and compares (millions of calls in two saves, 0 different); TLS_NATIVES=0 the game's own.
+- **Textures by helpers** (gxtex_job): the first frame of the town brings 156. Bytes copied at the bind, decoded by up to four threads,
+  waited for by the renderer. 51 ms of that step became 7, the step 129 to 85 ms. WIIKIT_TEXJOBS=0: as before.
+- **Looking at textures again**: a compressed one by one line in eight each time (TexEntry), whole for 60 looks after a change.
+- Smaller: the pipe's stores by a shorter way, calls through tables remember where they were found, programs found by the key's words
+  without making a string, names' records remembered (tag_find), one draw in 8 timed.
+- CPU a game frame in the city, side by side with build 75: game thread 24.7 to 22.8 ms, renderer 14.8 to 13.2.
+- **Triggers** (trigger_buttons): ZR also presses R. ZL has jobs of its own (aim; Turn on the Equip screen): in the menus (camp_*.d2a
+  drawn) a tap is L, held it is ZL; in the field it is left alone. TLS_TRIGGERS=own: as the game has it.
+- **Edges** (edges.h): an FXAA-like pass on the finished picture, before FSR 1, only where the picture is smaller than the window.
+  WIIKIT_EDGES=0 off.
+- SCALE takes quarters (1.75: the 900p step). Both sticks pressed in: F9's pictures at once, all three in-between ones at 120.
+- Testing: the pad script's *3 draws nothing, to walk somewhere quickly; WIIKIT_PADFILE writes its time to FILE.now; TLS_TEXTLOG=1
+  logs each text the game draws. (Outfits are drawn at the load: with *3 on then, they stay black.)
+- Open: Chris sees an NPC's dress flicker at 120 in the soldiers' parade. Not reproduced: 60 and 120 checked in the plaza and streets.

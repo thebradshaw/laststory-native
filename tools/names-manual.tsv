@@ -86,3 +86,11 @@ addr	name	evidence
 801F3E20	Message_Find	(table, out, id): copies the text with that number to the string at out, 0 if there is none; the table is a count, then a pointer to pairs of a number and a UTF-16 text, 0 at its end (text tables such as the tutorials', mv_tt*)
 80046228	DiscWait_Turn	one turn of the wait for a blocking disc read (8059DC50, 8059DD4C): runs what is queued for the main thread, sleeps
 80046398	DiscRead_Done	DVDReadAsync's callback for the blocking reads: r13-0x6840 = 1 (it is done), r13-0x683C = the length read
+80006594	Fill_Memory	memset's loop (called from 80006648, memset): r3 where, r4 the byte, r5 how many
+80682584	Find_Letter	strchr's loop
+806254D0	CXUncompress	by the first byte of the data: 0x10 LZ77 (both kinds), 0x20 Huffman, 0x30 runs
+80083614	Block_Take	the small-block allocator's search of its bit maps for a free block
+80083760	Block_Take2	the same code again
+803CD958	Run_Find	a table of runs {length, value}: the value for an entry; linear, called for every joint as an area comes in
+805F89F0	PSMTXConcat	r3 x r4 to r5, 3 x 4 matrices
+805F93C0	PSMTXMultVec	r3 (3 x 4) x r4 (a point) to r5
