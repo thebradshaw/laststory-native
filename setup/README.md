@@ -33,3 +33,10 @@ some seconds before its picture. It stays until the game ends, to say so if that
 **Trying it without a player.** `SETUP_SCRIPT="2:Return;3:pada;5:dropfile.iso;9:quit"` presses keys (SDL's names),
 pad buttons (`pad` + SDL's name) or drops a file at those seconds; `SDL_AUDIO_DRIVER=disk` records the sound (Linux);
 `SETUP_SHOTS=folder` saves a picture before each (black under Wine: photograph the screen there).
+
+## Building the game
+
+In a release there is a `kit/` folder and no `bin/wiiboot`. After the disc is unpacked, `work::build_program` runs
+`kit/build-game.py` with the kit's own Python and shows its progress ("Building the game"); its output goes to
+`build-log.txt`. Until `bin/built.txt` names the same kit as `kit/version.txt`, the menu offers "Build the game" in place
+of "Play". Without a `kit/` folder nothing changes. See docs/release.md.

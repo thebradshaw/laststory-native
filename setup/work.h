@@ -33,7 +33,8 @@ struct Settings {
 };
 
 // ---- the disc image and the undub patch: long jobs on a thread of their own
-bool game_ready();
+bool game_ready();                                   // the disc is unpacked
+bool program_ready();                                // and its program built, by this version of the kit
 bool undub_ready();
 bool hd_ready();                                     // the HD texture pack that comes with the port is there
 std::string own_pack();                              // the player's own texture pack's folder; empty: none, or it is gone
@@ -49,6 +50,7 @@ struct Job {
     ~Job() { stop = true; if (thread.joinable()) thread.join(); }
 };
 void unpack_disc(Job& job, const std::filesystem::path& image);
+void build_program(Job& job);                        // from the unpacked disc, with what is in kit/
 void add_pack(Job& job, const std::filesystem::path& pack);      // a folder, or a .7z or .zip file
 void build_undub(Job& job, const std::filesystem::path& patch);
 

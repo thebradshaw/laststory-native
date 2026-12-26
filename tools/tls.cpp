@@ -956,9 +956,9 @@ void disc_turn(PPCContext& c) {
     o_disc_turn(c);
 }
 
-constexpr int BUILD = 79;                          // the test build (setup/main.cpp has it too)
+constexpr const char* VERSION = "1.0";             // (setup/main.cpp has it too)
 void install() {
-    rt_log("tls: build %d", BUILD);
+    rt_log("tls: version %s", VERSION);
     o_dvd_read = ppc_hook("DVDReadAsync", dvd_read);
     o_disc_turn = ppc_hook("DiscWait_Turn", disc_turn);
     o_disc_done = ppc_hook("DiscRead_Done", disc_done);
