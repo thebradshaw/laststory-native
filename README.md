@@ -22,6 +22,7 @@ Needs 64-bit Windows 10 or 11 and a graphics card with OpenGL 4.5. The Linux and
 ## What's new compared with the Wii
 
 **Picture**
+
 - **60 frames a second.** The game still runs its own logic at 30, untouched, so no timing drifts; the engine draws a frame halfway between each pair from its own data.
 - **120 fps (experimental)** on screens of 120 Hz or more: three in-between frames for each of the game's own. *Automatic* picks 120 or 60 from your screen's refresh rate.
 - **Up to 4K.** The internal resolution follows your screen and gives way in small steps where the graphics card can't keep up, so the frame rate stays steady on handhelds such as the ROG Ally. AMD FidelityFX upscaling and edge smoothing when the picture is smaller than the screen.
@@ -31,16 +32,19 @@ Needs 64-bit Windows 10 or 11 and a graphics card with OpenGL 4.5. The Linux and
 - **HD textures (beta):** SETUP finds the popular UHD texture pack for you and unpacks it, or takes any Dolphin-format pack you already have.
 
 **Controls**
+
 - **Xbox pad layout,** translated from the Classic Controller: A confirms and B cancels (or the Wii's layout by position, if you prefer).
 - **Every button picture is an Xbox one:** prompts, texts and the tutorials' films, with LB, RB, LT and RT drawn as bumpers and triggers.
 - **Smoother aiming:** the camera eases into and out of aiming. While aiming the crossbow, RB fires and A looks closer.
 
 **Sound and comfort**
+
 - **Japanese voices:** point SETUP at the undub patch and switch between English and Japanese in one click. Your disc image is never changed.
 - **No wrist-strap screen or loading notices** (both can come back), and a smaller copyright line and BATTLE START label.
 - **Faster, smoother loading:** the disc is read beside the game instead of in its way.
 
 **The SETUP launcher**
+
 An original launcher in the style of the game's title screen, with its own music, that walks you through adding your disc, the texture pack and Japanese voices, holds every setting, and fades to white straight into the game's title. It works with a pad, the keyboard or the mouse.
 
 | | |
