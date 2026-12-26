@@ -827,3 +827,19 @@ changes, between two game frames.
   27 game frames a second with the game thread and the renderer idle: the flips came late (x3 is too much for that chip)
   and the retraces with them. After two seconds with more than 15% of the flips missing the game goes by the clock
   again; a screen below 90 Hz is learnt anew after 10 s (then 20, 40, ... 300). Test: WIIKIT_FLIP_LATER=MS,FROM,TO.
+
+## Build 72: weaker devices, with nothing to set
+
+Chris (2026-12-25): the player should not have to find out which resolution is too much. FaceShip
+(github.com/tangerineturtle1/Faceship, GPL-3.0) was read for it; its PLAN.md has measurements from an ROG Ally X.
+
+- **Taken over (the idea; crates/render/src/fit.rs).** A Radeon lowers its clock when it has little to do, so a frame's
+  time says nothing of the room left. Where frames are done early all the while, one step up is tried after 15 s and kept
+  if it holds; if not, that one step is taken back and the wait doubles.
+- **Upscaling.** The presenter draws a picture smaller than the window through AMD's FSR 1 (fsr1.h, MIT): EASU, then RCAS
+  at 0.7. Only where it is wider in the window and not more than a tenth less high; a frame held for another refresh is
+  only sharpened again. WIIKIT_FSR=0: the plain stretch. An upscaler over time (FSR 3) wants motion vectors: not here yet.
+- **Remembered.** shadercache/resolution.txt: the chip, the window's height, 60 or 120, and the resolution held for 20 s.
+- **Looked at and not taken.** Busy waiting: the whole game took about half a core at the title, nothing to win.
+  Redrawing only for copies (exact.rs): the port draws no such frame. Pictures between recorded once (KeptScene) and the
+  pairing on a thread of its own: the first needs Vulkan's command buffers; the second is open.

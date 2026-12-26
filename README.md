@@ -55,6 +55,9 @@ pc-thelaststory (`licenses/pc-thelaststory-MIT.txt`: the tools and `docs/upstrea
 
 The Xbox pad in the tutorials' films (`tools/pad_art.h`) is made from a drawing by Kat21 in
 [controlleroverlays](https://github.com/datkat21/controlleroverlays) (GPL-3.0).
+Pictures smaller than the screen go through AMD's FidelityFX Super Resolution 1
+(`licenses/fidelityfx-fsr-MIT.txt`), and the rule that raises the resolution again follows an idea of
+[FaceShip](https://github.com/tangerineturtle1/Faceship) (GPL-3.0).
 
 HD textures: the port reads texture packs in Dolphin's layout (`docs/60fps.md`, build 65). The launcher credits
 **Matrix2525**, who made "The Last Story HD GUI+ Texture Pack", which it was written for. The pack is not in this repository.
