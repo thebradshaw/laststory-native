@@ -1,4 +1,4 @@
-The Last Story - native PC port, version 1.0
+The Last Story - native PC port, version 1.1
 ============================================
 
 An unofficial port of the Wii game, for the USA disc (SLSEXJ). It is not an
@@ -108,6 +108,8 @@ All of these are in SETUP, under Settings. They are kept in settings.txt:
                  100 as on the disc, 0 hides it.
   BATTLESTART=70 size of the BATTLE START label over the button, in percent:
                  100 as on the disc.
+  HINTS=repeat   once: a spoken hint that a battle keeps repeating is heard once
+                 per battle. repeat: as on the disc.
   UNDUB=0        1: Japanese voices, from the undub patch (see above).
   HDTEX=0        (Beta) own: a texture pack you added, see HD textures below.
                  0: the disc's own.

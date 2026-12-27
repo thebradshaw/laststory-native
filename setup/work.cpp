@@ -386,6 +386,7 @@ const std::vector<Setting> kSettings = {
     {"SETUP_MUSIC", "Music in SETUP", "The music of these pages. The note in the corner switches it too.", {{"1", "On"}, {"0", "Off"}}, 3},
     {"COPYRIGHT", "Title's copyright line", "Its size on the title screen.", {{"60", "Small"}, {"100", "As on the Wii"}, {"0", "Hidden"}}, 3},
     {"BATTLESTART", "BATTLE START label", "Its size over the button.", {{"70", "Small"}, {"100", "As on the Wii"}}, 3},
+    {"HINTS", "Spoken battle hints", "Some hints are said over and over until you act on them. Once per battle: after the first time, that hint stays quiet until the next battle.", {{"repeat", "Repeated, as on the Wii"}, {"once", "Once per battle"}}, 3},
     {"STRAP", "Wrist strap screen", "The Wii's reminder before the title.", {{"0", "Off"}, {"1", "On"}}, 3},
     {"LOADING", "Loading notice", "The notice while the game changes scenes.", {{"0", "Off"}, {"1", "On"}}, 3},
 
@@ -630,6 +631,10 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
     set("TLS_FPSLOG", "1");
     set("WIIKIT_PERF", "1");
     set("WIIKIT_TITLE", "The Last Story");
+#ifndef _WIN32
+    set("WIIKIT_ICON", utf8(fs::path("bin") / "icon.bmp"));
+    set("SDL_APP_ID", "laststory-native");           // the menu entry of add-to-menu.sh is found by it
+#endif
     if (is("SHOWFPS", "1")) set("WIIKIT_TITLE_FPS", "1");
     if (is("STRAP", "1")) set("TLS_STRAP", "1");
     if (is("LOADING", "1")) set("TLS_LOADING", "1");
@@ -651,6 +656,7 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
     if (!is("BLOOM", "100")) set("TLS_BLOOM", s.get("BLOOM"));
     set("TLS_COPYRIGHT", s.get("COPYRIGHT"));
     set("TLS_BATTLESTART", s.get("BATTLESTART"));
+    if (is("HINTS", "once")) set("TLS_HINTS", "once");
     if (is("UNDUB", "1") && undub_ready()) set("WIIKIT_OVERLAY", "undub");
     if (!is("HDTEX", "0") && hd_ready()) set("WIIKIT_HDTEX", "hdtextures");
     if (is("HDTEX", "own") && !own_pack().empty()) set("WIIKIT_HDTEX_OWN", utf8(kOwnPack));

@@ -3,9 +3,9 @@
 <p align="center">Mistwalker's 2012 Wii JRPG, running natively on Windows at 60 fps (120 experimental), up to 4K, with Xbox controls, HD textures and a new launcher.<br>Made by Vibe Slop Studios.</p>
 
 <p align="center">
-  <a href="https://github.com/thebradshaw/laststory-native/releases/latest/download/TheLastStory-1.0-windows-x64.zip"><img alt="Download for Windows" src="https://img.shields.io/badge/Download-Windows%20(x64)-8a6d3b?style=for-the-badge&logo=windows&logoColor=white" height="44"></a>
+  <a href="https://github.com/thebradshaw/laststory-native/releases/download/v1.0/TheLastStory-1.0-windows-x64.zip"><img alt="Download for Windows" src="https://img.shields.io/badge/Download-Windows%20(x64)-8a6d3b?style=for-the-badge&logo=windows&logoColor=white" height="44"></a>
   &nbsp;
-  <a href="https://github.com/thebradshaw/laststory-native/releases/latest/download/TheLastStory-1.0-linux-x64-experimental.tar.gz"><img alt="Download for Linux and Steam Deck (experimental)" src="https://img.shields.io/badge/Download-Linux%20%26%20Steam%20Deck%20(experimental)-555555?style=for-the-badge&logo=linux&logoColor=white" height="44"></a>
+  <a href="https://github.com/thebradshaw/laststory-native/releases/download/v1.0/TheLastStory-1.0-linux-x64-experimental.tar.gz"><img alt="Download for Linux and Steam Deck (experimental)" src="https://img.shields.io/badge/Download-Linux%20%26%20Steam%20Deck%20(experimental)-555555?style=for-the-badge&logo=linux&logoColor=white" height="44"></a>
 </p>
 <p align="center"><a href="https://github.com/thebradshaw/laststory-native/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/thebradshaw/laststory-native?label=latest%20release&style=flat-square"></a></p>
 
@@ -50,6 +50,7 @@ Needs 64-bit Windows 10 or 11 and a graphics card with OpenGL 4.5. The programs 
 
 - **Japanese voices:** point SETUP at the undub patch and switch between English and Japanese in one click. Your disc image is never changed.
 - **No wrist-strap screen or loading notices** (both can come back), and a smaller copyright line and BATTLE START label.
+- **Battle hints once per battle**, if you like (off by default): some spoken hints repeat every few seconds until you act on them.
 - **Faster, smoother loading:** the disc is read beside the game instead of in its way.
 
 **The SETUP launcher**

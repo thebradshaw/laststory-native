@@ -8,3 +8,8 @@ foreach(t wiikit_hw wiiboot)
     target_compile_options(${t} PRIVATE -O2)
   endif()
 endforeach()
+# The program's icon
+if(WIN32)
+  enable_language(RC)
+  target_sources(wiiboot PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../art/icon/icon.rc)
+endif()

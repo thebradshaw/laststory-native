@@ -7,6 +7,7 @@
 #include "video.h"
 #include "icons.h"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -541,6 +542,70 @@ void message_find(PPCContext& c) {
     }
     o_message(c);
 }
+// TLS_HINTS=once: a spoken line that a battle's script says over and over (Dagran's "The archers on the
+// bridge are calling reinforcements", every 7 seconds until they are down) is heard once per battle.
+// A repeat still runs, for as long as its voice would take, with no voice and an empty subtitle: the
+// scripts wait for the line's end and set flags at it. TLS_SAYLOG=1 lists the lines as they start.
+// The subtitle's task: +0x4C the line, +0x50 its state (0: idle, 1: waiting for the voice, 2: showing),
+// +0x60 its priority, +0x7C a line of its own, which it lends the second window as an empty one.
+// A line (0x38 bytes): its number, +8 the text, +0xC the speaker, +0x10 the voice, +0x34 the time.
+const bool hints_once = [] { const char* e = std::getenv("TLS_HINTS"); return e && !std::strcmp(e, "once"); }();
+const bool say_log = std::getenv("TLS_SAYLOG") != nullptr;
+const uint32_t kGame = kSda - 0x6290;               // the game's manager (its address): +0x5638 is 0 during a battle
+const uint32_t kNoText = kSda - 0x6258;
+const uint32_t kLineSize = 0x38;
+PPCFunc o_say, o_say_next, o_lines_load;
+struct {
+    std::set<std::string> lines;                    // by voice: said in this battle
+    std::string last;
+    std::array<uint32_t, kLineSize / 4> own{};      // the task's own line, as the game left it
+    uint32_t borrowed = 0;                          // the task whose own line holds a silent repeat
+    void forget() { lines.clear(); last.clear(); }
+} said;
+bool in_battle() { const uint32_t game = ld32(kGame); return game && ld32(game + 0x5638) == 0; }
+std::string line_voice(uint32_t line) {
+    std::string v;
+    for (uint32_t i = 0; i < 0x20; ++i) { const char ch = (char)ld8(line + 0x10 + i); if (!ch) break; v += ch; }
+    return v;
+}
+void say(PPCContext& c, PPCFunc original) {
+    const uint32_t task = c.r[3], line = c.r[4], from = c.lr, state = ld32(task + 0x50), own = task + 0x7C;
+    // busy with something more important: the game drops the line
+    if (!line || (state && c.f[1] < std::bit_cast<float>(ld32(task + 0x60)))) return original(c);
+    const std::string voice = line_voice(line);
+    // the script's lines and those queued behind them; not the battle cries, which the characters' own code starts
+    const bool scripted = from == 0x803A58C0u || from == 0x803A58B0u || from == 0x803B6868u;
+    const bool counts = hints_once && scripted && !voice.empty() && in_battle();
+    const bool silent = counts && said.lines.count(voice);
+    if (say_log) rt_log("say: frame %u, no. %u %s from %08X%s%s", g_update, ld32(line), voice.c_str(), from, in_battle() ? ", in battle" : "", silent ? ", a repeat: silent" : "");
+    // cut short before it was over: it may be said again
+    if ((state == 1 || state == 2) && !said.last.empty() && said.last != voice) said.lines.erase(said.last);
+    said.last.clear();
+    if (said.borrowed == task) {
+        for (uint32_t i = 0; i < said.own.size(); ++i) st32(own + 4 * i, said.own[i]);
+        said.borrowed = 0;
+    }
+    if (counts && !silent) { said.lines.insert(voice); said.last = voice; }
+    if (!silent) return original(c);
+    int32_t time = (int32_t)ld32(line + 0x34);
+    if (time <= 0) time = (int32_t)c.r[5];
+    if (time <= 0) {                                // as the game does: by the voice's length
+        PPCContext keep = c;
+        c.r[3] = line + 0x10;
+        ppc_call_indirect(c, 0x8021F3E8u);
+        time = (int32_t)c.r[3];
+        c = keep;
+        if (time <= 0) time = 0x96;
+    }
+    for (uint32_t i = 0; i < said.own.size(); ++i) { said.own[i] = ld32(own + 4 * i); st32(own + 4 * i, ld32(line + 4 * i)); }
+    said.borrowed = task;
+    st32(own + 8, kNoText);
+    st32(own + 0xC, 0);
+    st32(own + 0x10, 0);
+    st32(own + 0x34, (uint32_t)time);
+    c.r[4] = own;
+    original(c);
+}
 // TLS_BLOOM=0 to 100: the bloom's strength in percent (0: the pass left out). The game's own settings,
 // set per area, are put back after each use, so the areas keep their differences.
 const uint32_t kFxSettings = kSda - 0x6718;         // the settings block (its address): +0x54 bloom on, +0x68 its strength
@@ -565,6 +630,7 @@ void bloom_draw(PPCContext& c) {
 void burst_frame();
 void swap_frame(PPCContext& c) {
     ++g_update;
+    if (hints_once && !in_battle()) said.forget();
     burst_frame();
     for (const Poke& k : pokes) st32(k.addr, k.value);
     if (survey_file && g_update % 600 == 0) survey_write();
@@ -956,7 +1022,7 @@ void disc_turn(PPCContext& c) {
     o_disc_turn(c);
 }
 
-constexpr const char* VERSION = "1.0";             // (setup/main.cpp has it too)
+constexpr const char* VERSION = "1.1";             // (setup/main.cpp has it too)
 void install() {
     rt_log("tls: version %s", VERSION);
     o_dvd_read = ppc_hook("DVDReadAsync", dvd_read);
@@ -1010,6 +1076,11 @@ void install() {
     const char* icons = icons_env;
     if (icons) padfilm_ready();
     icons_install(!icons ? Icons::Original : *icons == 'a' ? Icons::XboxLabel : *icons == 'b' ? Icons::XboxPosition : Icons::Original, !crossbow_a);
+    if (hints_once || say_log) {
+        o_say = ppc_hook("InfoMessage_Play", [](PPCContext& c) { say(c, o_say); });
+        o_say_next = ppc_hook("InfoMessage_PlayNext", [](PPCContext& c) { say(c, o_say_next); });
+        o_lines_load = ppc_hook("InfoMessage_Load", [](PPCContext& c) { said.forget(); o_lines_load(c); });
+    }
     if (icons || !crossbow_a) o_message = ppc_hook("Message_Find", message_find);
     if (tag_kind || mtx_log)
         o_mtx = ppc_hook("GXLoadPosMtxImm", [](PPCContext& c) {

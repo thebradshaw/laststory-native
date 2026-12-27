@@ -937,7 +937,7 @@ int main(int argc, char** argv) {
         std::filesystem::current_path(std::filesystem::path((const char8_t*)base), e);
     }
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
-    SDL_SetAppMetadata("The Last Story SETUP", "1.0", nullptr);
+    SDL_SetAppMetadata("The Last Story SETUP", "1.1", "laststory-native");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SETUP", SDL_GetError(), nullptr); return 1; }
     settings.load();
     effects.start_building();
@@ -948,6 +948,9 @@ int main(int argc, char** argv) {
         return 1;
     }
     SDL_SetWindowMinimumSize(window, 640, 360);
+#ifndef _WIN32                                       // (Windows takes the program's own, from icon.rc)
+    if (SDL_Surface* icon = SDL_LoadBMP("bin/icon.bmp")) { SDL_SetWindowIcon(window, icon); SDL_DestroySurface(icon); }
+#endif
     if (!SDL_SetRenderVSync(ren, 1)) SDL_Log("no vsync: %s", SDL_GetError());
     stbtt_InitFont(&fonts[Serif], setup_serif, 0);
     stbtt_InitFont(&fonts[Sans], setup_sans, 0);

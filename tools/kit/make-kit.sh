@@ -26,9 +26,9 @@ W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 link=$(cd "$BUILD" && ninja -t commands wiiboot | tail -1 | sed "s/^: && //; s/ && :\$//; s# -o wiiboot\(.exe\)\?# -o $W/out#; s/-Wl,--out-implib,[^ ]*//")
 (cd "$BUILD" && eval "$link -Wl,--reproduce=$W/all.tar")
 tar -C "$W" --strip-components=1 --exclude='*librecomp.a' -xf "$W/all.tar"
-find "$W" -path "*/CMakeFiles/*" -name '*.o*' -exec cp -t "$OUT/lib" {} +
+find "$W" -path "*/CMakeFiles/*" \( -name '*.o*' -o -name '*.res' \) -exec cp -t "$OUT/lib" {} +
 find "$W/usr" "$W/home" "$W/lib"* -type f \( -name '*.a' -o -name '*.o' -o -name '*.so*' \) ! -path '*/CMakeFiles/*' ! -name 'libc.so' ! -name 'libm.so' -exec cp -t "$OUT/lib" {} + 2>/dev/null || true
-port=$(cd "$OUT/lib" && ls *.cpp.o* | sed 's#^#kit/lib/#')
+port=$(cd "$OUT/lib" && ls | grep -E '\.cpp\.o|\.res$' | sed 's#^#kit/lib/#')
 
 # The header recompiled code uses, with the standard library's parts of it read in: no other header is needed
 target=$([ "$SYS" = windows ] && echo x86_64-w64-mingw32 || echo x86_64-linux-gnu)
@@ -97,5 +97,5 @@ n=$({ llvm-nm-18 --defined-only "$OUT"/lib/*.cpp.o* 2>/dev/null || true; } | gre
 [ "$n" = 0 ] || { echo "recompiled code in the kit: $n functions" >&2; exit 1; }
 # By this SETUP knows whether a program was built with this kit
 sum=$(cd "$OUT" && find build-game.py lib tools wiikit -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-12)
-echo "${VERSION:-1.0} $sum" > "$OUT/version.txt"
+echo "${VERSION:-1.1} $sum" > "$OUT/version.txt"
 du -sh "$OUT"

@@ -2976,7 +2976,7 @@ index 1f97bc4..9ca9342 100644
 +  set_target_properties(wiiboot PROPERTIES WIN32_EXECUTABLE ON)
  endif()
 diff --git a/runtime/video.cpp b/runtime/video.cpp
-index 80d48fd..38a51f1 100644
+index 80d48fd..7f75a01 100644
 --- a/runtime/video.cpp
 +++ b/runtime/video.cpp
 @@ -13,31 +13,63 @@
@@ -7599,13 +7599,15 @@ index 80d48fd..38a51f1 100644
  // ---- the window --------------------------------------------------------------------------------
  void video_run(const char* title) {
      if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) rt_die("video: SDL_Init: %s", SDL_GetError());
-@@ -1520,12 +5285,17 @@ void video_run(const char* title) {
+@@ -1520,12 +5285,19 @@ void video_run(const char* title) {
      SDL_WindowFlags wflags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
      if (opt.fullscreen) wflags |= SDL_WINDOW_FULLSCREEN;
      win = SDL_CreateWindow(title, w0, h0, wflags);
 +    if (const char* e = std::getenv("WIIKIT_WINDOW_AT"))    // "x,y": where a launcher's window is
 +        if (int x, y; win && std::sscanf(e, "%d,%d", &x, &y) == 2) SDL_SetWindowPosition(win, x, y);
      if (!win) rt_die("video: SDL_CreateWindow: %s", SDL_GetError());
++    if (const char* e = std::getenv("WIIKIT_ICON"))         // a .bmp: the window's icon (Windows takes the program's own)
++        if (SDL_Surface* s = SDL_LoadBMP(e)) { SDL_SetWindowIcon(win, s); SDL_DestroySurface(s); }
      SDL_GLContext ctx = SDL_GL_CreateContext(win);
      if (!ctx) rt_die("video: no OpenGL 4.5 context: %s", SDL_GetError());
      SDL_GL_MakeCurrent(win, ctx);
@@ -7618,7 +7620,7 @@ index 80d48fd..38a51f1 100644
      rt_log("video: %s, %s", (const char*)glGetString(GL_RENDERER), (const char*)glGetString(GL_VERSION));
      if (debug) {
          glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
-@@ -1540,15 +5310,44 @@ void video_run(const char* title) {
+@@ -1540,15 +5312,44 @@ void video_run(const char* title) {
          SDL_GetWindowSizeInPixels(win, &ww, &wh);
          float aspect = opt.widescreen ? 16.0f / 9 : 4.0f / 3;
          float sh = std::min((float)wh, (float)ww / aspect);
@@ -7666,7 +7668,7 @@ index 80d48fd..38a51f1 100644
      for (;;) {
          SDL_Event e;
          bool quit = false;
-@@ -1562,6 +5361,16 @@ void video_run(const char* title) {
+@@ -1562,6 +5363,16 @@ void video_run(const char* title) {
                   ((e.key.scancode == SDL_SCANCODE_RETURN || e.key.scancode == SDL_SCANCODE_KP_ENTER) &&
                    (e.key.mod & SDL_KMOD_ALT))))
                  SDL_SetWindowFullscreen(win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN));
@@ -7683,7 +7685,7 @@ index 80d48fd..38a51f1 100644
              // F12: the next frame's GX commands to a file (debugging, as WIIKIT_GXTRACE)
              if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F12 && !e.key.repeat)
                  gx_trace_next_frame();
-@@ -1579,13 +5388,45 @@ void video_run(const char* title) {
+@@ -1579,13 +5390,45 @@ void video_run(const char* title) {
                  if (SDL_ShowMessageBox(&box, &choice) && choice == 1) quit = true;
              }
          }
@@ -7729,7 +7731,7 @@ index 80d48fd..38a51f1 100644
              gx_report();
              std::fflush(stdout);
              std::_Exit(0);
-@@ -1604,16 +5445,60 @@ void video_run(const char* title) {
+@@ -1604,16 +5447,60 @@ void video_run(const char* title) {
          if (now - t_title >= std::chrono::seconds(1)) {
              double s = std::chrono::duration<double>(now - t_title).count();
              char buf[256];
@@ -7796,7 +7798,7 @@ index 80d48fd..38a51f1 100644
              frames_then = cnt.frames;
              t_title = now;
          }
-@@ -1626,28 +5511,79 @@ void video_run(const char* title) {
+@@ -1626,28 +5513,79 @@ void video_run(const char* title) {
                  c = std::move(q.front());
                  q.pop_front();
              }

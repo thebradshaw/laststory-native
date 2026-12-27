@@ -94,3 +94,6 @@ addr	name	evidence
 803CD958	Run_Find	a table of runs {length, value}: the value for an entry; linear, called for every joint as an area comes in
 805F89F0	PSMTXConcat	r3 x r4 to r5, 3 x 4 matrices
 805F93C0	PSMTXMultVec	r3 (3 x 4) x r4 (a point) to r5
+803B6970	InfoMessage_Play	(task, record, time, priority): starts a spoken line with its subtitle, unless one of a higher priority runs. The record: +0 its number, +8 the text, +0x10 the voice's name, +0x34 its time in frames or 0; the task: +0x4C the record, +0x50 0 when idle, +0x58 its time, +0x60 its priority, +0x7C a record of its own (blank text)
+803B6E04	InfoMessage_PlayNext	(task, record, time, priority): the same while a line is on the screen
+803B3C10	InfoMessage_Load	(table, path): reads an area's spoken lines, as the area comes in
