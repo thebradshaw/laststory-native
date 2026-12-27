@@ -61,7 +61,7 @@ An original launcher in the style of the game's title screen, with its own music
 |---|---|
 | ![SETUP's first page](docs/screenshots/setup-title.jpg) | ![SETUP's menu](docs/screenshots/setup-menu.jpg) |
 | SETUP | Its menu |
-| ![Xbox buttons in a tutorial](docs/screenshots/tutorial-xbox.jpg) | ![SETUP's effects settings](docs/screenshots/setup-settings.jpg) |
+| ![The Vaulting tutorial with the Xbox pad, A lit](docs/screenshots/tutorial-xbox.jpg) | ![SETUP's effects settings](docs/screenshots/setup-settings.jpg) |
 | Xbox buttons in the tutorials | Settings, Effects page |
 | ![Basic Fighting tutorial with Xbox buttons](docs/screenshots/tutorial-fighting.jpg) | ![The castle hall with the blue save light](docs/screenshots/castle-hall.jpg) |
 | Tutorials and texts | The castle hall |
