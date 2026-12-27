@@ -109,6 +109,11 @@ All of these are in SETUP, under Settings. They are kept in settings.txt:
   DOF=1          soft: a quarter of the depth-of-field blur.
   GODRAYS=1      half: light shafts at half strength.
                  These four are the Dolphin wiki's visual codes.
+  HDR=0          EXPERIMENTAL. For an HDR screen, with "Use HDR" on in Windows'
+                 display settings: lamps, sun and glow shine brighter than
+                 white. 2: up to twice as bright (Soft in SETUP), 4: up to
+                 four times (Bright). Without such a screen it does nothing;
+                 log.txt says why.
   EDGES=1        smooths jagged edges when the picture is smaller than your
                  screen. 0 leaves them.
   BLOOM=100      the glow around bright things, in percent: 100 as the game

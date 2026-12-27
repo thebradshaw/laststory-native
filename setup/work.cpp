@@ -369,6 +369,9 @@ const std::vector<Setting> kSettings = {
     {"FULLSCREEN", "Full screen", "For SETUP and the game. F11 also switches it while playing.", {{"1", "On"}, {"0", "Off"}}, 0},
     {"SHOWFPS", "Frame rate in the title bar", "Shows the frames per second in the window's title bar. F10 also switches it while playing.", {{"0", "Off"}, {"1", "On"}}, 0},
     {"VSYNC", "Wait for the screen", "Holds each frame for the screen's refresh. Leave it off if the game slows down.", {{"0", "Off"}, {"1", "On"}}, 0},
+#ifdef _WIN32
+    {"HDR", "HDR (experimental)", "For an HDR screen: lamps, sun and glow shine brighter than white. Switch HDR on in Windows' display settings first; otherwise this changes nothing.", {{"0", "Off"}, {"2", "Soft"}, {"4", "Bright"}}, 0},
+#endif
 
     {"EDGES", "Smooth edges", "Takes the jagged look off edges when the game draws fewer lines than your screen has. Costs next to nothing.", {{"1", "On"}, {"0", "Off"}}, 1},
     {"BLOOM", "Bloom", "The glow around bright things.", {{"100", "100%, as on the Wii"}, {"75", "75%"}, {"50", "50%"}, {"25", "25%"}, {"0", "Off"}}, 1},
@@ -655,6 +658,9 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
     if (is("DOF", "soft")) set("TLS_DOF_SOFT", "1");
     if (is("GODRAYS", "half")) set("TLS_GODRAYS_HALF", "1");
     if (is("EDGES", "0")) set("WIIKIT_EDGES", "0");
+#ifdef _WIN32
+    if (!is("HDR", "0")) set("WIIKIT_HDR", s.get("HDR"));
+#endif
     if (!is("BLOOM", "100")) set("TLS_BLOOM", s.get("BLOOM"));
     set("TLS_STATES", utf8(fs::path("states")));
     if (!is("SAVE_PAD", "off")) set("WIIKIT_STATE_SAVE_PAD", s.get("SAVE_PAD"));
