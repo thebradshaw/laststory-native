@@ -966,3 +966,18 @@ ring and disc that button's line and body from the letters' sheet's two empty ce
 The public packages hold no game code: SETUP translates and compiles the game's program from the player's disc, with a compiler that comes
 along. How: docs/release.md. The result is the program of build 79 (same translated files, same machine code). The recompiler keeps what
 its first look through the program found (`_kept`, discover.py), so translating takes a third less time.
+
+## After 1.0: spoken battle hints once per battle
+
+HINTS=once (TLS_HINTS=once; default repeat, as on the disc), in tls.cpp, `say`. TLS_SAYLOG=1 lists every line as it
+starts.
+- An area's script asks for a line by number (its command at 803A5804), and InfoMessage_Play shows the subtitle and
+  starts the voice. In the first dungeon's bridge battle it asks for line 5032 (Dagran, the archers on the bridge) every
+  210 frames, 7 seconds, until the archers are down.
+- A repeat still runs, for as long as its voice would take, but with no voice and an empty subtitle: scripts wait for a
+  line's end and set flags at it, so they go on as before.
+- The game's manager has the battle's switch at +0x5638 (0: a battle is on; 80374964 sets it). Outside a battle nothing
+  is held back (someone spoken to twice answers twice), and what was said is forgotten when a battle ends or an area's
+  lines are loaded.
+- Left alone: the characters' battle cries (their own code starts them, 803E3BE8), lines without a voice, and a line
+  that was cut short the first time.

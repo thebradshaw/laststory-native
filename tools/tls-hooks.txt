@@ -42,3 +42,6 @@ Block_Take2
 Run_Find
 PSMTXConcat
 PSMTXMultVec
+InfoMessage_Play
+InfoMessage_PlayNext
+InfoMessage_Load

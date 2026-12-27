@@ -50,6 +50,7 @@ Needs 64-bit Windows 10 or 11 and a graphics card with OpenGL 4.5. The programs 
 
 - **Japanese voices:** point SETUP at the undub patch and switch between English and Japanese in one click. Your disc image is never changed.
 - **No wrist-strap screen or loading notices** (both can come back), and a smaller copyright line and BATTLE START label.
+- **Battle hints once per battle**, if you like (off by default): some spoken hints repeat every few seconds until you act on them.
 - **Faster, smoother loading:** the disc is read beside the game instead of in its way.
 
 **The SETUP launcher**

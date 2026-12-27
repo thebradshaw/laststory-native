@@ -28,13 +28,16 @@ The port's build directory must be compiled with the same flags as the packages 
 `tools/kit/package.sh windows|linux OUT` puts everything in one folder; it stops if it finds a file of the game's or a
 finished program there. Then:
 
-    zip -r TheLastStory-1.0-windows-x64.zip TheLastStory-1.0
-    tar -czf TheLastStory-1.0-linux-x64-experimental.tar.gz TheLastStory-1.0
+    zip -r TheLastStory-1.1-windows-x64.zip TheLastStory-1.1
+    tar -czf TheLastStory-1.1-linux-x64-experimental.tar.gz TheLastStory-1.1
 
 Never add: a built `wiiboot`, `symbols.tsv`, `recomp_*`, `game/`, `nand/`, `undub/`, texture packs.
 
 Before publishing, start SETUP from a fresh copy with a disc image and play the result: on Linux in a bare Ubuntu
 22.04 root, for Windows at least under Wine.
+
+The programs' icon is `art/icon`: in the Windows programs through `icon.rc`, in the Linux package as `icon.png` (its
+menu entry, `add-to-menu.sh`) and `bin/icon.bmp` (the windows). `package.sh linux` needs ImageMagick's `convert` for it.
 
 The version is written in `tools/tls.cpp`, `setup/main.cpp`, `tools/kit/make-kit.sh` and the READMEs in
 `tools/kit/package/`.

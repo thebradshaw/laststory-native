@@ -15,6 +15,9 @@ if [ "$SYS" = windows ]; then
   cp "$TOOLS"/{nodtool,7zr}.exe "$OUT/tools/"
 else
   cp "$TOOLS"/{nodtool,7zr,xdelta3} "$OUT/tools/"
+  cp "$ROOT/art/icon/icon-256.png" "$OUT/icon.png"
+  convert "$ROOT/art/icon/icon-256.png" -resize 128x128 "$OUT/bin/icon.bmp"
+  install -m 755 "$ROOT/tools/kit/package/add-to-menu.sh" "$OUT/"
 fi
 sed 's/\r$//' "$ROOT/tools/kit/package/README-$SYS.txt" | if [ "$SYS" = windows ]; then sed 's/$/\r/'; else cat; fi > "$OUT/README.txt"
 cp "$ROOT"/config/{counters60,keys-confirm-a,keys-confirm-b}.txt "$OUT/config/"
@@ -23,6 +26,6 @@ cp -r "$SHADERS" "$OUT/shadercache/sources2"
 cp "$LICENSES"/*.txt "$OUT/licenses/"
 cp "$ROOT/tools/kit/package/KIT.txt" "$OUT/licenses/"
 # Nothing of the game's: no program of its, no names, no pictures, no disc files
-bad=$(find "$OUT" \( -iname 'wiiboot*.exe' -o -name wiiboot -o -name 'symbols.tsv' -o -name 'recomp_*' -o -iname '*.dol' -o -iname '*.dds' -o -iname '*.png' \
+bad=$(find "$OUT" \( -iname 'wiiboot*.exe' -o -name wiiboot -o -name 'symbols.tsv' -o -name 'recomp_*' -o -iname '*.dol' -o -iname '*.dds' -o \( -iname '*.png' ! -path "$OUT/icon.png" \) \
   -o -iname '*.pk' -o -iname '*.sel' -o -iname '*.rso' -o -iname '*.brstm' -o -name game -o -name nand -o -name undub \) | head)
 [ -z "$bad" ] || { echo "not for a release: $bad" >&2; exit 1; }
