@@ -105,6 +105,7 @@ def translate(game, src, version):
              "--resume", os.path.join(KIT, "tools", "tls-resume.txt"), module=True)
         tool("speed60.py", dol, src)
         tool("counters60.py", dol, src)
+        tool("cheats.py", dol, src)
     finally:
         stop.set()
         seer.join()

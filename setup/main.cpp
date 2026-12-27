@@ -445,7 +445,7 @@ std::vector<Item> menu() {
     if (ready()) m.push_back({"Play", "To the title screen", [] { left_at = 0; turn(Leaving); }});
     else if (game_ready()) m.push_back({"Build the game", "From your unpacked disc. A few minutes, once", start_build});
     else m.push_back({"Choose your disc", "The Last Story, USA", [] { turn(Disc); }});
-    m.push_back({"Settings", "Picture, effects, controls", [] { settings.load(); turn(Options); }});
+    m.push_back({"Settings", "Picture, effects, controls, cheats", [] { settings.load(); turn(Options); }});
     if (game_ready()) {
         m.push_back({"Japanese voices", undub_ready() ? (settings.get("UNDUB") == "1" ? "Ready, switched on" : "Ready, switched off") : "Needs the undub patch",
                      [] { if (undub_ready()) { settings.values["UNDUB"] = settings.get("UNDUB") == "1" ? "0" : "1"; settings.save(); } else turn(Undub); }});

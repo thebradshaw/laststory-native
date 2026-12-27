@@ -361,7 +361,7 @@ void undub(Job& job, const fs::path& given) {
 }  // namespace
 
 // ---- settings ----------------------------------------------------------------------------------
-const std::vector<const char*> kPages = {"Picture", "Effects", "Controls", "Extras", "Testing"};
+const std::vector<const char*> kPages = {"Picture", "Effects", "Controls", "Extras", "Testing", "Cheats"};
 const std::vector<Setting> kSettings = {
     {"FPS", "Frame rate", "How smooth the picture moves. The game plays at the same speed with each. Automatic goes by your screen. 120 is experimental: it needs a 120 Hz screen, and drops to 60 where the PC falls behind.", {{"auto", "Automatic"}, {"60", "60"}, {"120", "120 (experimental)"}, {"30", "30, as on the Wii"}, {"native", "60 by the game (experimental)"}}, 0},
     {"SCALE", "Resolution", "Automatic matches your screen, up to 4K, and gives way in small steps while playing where the graphics card can't keep up. The others stay as they are.", {{"0", "Automatic"}, {"1", "Wii"}, {"1.75", "900p"}, {"2", "1080p"}, {"3", "1440p"}, {"4", "4K"}}, 0},
@@ -398,6 +398,15 @@ const std::vector<Setting> kSettings = {
     {"PROJFIX", "Moving floor light", "Old: as in build 29.", {{"new", "New"}, {"old", "Old"}}, 4},
     {"FLASHGUARD", "Hold back flashes", "Leaves out an in-between frame that flashes. Costs smoothness.", {{"0", "Off"}, {"1", "On"}}, 4},
     {"FLASHFIX", "Repair flashes", "Build 45's repair. Dulls bright areas.", {{"0", "Off"}, {"1", "On"}}, 4},
+
+    // The Gecko codes posted for the USA disc, made into switches (tools/cheats.py)
+    {"CHEAT_HEALTH", "Full health", "Your party's health stays full, whatever hits them.", {{"0", "Off"}, {"1", "On"}}, 5},
+    {"CHEAT_LIVES", "Endless lives", "A fallen party member never uses up a life, so a battle can't be lost to running out of them.", {{"0", "Off"}, {"1", "On"}}, 5},
+    {"CHEAT_SKILL", "Skill gauge fills at once", "The skill gauge goes straight to full as soon as it starts to fill, so Arts and commands are ready.", {{"0", "Off"}, {"1", "On"}}, 5},
+    {"CHEAT_ARROWS", "Endless arrows", "The crossbow never runs out of arrows.", {{"0", "Off"}, {"1", "On"}}, 5},
+    {"CHEAT_EXP", "Experience", "How much experience battles give.", {{"1", "As on the Wii"}, {"2", "Double"}, {"4", "Four times"}, {"10", "Ten times"}}, 5},
+    {"CHEAT_GOLD", "Full purse", "Any money you get, from a chest, a sale or a battle, fills your purse to 999,999.", {{"0", "Off"}, {"1", "On"}}, 5},
+    {"CHEAT_SPELLS", "Fast spells", "Spells are cast about four times as fast. Enemies' spells may be quicker too.", {{"0", "Off"}, {"1", "On"}}, 5},
 };
 
 void Settings::load() {
@@ -662,6 +671,16 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
     set("TLS_COPYRIGHT", s.get("COPYRIGHT"));
     set("TLS_BATTLESTART", s.get("BATTLESTART"));
     if (is("HINTS", "once")) set("TLS_HINTS", "once");
+    {
+        std::string on;                              // the Cheats page (tools/cheats.cpp)
+        for (const char* c : {"health", "lives", "skill", "arrows", "gold", "spells"}) {
+            std::string k = std::string("CHEAT_") + c;
+            for (char& x : k) x = (char)SDL_toupper(x);
+            if (is(k.c_str(), "1")) on += (on.empty() ? "" : ",") + std::string(c);
+        }
+        if (!is("CHEAT_EXP", "1")) on += (on.empty() ? "exp=" : ",exp=") + s.get("CHEAT_EXP");
+        if (!on.empty()) set("TLS_CHEATS", on);
+    }
     if (is("UNDUB", "1") && undub_ready()) set("WIIKIT_OVERLAY", "undub");
     if (!is("HDTEX", "0") && hd_ready()) set("WIIKIT_HDTEX", "hdtextures");
     if (is("HDTEX", "own") && !own_pack().empty()) set("WIIKIT_HDTEX_OWN", utf8(kOwnPack));
