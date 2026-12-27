@@ -34,7 +34,7 @@ Needs 64-bit Windows 10 or 11 and a graphics card with OpenGL 4.5. The programs 
 **Controls**
 
 - **Xbox pad layout,** translated from the Classic Controller: A confirms and B cancels (or the Wii's layout by position, if you prefer).
-- **Every button picture is an Xbox one:** prompts, texts and the tutorials' films, with LB, RB, LT and RT drawn as bumpers and triggers.
+- **Every button picture is an Xbox one:** prompts, texts and the tutorials' films.
 - **Smoother aiming:** the camera eases into and out of aiming. While aiming the crossbow, RB fires and A looks closer.
 
 **Sound and comfort**
@@ -58,8 +58,6 @@ An original launcher in the style of the game's title screen, with its own music
 
 ![Bloom at 100%, 50% and off](docs/screenshots/bloom.jpg)
 <p align="center"><i>Bloom at 100%, 50% and off</i></p>
-
-![Bumpers and triggers drawn as the buttons they are](docs/screenshots/xbox-shoulder-buttons.jpg)
 
 <p align="center"><a href="https://buymeacoffee.com/chrisbradshaw"><img alt="Buy me a coffee" src="docs/coffee.svg" width="400"></a></p>
 
