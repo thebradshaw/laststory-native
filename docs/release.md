@@ -28,8 +28,8 @@ The port's build directory must be compiled with the same flags as the packages 
 `tools/kit/package.sh windows|linux OUT` puts everything in one folder; it stops if it finds a file of the game's or a
 finished program there. Then:
 
-    zip -r TheLastStory-1.1-windows-x64.zip TheLastStory-1.1
-    tar -czf TheLastStory-1.1-linux-x64-experimental.tar.gz TheLastStory-1.1
+    zip -r TheLastStory-1.2-windows-x64.zip TheLastStory-1.2
+    tar -czf TheLastStory-1.2-linux-x64-experimental.tar.gz TheLastStory-1.2
 
 Never add: a built `wiiboot`, `symbols.tsv`, `recomp_*`, `game/`, `nand/`, `undub/`, texture packs.
 

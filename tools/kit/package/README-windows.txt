@@ -1,4 +1,4 @@
-The Last Story - native PC port, version 1.1
+The Last Story - native PC port, version 1.2
 ============================================
 
 An unofficial port of the Wii game, for the USA disc (SLSEXJ). It is not an
@@ -27,6 +27,20 @@ to its folder and choose Build the game there.
 
 Needs: 64-bit Windows 10 or 11, a graphics card with OpenGL 4.5.
 
+Save states
+-----------
+A save state keeps the game exactly where it is, in a battle or anywhere else.
+  F5             saves the state
+  F8             goes back to it, also after closing the game
+  Shift and F8   goes back to the one before it
+To do it on the controller, open SETUP, Settings, Controls and hold the
+buttons you want for each. They are off until you choose them.
+There is one state, and the one before it, in the "states" folder. They are
+an extra: keep saving in the game as well. Going back to a state does not
+undo saves made in the game since. A state fits the same disc files, so one
+made with Japanese voices needs them on, and a later version of the port may
+not take it; the game's own saves always carry over.
+
 Japanese voices (optional)
 --------------------------
 Unpack "The Last Story UNDUB patch v1.2" with 7-Zip, then choose Japanese voices in
@@ -51,17 +65,12 @@ Settings
 All of these are in SETUP, under Settings. They are kept in settings.txt:
 
   FPS=auto       auto: 120 on a screen set to 120 Hz or more, otherwise 60.
-                 60: in-between frames from the engine's data. The game runs at its own
-                 30, untouched, and a frame halfway between each pair is
-                 drawn, so motion is smooth and no timing can drift.
-                 Costs about one extra 60th of a second of input delay.
-                 120: EXPERIMENTAL. Three in-between frames for each of the
-                 game's own. Needs a screen of 120 Hz or more and a fast PC;
-                 it drops to 60 on a slower screen and for a while where the
-                 PC can't keep up (log.txt says when).
-                 30: the original, no interpolation.
-                 native: the game itself runs 60 times a second (no
-                 in-between frames). Experimental.
+                 60: smooth motion at the game's original speed.
+                 120: EXPERIMENTAL. Needs a screen of 120 Hz or more and a
+                 fast PC; it drops to 60 on a slower screen and for a while
+                 where the PC can't keep up (log.txt says when).
+                 30: as on the Wii.
+                 native: another way to reach 60. Experimental.
   CONFIRM=A      A: Xbox A (bottom) confirms, B (right) cancels; the top
                  and left buttons work as the Classic Controller's top (X)
                  and left (Y), by position.
@@ -108,6 +117,9 @@ All of these are in SETUP, under Settings. They are kept in settings.txt:
                  100 as on the disc, 0 hides it.
   BATTLESTART=70 size of the BATTLE START label over the button, in percent:
                  100 as on the disc.
+  SAVE_PAD=off   buttons on the controller that save a state when held together,
+  LOAD_PAD=off   and that load it, such as back+rightshoulder. SETUP writes
+                 them for you.
   HINTS=repeat   once: a spoken hint that a battle keeps repeating is heard once
                  per battle. repeat: as on the disc.
   UNDUB=0        1: Japanese voices, from the undub patch (see above).

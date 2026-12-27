@@ -4,8 +4,10 @@
 // tls-hooks.txt, which the recompiler takes with --hooks. What belongs here
 // is what only this game needs.
 #include "rt.h"
+#include "state.h"
 #include "video.h"
 #include "icons.h"
+void notice_paint(const std::string& text, int window_h, int& w, int& h, std::vector<uint8_t>& rgba);   // notice.cpp
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -628,7 +630,13 @@ void bloom_draw(PPCContext& c) {
     with_setting(c, o_bloom, at, std::bit_cast<uint32_t>(std::bit_cast<float>(ld32(at)) * (float)bloom_percent / 100.0f));
 }
 void burst_frame();
+void swap_wait(PPCContext& c);
 void swap_frame(PPCContext& c) {
+    const uint32_t from = c.lr;
+    swap_wait(c);
+    state_frame(c, from);                              // a save state: taken, or put back, here (state.cpp)
+}
+void swap_wait(PPCContext& c) {
     ++g_update;
     if (hints_once && !in_battle()) said.forget();
     burst_frame();
@@ -1022,9 +1030,36 @@ void disc_turn(PPCContext& c) {
     o_disc_turn(c);
 }
 
-constexpr const char* VERSION = "1.1";             // (setup/main.cpp has it too)
+// Save states: what this layer remembers of the game's objects, next to what the runtime keeps.
+void port_state(State& s) {
+    std::vector<uint32_t> at;
+    for (auto& [a, path] : d2a_paths) at.push_back(a);
+    s.list(at);
+    if (!s.saving) d2a_paths.clear();
+    for (uint32_t a : at) s.text(d2a_paths[a]);
+    bool done = g_disc_done;
+    uint32_t got = g_disc_got;
+    s.io(done);
+    s.io(got);
+    g_disc_done = done;
+    g_disc_got = got;
+    std::vector<std::string> lines(said.lines.begin(), said.lines.end());
+    uint32_t n = (uint32_t)lines.size();
+    s.io(n);
+    if (!s.saving) lines.resize(std::min(n, 4096u));
+    for (std::string& l : lines) s.text(l);
+    if (!s.saving) said.lines = {lines.begin(), lines.end()};
+    s.text(said.last);
+    s.io(said.own);
+    s.io(said.borrowed);
+}
+
+constexpr const char* VERSION = "1.2";             // (setup/main.cpp has it too)
 void install() {
     rt_log("tls: version %s", VERSION);
+    if (const char* e = std::getenv("TLS_STATES"); e && *e) state_set_folder(e);
+    state_set_port(1, port_state);
+    state_set_painter(notice_paint);
     o_dvd_read = ppc_hook("DVDReadAsync", dvd_read);
     o_disc_turn = ppc_hook("DiscWait_Turn", disc_turn);
     o_disc_done = ppc_hook("DiscRead_Done", disc_done);

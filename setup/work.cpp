@@ -363,7 +363,7 @@ void undub(Job& job, const fs::path& given) {
 // ---- settings ----------------------------------------------------------------------------------
 const std::vector<const char*> kPages = {"Picture", "Effects", "Controls", "Extras", "Testing"};
 const std::vector<Setting> kSettings = {
-    {"FPS", "Frame rate", "Draws extra frames between the game's own 30; its timing stays untouched. Automatic goes by your screen. 120 is experimental: it needs a 120 Hz screen, and drops to 60 where the PC falls behind.", {{"auto", "Automatic"}, {"60", "60"}, {"120", "120 (experimental)"}, {"30", "30, as on the Wii"}, {"native", "60 by the game (experimental)"}}, 0},
+    {"FPS", "Frame rate", "How smooth the picture moves. The game plays at the same speed with each. Automatic goes by your screen. 120 is experimental: it needs a 120 Hz screen, and drops to 60 where the PC falls behind.", {{"auto", "Automatic"}, {"60", "60"}, {"120", "120 (experimental)"}, {"30", "30, as on the Wii"}, {"native", "60 by the game (experimental)"}}, 0},
     {"SCALE", "Resolution", "Automatic matches your screen, up to 4K, and gives way in small steps while playing where the graphics card can't keep up. The others stay as they are.", {{"0", "Automatic"}, {"1", "Wii"}, {"1.75", "900p"}, {"2", "1080p"}, {"3", "1440p"}, {"4", "4K"}}, 0},
     {"HDTEX", "HD textures (Beta)", "Still being tried out. Sharpens menus, text, maps, skies and more with a pack made for Dolphin, such as Matrix2525's HD GUI+ or the UHD pack. Add one under Texture pack in the menu.", {{"0", "Off"}, {"1", "Matrix2525's pack"}, {"own", "Your own pack"}}, 0},
     {"FULLSCREEN", "Full screen", "For SETUP and the game. F11 also switches it while playing.", {{"1", "On"}, {"0", "Off"}}, 0},
@@ -381,6 +381,8 @@ const std::vector<Setting> kSettings = {
     {"ICONS", "Button pictures", "Which buttons the game's prompts and tutorials show.", {{"xbox", "Xbox"}, {"original", "Wii"}}, 2},
     {"CROSSBOW", "Crossbow", "Which button fires while aiming. The other one looks closer.", {{"R", "RT fires"}, {"A", "A fires, as on the Wii"}}, 2},
     {"AIM", "Aiming camera", "Smooth eases the camera into and out of aiming.", {{"smooth", "Smooth"}, {"original", "As on the Wii"}}, 2},
+    {"SAVE_PAD", "Save state on the controller", "A save state keeps the game exactly where it is. F5 on the keyboard takes one. For the controller, choose this and hold the buttons you want for it, two or three together.", {{"off", "Off"}}, 2, true},
+    {"LOAD_PAD", "Load state on the controller", "Goes back to the last save state, also after closing the game. F8 on the keyboard does it; Shift and F8 go to the one before.", {{"off", "Off"}}, 2, true},
 
     {"UNDUB", "Japanese voices", "Needs the undub patch: choose Japanese voices in the menu first.", {{"0", "Off"}, {"1", "On"}}, 3},
     {"SETUP_MUSIC", "Music in SETUP", "The music of these pages. The note in the corner switches it too.", {{"1", "On"}, {"0", "Off"}}, 3},
@@ -654,6 +656,9 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
     if (is("GODRAYS", "half")) set("TLS_GODRAYS_HALF", "1");
     if (is("EDGES", "0")) set("WIIKIT_EDGES", "0");
     if (!is("BLOOM", "100")) set("TLS_BLOOM", s.get("BLOOM"));
+    set("TLS_STATES", utf8(fs::path("states")));
+    if (!is("SAVE_PAD", "off")) set("WIIKIT_STATE_SAVE_PAD", s.get("SAVE_PAD"));
+    if (!is("LOAD_PAD", "off")) set("WIIKIT_STATE_LOAD_PAD", s.get("LOAD_PAD"));
     set("TLS_COPYRIGHT", s.get("COPYRIGHT"));
     set("TLS_BATTLESTART", s.get("BATTLESTART"));
     if (is("HINTS", "once")) set("TLS_HINTS", "once");
