@@ -9,7 +9,7 @@
 </p>
 <p align="center"><a href="https://github.com/thebradshaw/laststory-native/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/thebradshaw/laststory-native?label=latest%20release&style=flat-square"></a></p>
 
-<p align="center"><img alt="The title screen at NEW GAME" src="docs/screenshots/title.jpg" width="820"></p>
+<p align="center"><img alt="The title screen: a purple night sky with shooting stars" src="docs/screenshots/title-night-sky.jpg" width="820"></p>
 
 **To play:** download, unzip, run `SETUP`, choose your disc image and press Play. The first time, SETUP unpacks your disc and builds the game from it on your PC, which takes a few minutes (about 5 on a 4-core PC) and needs 7 GB free. After that, Play goes straight to the title screen.
 
@@ -18,6 +18,15 @@
 A fan project, not affiliated with or endorsed by Mistwalker, AQ Interactive, Nintendo or XSEED. The Last Story is a trademark of its owners.
 
 Needs 64-bit Windows 10 or 11 and a graphics card with OpenGL 4.5. The programs are not signed, so Windows may warn the first time: choose *More info*, then *Run anyway*. The Linux and Steam Deck version is new and has not been played on real hardware yet, so it may not be stable. Older versions are on the [releases page](../../releases).
+
+| | |
+|---|---|
+| ![Yurick's fire spell explodes behind Zael in the opening cave](docs/screenshots/battle-fire.jpg) | ![Dagran and Syrenne fighting Reptids in the cave hall](docs/screenshots/battle-hall.jpg) |
+| Battle: Yurick's fire spell | Dagran and Syrenne against the Reptids |
+| ![Zael in close-up in a story scene](docs/screenshots/zael-close-up.jpg) | ![Central Plaza in Lazulis City](docs/screenshots/central-plaza.jpg) |
+| Story scenes | Lazulis City, Central Plaza |
+| ![A canal bridge and half-timbered houses in Lazulis City](docs/screenshots/canal-bridge.jpg) | ![The tavern, light falling through the window](docs/screenshots/tavern.jpg) |
+| The canals of Lazulis | The tavern |
 
 ## What's new compared with the Wii
 
@@ -53,8 +62,8 @@ An original launcher in the style of the game's title screen, with its own music
 | SETUP | Its menu |
 | ![Xbox buttons in a tutorial](docs/screenshots/tutorial-xbox.jpg) | ![SETUP's effects settings](docs/screenshots/setup-settings.jpg) |
 | Xbox buttons in the tutorials | Settings, Effects page |
-| ![Basic Fighting tutorial with Xbox buttons](docs/screenshots/tutorial-fighting.jpg) | ![Aiming the crossbow](docs/screenshots/crossbow.jpg) |
-| Tutorials and texts | Aiming the crossbow |
+| ![Basic Fighting tutorial with Xbox buttons](docs/screenshots/tutorial-fighting.jpg) | ![The castle hall with the blue save light](docs/screenshots/castle-hall.jpg) |
+| Tutorials and texts | The castle hall |
 
 ![Bloom at 100%, 50% and off](docs/screenshots/bloom.jpg)
 <p align="center"><i>Bloom at 100%, 50% and off</i></p>
