@@ -32,8 +32,8 @@ Needs 64-bit Windows 10 or 11 and a graphics card with OpenGL 4.5. The programs 
 
 **Picture**
 
-- **60 frames a second.** The game still runs its own logic at 30, untouched, so no timing drifts; the engine draws a frame halfway between each pair from its own data.
-- **120 fps (experimental)** on screens of 120 Hz or more: three in-between frames for each of the game's own. *Automatic* picks 120 or 60 from your screen's refresh rate.
+- **Smooth 60 frames a second**, with the game's original speed and timing unchanged.
+- **120 fps (experimental)** on screens of 120 Hz or more. *Automatic* picks 60 or 120 to suit your screen.
 - **Up to 4K.** The internal resolution follows your screen and gives way in small steps where the graphics card can't keep up, so the frame rate stays steady on handhelds such as the ROG Ally. AMD FidelityFX upscaling and edge smoothing when the picture is smaller than the screen.
 - **Bloom control:** the glow around bright things at 100%, 50% or off.
 - **The Dolphin wiki's visual fixes as settings:** high-quality shadows everywhere, colour grading off, softer depth of field, half-strength light shafts.
