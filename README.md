@@ -73,7 +73,7 @@ An original launcher in the style of the game's title screen, with its own music
 
 ## Status
 
-Version 1.0. Played from the start through the castle town on Windows PCs and a ROG Ally; nobody has played it to the end on this port yet, so please report anything that breaks. Known open points: the city market can slow down at 120 fps, and the Options screen still draws a Classic Controller. Every setting, with its default, is in the package's `README.txt` and in SETUP.
+Version 1.1. Played from the start through the castle town on Windows PCs and a ROG Ally; nobody has played it to the end on this port yet, so please report anything that breaks. Known open points: the city market can slow down at 120 fps, and the Options screen still draws a Classic Controller. Every setting, with its default, is in the package's `README.txt` and in SETUP.
 
 ## How it works
 
