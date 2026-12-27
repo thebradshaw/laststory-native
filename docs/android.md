@@ -16,3 +16,22 @@ Build (no Gradle): `ANDROID_SDK=/opt/android/sdk KEYSTORE=probe.keystore android
 needs the NDK, build-tools and a platform (`sdkmanager "ndk;30.0.16248370" "build-tools;36.0.0"
 "platforms;android-36"`, from dl.google.com) and a JDK. The test key is kept outside the repository so that new
 builds install over old ones.
+
+`android/probe/jni/pcbench.c` is the PC twin of the processor test (the same `bench.h`), for comparing a phone
+with the ROG Ally: `clang --target=x86_64-w64-mingw32 -O2 -fuse-ld=lld android/probe/jni/pcbench.c -o pcbench.exe -ladvapi32`.
+
+## Pixel 9a, phone check 1 (2026-12-27)
+
+Android 17, Tensor G4, 8 GB, 1080x2424 at 60 or 120 Hz, 4 KB pages.
+
+- Code: starting a program shipped in the APK works; from app storage refused (as expected); loading a library
+  the app wrote, loading from a memory file and code made in memory all work. Building the game on the phone is
+  possible.
+- 4 GB reservation works.
+- OpenGL ES 3.2 (Mali-G715, r54p3): no dual-source blending, no depth clamp, no S3TC or BPTC; has clip control,
+  buffer storage, framebuffer fetch, ASTC.
+- Vulkan 1.4: dualSrcBlend, logicOp, depthClamp, graphics pipeline library, pipeline binary, dynamic
+  rendering local read, rasterization order access, display timing. No BC textures, no shaderClipDistance.
+  So: the Android renderer is Vulkan, and textures the PC sends as S3TC/BC go as RGBA8 or ASTC.
+- Processor test (rounds/ms): 1.95 GHz x4 33,947; 2.60 GHz x3 46,423; 3.10 GHz x1 71,527. One fast core only.
+  (This container's x86 core, for scale: about 42,000.)
