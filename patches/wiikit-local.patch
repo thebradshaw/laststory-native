@@ -3508,10 +3508,10 @@ index 1f97bc4..6451149 100644
  endif()
 diff --git a/runtime/state.cpp b/runtime/state.cpp
 new file mode 100644
-index 0000000..bdae718
+index 0000000..22ae6cf
 --- /dev/null
 +++ b/runtime/state.cpp
-@@ -0,0 +1,286 @@
+@@ -0,0 +1,288 @@
 +// wiikit runtime — save states: the whole running console in a file, and back.
 +//
 +// What there is to keep. Guest memory; the guest threads' registers; the devices the runtime plays
@@ -3546,7 +3546,7 @@ index 0000000..bdae718
 +namespace {
 +
 +constexpr char kMagic[8] = {'W', 'K', 'S', 'T', 'A', 'T', 'E', '1'};
-+constexpr uint32_t kLayout = 1;                      // goes up when any part here writes something else
++constexpr uint32_t kLayout = 2;                      // goes up when any part here writes something else
 +constexpr size_t kBlock = 1u << 20;
 +struct { uint32_t base, size; } const kMemory[] = {{0x80000000u, 0x01800000u}, {0x90000000u, 0x04000000u}, {0xE0000000u, 0x00004000u}};
 +
@@ -3638,7 +3638,7 @@ index 0000000..bdae718
 +    uint64_t disc;                                   // the disc's id and file table
 +    uint32_t layout, port;                           // kLayout, the port's own
 +    uint64_t size;                                   // of what is packed
-+    uint64_t blocks;                                 // each: its packed size (u32), then its bytes; kBlock unpacked
++    uint64_t blocks;                                 // each: its packed size (u32), their sum (u64), then the bytes; kBlock unpacked
 +    int64_t when;                                    // Unix time
 +};
 +
@@ -3671,7 +3671,8 @@ index 0000000..bdae718
 +    for (uint64_t b = 0; b < h.blocks && ok; ++b) {
 +        pack(data.data() + b * kBlock, std::min<size_t>(kBlock, data.size() - b * kBlock), out);
 +        const uint32_t n = (uint32_t)out.size();
-+        ok = std::fwrite(&n, 4, 1, f) == 1 && std::fwrite(out.data(), 1, n, f) == n;
++        const uint64_t check = sum(out.data(), n);
++        ok = std::fwrite(&n, 4, 1, f) == 1 && std::fwrite(&check, 8, 1, f) == 1 && std::fwrite(out.data(), 1, n, f) == n;
 +    }
 +    ok &= std::fclose(f) == 0;
 +    // the state before stays until the new one is whole
@@ -3698,9 +3699,10 @@ index 0000000..bdae718
 +        else {
 +            data.resize((size_t)h.size);
 +            uint64_t b = 0;
-+            for (uint32_t n; b < h.blocks && std::fread(&n, 4, 1, f) == 1 && n <= 2 * kBlock; ++b) {
++            uint64_t check;
++            for (uint32_t n; b < h.blocks && std::fread(&n, 4, 1, f) == 1 && n <= 2 * kBlock && std::fread(&check, 8, 1, f) == 1; ++b) {
 +                in.resize(n);
-+                if (std::fread(in.data(), 1, n, f) != n ||
++                if (std::fread(in.data(), 1, n, f) != n || sum(in.data(), n) != check ||
 +                    !unpack(in.data(), n, data.data() + b * kBlock, (size_t)std::min<uint64_t>(kBlock, h.size - b * kBlock))) break;
 +            }
 +            if (b == h.blocks) wrong = nullptr;

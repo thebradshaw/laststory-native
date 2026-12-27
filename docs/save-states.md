@@ -23,7 +23,7 @@ means waiting for a later frame.
 ## The file
 
 `wiikit/runtime/state.cpp`: a head with the version of the layout (`kLayout`), the port's own version (`state_set_port`)
-and a sum over the disc's file table, then the parts, packed in blocks of 1 MB. **Raise `kLayout`, or the port's version,
+and a sum over the disc's file table, then the parts, packed in blocks of 1 MB, each with a sum of its own: a damaged file is refused. **Raise `kLayout`, or the port's version,
 whenever a part writes something else**; an older state is then refused with a message. A state made with the undub patch
 needs it on again. Taking one stops the game for about 0.3 s; packing and writing go on beside it.
 
