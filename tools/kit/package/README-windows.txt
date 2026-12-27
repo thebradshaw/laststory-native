@@ -128,6 +128,8 @@ All of these are in SETUP, under Settings. They are kept in settings.txt:
   CHEAT_ARROWS=0 ARROWS: the crossbow never runs out. GOLD: money that comes
   CHEAT_GOLD=0   in fills the purse to 999,999. SPELLS: spells about four
   CHEAT_SPELLS=0 times as fast (enemies' may be too).
+  CHEAT_RUN=0    1: the party moves about twice as fast.
+  CHEAT_STEAL=0  1: every attack can steal, as the steal skill does.
   CHEAT_EXP=1    experience from battles times 2, 4 or 10.
   UNDUB=0        1: Japanese voices, from the undub patch (see above).
   HDTEX=0        (Beta) own: a texture pack you added, see HD textures below.

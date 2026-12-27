@@ -407,6 +407,8 @@ const std::vector<Setting> kSettings = {
     {"CHEAT_EXP", "Experience", "How much experience battles give.", {{"1", "As on the Wii"}, {"2", "Double"}, {"4", "Four times"}, {"10", "Ten times"}}, 5},
     {"CHEAT_GOLD", "Full purse", "Any money you get, from a chest, a sale or a battle, fills your purse to 999,999.", {{"0", "Off"}, {"1", "On"}}, 5},
     {"CHEAT_SPELLS", "Fast spells", "Spells are cast about four times as fast. Enemies' spells may be quicker too.", {{"0", "Off"}, {"1", "On"}}, 5},
+    {"CHEAT_RUN", "Run faster", "Your party moves about twice as fast.", {{"0", "Off"}, {"1", "On"}}, 5},
+    {"CHEAT_STEAL", "Steal with every attack", "Each attack can take an item from the enemy, as the steal skill does.", {{"0", "Off"}, {"1", "On"}}, 5},
 };
 
 void Settings::load() {
@@ -673,7 +675,7 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
     if (is("HINTS", "once")) set("TLS_HINTS", "once");
     {
         std::string on;                              // the Cheats page (tools/cheats.cpp)
-        for (const char* c : {"health", "lives", "skill", "arrows", "gold", "spells"}) {
+        for (const char* c : {"health", "lives", "skill", "arrows", "gold", "spells", "run", "steal"}) {
             std::string k = std::string("CHEAT_") + c;
             for (char& x : k) x = (char)SDL_toupper(x);
             if (is(k.c_str(), "1")) on += (on.empty() ? "" : ",") + std::string(c);

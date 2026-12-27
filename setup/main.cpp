@@ -748,7 +748,7 @@ void draw_page() {
         const float was = page;
         page *= ease(tab_turning > 0 ? tab_turning : 1 + tab_turning);
         const auto r = rows();
-        const float step = 58, y0 = 214;
+        const float y0 = 214, step = r.size() > 7 ? 348.0f / (float)(r.size() - 1) : 58;     // (more than 7 rows: closer together)
         static Rate rate;                            // (looked at once a second: the window can move, the rate be changed)
         static double looked = -1;
         if (looked < 0 || now - looked >= 1) { rate = screen_rate(); looked = now; }
@@ -768,9 +768,9 @@ void draw_page() {
                 const float half = std::max(178.0f, text(Sans, 21, shown, 0).w / 2 + 24);
                 write(Sans, 24, "<", 830 - half, y + 1, kGrey); write(Sans, 24, ">", 830 + half, y + 1, kGrey);
             }
-            spot(250, y - 34, 780, step, (int)i, None);
-            spot(620, y - 34, 90, step, (int)i, Less);
-            spot(710, y - 34, 320, step, (int)i, More);
+            spot(250, y - step * 0.586f, 780, step, (int)i, None);
+            spot(620, y - step * 0.586f, 90, step, (int)i, Less);
+            spot(710, y - step * 0.586f, 320, step, (int)i, More);
         }
         if (!recording.setting.empty()) {
             if (now > recording.until) recording = {};

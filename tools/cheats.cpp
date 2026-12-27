@@ -1,7 +1,7 @@
 // The Last Story — SETUP's Cheats page. tools/cheats.py puts each cheat's change into the recompiled
 // code behind tls_cheat(N); this answers it.
 //
-// TLS_CHEATS="health,lives,skill,arrows,exp=4,gold,spells" (any of them, in any order): each name
+// TLS_CHEATS="health,lives,skill,arrows,exp=4,gold,spells,run,steal" (any of them, in any order): each name
 // switches its cheat on; exp takes the factor the experience is multiplied by (2 to 100).
 // Nothing is kept outside the game's own memory, so save states need nothing from here.
 #include <cstdint>
@@ -12,7 +12,7 @@
 
 namespace {
 // The same order as cheats.py's switch numbers.
-const char* const kNames[] = {"health", "lives", "skill", "arrows", "exp", "gold", "spells"};
+const char* const kNames[] = {"health", "lives", "skill", "arrows", "exp", "gold", "spells", "run", "steal"};
 constexpr int kCount = sizeof kNames / sizeof *kNames;
 
 struct Cheats {

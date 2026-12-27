@@ -16,7 +16,7 @@ program differs there gets no cheat at that site (and the build says so).
 import glob, re, struct, sys
 
 # Switch numbers: the same in tools/cheats.cpp.
-HEALTH, LIVES, SKILL, ARROWS, EXP, GOLD, SPELLS = range(7)
+HEALTH, LIVES, SKILL, ARROWS, EXP, GOLD, SPELLS, RUN, STEAL = range(9)
 
 # (switch, address, the word there on the disc, C++ for the code's version, how it fits)
 #   'swap': in place of the game's instruction; 'before': runs, then the game's instruction.
@@ -37,6 +37,10 @@ SITES = [
     # lee4, "Spell casting speed x4": 0410CBD8 3860012C, 041A3528 3860012C. The casting-speed bonus 300%.
     (SPELLS, 0x8010CBD8, 0x48027591, 'c.r[3] = 300u;', 'swap'),
     (SPELLS, 0x801A3528, 0x4BF90C41, 'c.r[3] = 300u;', 'swap'),
+    # lee4, "Move speed x2": 0410CA68 38600064. The movement-speed bonus (ability 0x1B) 100%.
+    (RUN, 0x8010CA68, 0x48027701, 'c.r[3] = 100u;', 'swap'),
+    # lee4, "Steal items while attacking": 040FE25C 60000000. The check for the steal ability always passes.
+    (STEAL, 0x800FE25C, 0x41820258, '', 'swap'),
 ]
 
 

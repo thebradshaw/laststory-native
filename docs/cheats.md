@@ -20,9 +20,11 @@ against the word the code replaces first; with every switch off the game runs as
 | CHEAT_EXP=2/4/10 | lee4, "EXP multiplier" | 80449E24 | a battle's experience (+0x8C of each result) times the factor |
 | CHEAT_GOLD | lee4, "Sell weapons to max out gold" | 8044D6A0 | the add-money function (gold at +0x6000) always stores the cap, 999,999 |
 | CHEAT_SPELLS | lee4, "Spell casting speed x4" | 8010CBD8, 801A3528 | the casting-speed bonus (ability 0x2B, sum by 80134168) reads 300 |
+| CHEAT_RUN | lee4, "Move speed x2" | 8010CA68 | the movement-speed bonus (ability 0x1B) reads 100 |
+| CHEAT_STEAL | lee4, "Steal items while attacking" | 800FE25C | the check for the steal ability (0x3C) always passes |
 
-Left out: "move speed x2" (a stat read, untried with the in-between frames), "steal while attacking" (800FE25C),
-the equipment-anywhere code (needs a button combination), counters of bumps and falls, and Kaoru's Japanese-only codes
+Run and steal came later (Chris: "let's see if they behave"). With more than 7 rows a page's rows move closer together.
+Left out: the equipment-anywhere code (needs a button combination), counters of bumps and falls, and Kaoru's Japanese-only codes
 (shop prices, upgrades without materials). Pointer codes (gold through 8087F4F0) were not needed.
 
 Nothing is kept outside the game's memory, so save states carry the cheats' effects by themselves.
