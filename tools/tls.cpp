@@ -1118,7 +1118,7 @@ void install() {
         o_say_next = ppc_hook("InfoMessage_PlayNext", [](PPCContext& c) { say(c, o_say_next); });
         o_lines_load = ppc_hook("InfoMessage_Load", [](PPCContext& c) { said.forget(); o_lines_load(c); });
     }
-    if (icons || !crossbow_a) o_message = ppc_hook("Message_Find", message_find);
+    if (icons != Icons::Original || !crossbow_a) o_message = ppc_hook("Message_Find", message_find);
     if (tag_kind || mtx_log)
         o_mtx = ppc_hook("GXLoadPosMtxImm", [](PPCContext& c) {
             uint32_t tag = 0;
