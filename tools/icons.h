@@ -1,4 +1,4 @@
-// Button icons as on an Xbox pad (icons.cpp).
+// Button icons as on an Xbox or a PlayStation (DualSense) pad (icons.cpp).
 #pragma once
 #include <cstdint>
 #include <string>
@@ -6,6 +6,8 @@ enum class Icons {
     Original,                                        // the Classic Controller's, as on the disc
     XboxLabel,                                       // Xbox, A confirms (config/keys-confirm-a.txt)
     XboxPosition,                                    // Xbox, B confirms (config/keys-confirm-b.txt)
+    PlayLabel,                                       // PlayStation, the cross confirms (where Xbox's A is)
+    PlayPosition,                                    // PlayStation, the circle confirms (where Xbox's B is)
 };
 // what the port writes to XF 0x1110 while a crossbow is aimed: the A of its prompt is ZR
 constexpr uint32_t kIconsAiming = 1;
@@ -20,6 +22,8 @@ struct IconShape {
 };
 bool icons_shape(int col, int row, IconShape& s, uint32_t variant);
 bool icons_text(uint32_t id, std::u16string& t);
-void padfilm_ready();                                // its drawing made (35 ms) before a film needs it
-// the Xbox pad over the Wii Remote painted into a tutorial film's decoded frame (padfilm.cpp)
-void padfilm_draw(int frames, int frame, int w, int h, uint8_t* y, uint8_t* u, uint8_t* v, bool a_is_right);
+void padfilm_ready(bool play);                       // its drawing made (35 ms) before a film needs it
+// the Xbox or DualSense pad over the Wii Remote painted into a tutorial film's decoded frame (padfilm.cpp)
+void padfilm_draw(int frames, int frame, int w, int h, uint8_t* y, uint8_t* u, uint8_t* v, bool a_is_right, bool play);
+// TLS_ICONS: a, b (Xbox, A or B confirms), p, q (PlayStation, the cross or the circle confirms)
+Icons icons_mode(const char* env);
