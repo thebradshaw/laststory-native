@@ -1,11 +1,14 @@
 The Last Story - native PC port, version 1.2
 ============================================
 
-An unofficial port of the Wii game, for the USA disc (SLSEXJ). It is not an
-emulator: SETUP turns the program on your own disc into one for your PC.
+An unofficial port of the Wii game, for the USA disc (SLSEXJ) or the European
+one (SLSP01, experimental). It is not an emulator: SETUP turns the program on
+your own disc into one for your PC.
 
 No game code, pictures, sound or text are in this download. You need your
-own disc image of The Last Story, USA.
+own disc image of The Last Story, USA or Europe. The game can be played in
+English, French, Spanish, German, Italian or Japanese with either (SETUP,
+Settings, Extras, Game language).
 
 How to run
 ----------

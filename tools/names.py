@@ -105,7 +105,12 @@ def main():
     img = Image(sys.argv[1])
     units, _ = symbolise(img, log=lambda m: None)
     starts = [s for s, _ in units]
-    manual = dict(read_tsv(os.path.join(ROOT, "tools", "names-manual.tsv"), 1))
+    # (American addresses: moved for the European program, tools/region.py)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import region
+    where = region.region(sys.argv[1])
+    print(f"names: the program is {where}")
+    manual = {region.address(a, where): n for a, n in read_tsv(os.path.join(ROOT, "tools", "names-manual.tsv"), 1)}
     sel = sel_names(img, sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "build", "extract", "files", "LastWorld.sel"))
     strings = string_names(img, starts)
     sig = unique((a, n.split("(")[0].replace(" ", "_").replace("::", "__"))

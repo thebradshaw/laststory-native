@@ -16,7 +16,7 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -p "$OUT"/{cc,lib,py,tools,wiikit/recomp,wiikit/runtime}
 
 cp "$ROOT/tools/kit/build-game.py" "$OUT/"
-cp "$ROOT"/tools/{names,speed60,counters60}.py "$ROOT"/tools/{names-manual.tsv,tls-hooks.txt,tls-resume.txt} "$OUT/tools/"
+cp "$ROOT"/tools/{names,region,speed60,counters60}.py "$ROOT"/tools/{names-manual.tsv,tls-hooks.txt,tls-resume.txt} "$OUT/tools/"
 cp "$ROOT"/wiikit/*.py "$ROOT/wiikit/LICENSE" "$OUT/wiikit/"
 cp "$ROOT"/wiikit/recomp/*.py "$OUT/wiikit/recomp/"
 cp "$ROOT/wiikit/runtime/hooks.txt" "$OUT/wiikit/runtime/"

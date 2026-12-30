@@ -13,7 +13,7 @@
 
 **To play:** download, unzip, run `SETUP`, choose your disc image and press Play. The first time, SETUP unpacks your disc and builds the game from it on your PC, which takes a few minutes (about 5 on a 4-core PC) and needs 7 GB free. After that, Play goes straight to the title screen.
 
-**You need your own copy of the game.** No game code, data, pictures or sound are in this repository or its downloads. Everything comes from your own disc image of the **USA** release (`.wbfs`, `.iso` or `.rvz`, game ID `SLSEXJ`). SETUP checks the image before it uses it.
+**You need your own copy of the game.** No game code, data, pictures or sound are in this repository or its downloads. Everything comes from your own disc image of the **USA** release (game ID `SLSEXJ`) or the **European** one (`SLSP01`, experimental), as `.wbfs`, `.iso` or `.rvz`. SETUP checks the image before it uses it. Either disc plays in English, French, Spanish, German, Italian or Japanese (*Settings, Extras, Game language*). The Japanese disc (`SLSJ01`) is not supported yet.
 
 A fan project, not affiliated with or endorsed by Mistwalker, AQ Interactive, Nintendo or XSEED. The Last Story is a trademark of its owners.
 

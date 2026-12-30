@@ -44,5 +44,5 @@ gain function by function; the renderer and the drivers are where frames are los
 
 ## In SETUP
 
-- *Extras, Game language*: English, French or Spanish, all three on the American disc (`LANGUAGE`, wiiboot's `--language`).
+- *Extras, Game language*: six languages, all on the American disc (`LANGUAGE`; docs/languages-regions.md).
 - *Testing, Effects kept*: in the user folder, or beside the game (`SHADERS=here`), for a slow or full system drive (issue 23).

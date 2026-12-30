@@ -23,8 +23,9 @@ for p in patches/wiikit-*.patch; do
   git -C wiikit apply --reverse --check "../$p" 2>/dev/null || git -C wiikit apply "../$p"
 done
 python3 tools/names.py $B/extract/sys/main.dol
+python3 tools/region.py $B/extract/sys/main.dol tools/tls-resume.txt $B/tls-resume.txt
 python3 -m wiikit.recomp $B/extract/sys/main.dol --out $B/recomp \
-  --symbols $B/names.tsv --hooks tools/tls-hooks.txt --resume tools/tls-resume.txt
+  --symbols $B/names.tsv --hooks tools/tls-hooks.txt --resume $B/tls-resume.txt
 python3 tools/speed60.py $B/extract/sys/main.dol $B/recomp
 python3 tools/counters60.py $B/extract/sys/main.dol $B/recomp
 cmake -S $B/recomp -B $B/recomp-build -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_COMPILER=clang \

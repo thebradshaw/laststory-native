@@ -328,11 +328,22 @@ bool icons_text(uint32_t id, std::u16string& t) {
             }
             swap(u"+Control\r\nPad to", u"D-pad\r\nto");
             swap(u"+Control\nPad to", u"D-pad\nto");
+            swap(u"la cruz de control", u"la cruceta");
+            swap(u"sulla pulsantiera +", u"sulla croce direzionale");
+            swap(u"\u5341\u5B57\u30DC\u30BF\u30F3", u"\u65B9\u5411\u30D1\u30C3\u30C9");     // 十字ボタン: 方向パッド
         }
+        // (German and Italian keep the English name, as the game does)
         swap(u"Control Stick", u"Left Stick");
         swap(u"Stick directionnel", u"Stick gauche");
         swap(u"palanca de control", u"palanca izquierda");
+        swap(u"\u30B3\u30F3\u30C8\u30ED\u30FC\u30EB\u30B9\u30C6\u30A3\u30C3\u30AF", u"\u5DE6\u30B9\u30C6\u30A3\u30C3\u30AF");  // コントロールスティック: 左スティック
         swap(u"Classic Controller", u"Xbox Controller");
+        swap(u"Manette classique", u"Manette Xbox");
+        swap(u"manette classique", u"manette Xbox");
+        swap(u"Mando cl\u00E1sico", u"Mando Xbox");
+        swap(u"mando cl\u00E1sico", u"mando Xbox");
+        swap(u"Controller tradizionale", u"Controller Xbox");
+        swap(u"\u30AF\u30E9\u30B7\u30C3\u30AF\u30B3\u30F3\u30C8\u30ED\u30FC\u30E9", u"Xbox\u30B3\u30F3\u30C8\u30ED\u30FC\u30E9");  // クラシックコントローラ
     }
     // aiming: Z seeks, A shoots, B (the Classic's R) zooms
     if (id == 8006201 && shoot_r) {
