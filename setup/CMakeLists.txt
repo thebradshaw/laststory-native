@@ -7,8 +7,14 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 find_package(SDL3 REQUIRED CONFIG)
 find_package(Threads REQUIRED)
-# Named for what the player sees; WIN32 so that no console window opens with it.
+# WIN32 so that no console window opens with it. The file is "The Last Story Launcher[.exe]", not SETUP: Windows
+# treats programs named setup or install as installers, and virus scanners look harder at them (its first page
+# still says SETUP).
 add_executable(SETUP WIN32 main.cpp work.cpp fonts.c music.c)
+set_target_properties(SETUP PROPERTIES OUTPUT_NAME "The Last Story Launcher")
+if(CMAKE_BUILD_TYPE STREQUAL Release)
+  target_link_options(SETUP PRIVATE -s)    # no debugging data in the file the player gets
+endif()
 target_include_directories(SETUP SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(SETUP PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Wno-unused-function>)
 set_source_files_properties(fonts.c PROPERTIES COMPILE_OPTIONS "-I${CMAKE_CURRENT_SOURCE_DIR}"
@@ -22,5 +28,5 @@ else()
 endif()
 if(WIN32)
   enable_language(RC)
-  target_sources(SETUP PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../art/icon/icon.rc)
+  target_sources(SETUP PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../art/icon/launcher.rc)
 endif()
