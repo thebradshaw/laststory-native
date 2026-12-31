@@ -533,6 +533,14 @@ struct Recording {
     std::vector<std::string> held;
     double until = 0;
 } recording;
+bool steam_pad() {                                   // a Steam Controller connected (by SDL's own driver: Valve's)
+    int n = 0;
+    SDL_JoystickID* pads = SDL_GetGamepads(&n);
+    bool valve = false;
+    for (int i = 0; i < n && !valve; ++i) valve = SDL_GetGamepadVendorForID(pads[i]) == 0x28DE;
+    SDL_free(pads);
+    return valve;
+}
 std::string pad_text(const std::string& v) {
     static const std::map<std::string, const char*> play = {
         {"a", "Cross"}, {"b", "Circle"}, {"x", "Square"}, {"y", "Triangle"}, {"back", "Create"}, {"start", "Options"}, {"guide", "PS"},
@@ -543,12 +551,18 @@ std::string pad_text(const std::string& v) {
         {"rightstick", "RS"}, {"leftshoulder", "LB"}, {"rightshoulder", "RB"}, {"lefttrigger", "LT"}, {"righttrigger", "RT"}, {"dpup", "Up"},
         {"dpdown", "Down"}, {"dpleft", "Left"}, {"dpright", "Right"}, {"misc1", "Share"}, {"touchpad", "Touchpad"},
         {"paddle1", "P1"}, {"paddle2", "P2"}, {"paddle3", "P3"}, {"paddle4", "P4"}};
+    // a Steam Controller's own names: its back grips, the Steam and Quick Access buttons, its trackpads pressed
+    static const std::map<std::string, const char*> steam = {
+        {"guide", "Steam"}, {"misc1", "Quick Access"}, {"paddle1", "R4"}, {"paddle2", "L4"}, {"paddle3", "R5"}, {"paddle4", "L5"},
+        {"touchpad", "Left trackpad"}, {"misc2", "Right trackpad"}};
+    const bool valve = steam_pad();
     std::string t;
     for (std::string all = v + "+", one; !all.empty(); all.erase(0, all.find('+') + 1)) {
         one = all.substr(0, all.find('+'));
         const char* name = nullptr;
         if (const auto i = names.find(one); i != names.end()) name = i->second;
         if (const auto i = play.find(one); play_icons() && i != play.end()) name = i->second;
+        if (const auto i = steam.find(one); valve && i != steam.end()) name = i->second;
         t += (t.empty() ? "" : " + ") + (name ? std::string(name) : one);
     }
     return t;
@@ -568,7 +582,7 @@ void recorded(const std::string& button, bool down) {
     std::string v;
     for (const std::string& b : held) v += (v.empty() ? "" : "+") + b;
     // a button the game uses can't be given away alone
-    const bool free = button == "leftstick" || button == "rightstick" || button.starts_with("paddle") || button == "misc1" || button == "touchpad";
+    const bool free = button == "leftstick" || button == "rightstick" || button.starts_with("paddle") || button.starts_with("misc") || button == "touchpad";
     const bool save = recording.setting == "SAVE_PAD";
     held.clear();
     if (v.find('+') == std::string::npos && !free) { recording.hint = play_icons() ? "Hold at least two buttons, for example L3 and R1. (L3: press the left stick in.)" : "Hold at least two buttons, for example LS and RB. (LS: press the left stick in.)"; recording.until = now + 10; return; }
@@ -1057,6 +1071,7 @@ int main(int argc, char** argv) {
         std::filesystem::current_path(std::filesystem::path((const char8_t*)base), e);
     }
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_STEAM, "1");   // Steam Controllers without Steam, as in the game
     SDL_SetAppMetadata("The Last Story SETUP", "1.2", "laststory-native");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SETUP", SDL_GetError(), nullptr); return 1; }
     settings.load();

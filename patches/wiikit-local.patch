@@ -3953,7 +3953,7 @@ index 0000000..aa623be
 +// What to tell the player, and for how long still (seconds); empty: nothing.
 +std::string state_message(double& left);
 diff --git a/runtime/video.cpp b/runtime/video.cpp
-index 80d48fd..b14d901 100644
+index 80d48fd..e9a93bd 100644
 --- a/runtime/video.cpp
 +++ b/runtime/video.cpp
 @@ -13,31 +13,65 @@
@@ -5993,8 +5993,7 @@ index 80d48fd..b14d901 100644
 +            float d = 0;
 +            for (int i = 0; i < 9; ++i) { float y = 0.5f * (X[i] + C[i]); d = std::max(d, std::fabs(y - X[i])); X[i] = y; }
 +            if (d < 1e-6f) break;
-         }
--        glBindSampler(m, samplers[m]);
++        }
 +        std::memcpy(R, X, sizeof X);
 +        float M3[9] = {m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]};
 +        for (int r = 0; r < 3; ++r)                            // S = R^T M
@@ -6015,7 +6014,8 @@ index 80d48fd..b14d901 100644
 +        if (straight && d > 0.97f) {                           // (up to 28 degrees)
 +            for (int i = 0; i < 12; ++i) o[i] = u32(between(A[i], B[i]));
 +            return true;
-+        }
+         }
+-        glBindSampler(m, samplers[m]);
 +        float ka = 1, kb = 1;                                  // halfway: slerp at 0.5 is the normalised sum
 +        if (mid_t != 0.5f) {
 +            const float an = std::acos(std::min(d, 1.0f));
@@ -6034,7 +6034,7 @@ index 80d48fd..b14d901 100644
 +        for (int r = 0; r < 3; ++r)
 +            for (int c = 0; c < 3; ++c) M[r * 4 + c] = R[r * 3] * Sh[c] + R[r * 3 + 1] * Sh[3 + c] + R[r * 3 + 2] * Sh[6 + c];
 +        for (int r = 0; r < 3; ++r) M[r * 4 + 3] = between(A[r * 4 + 3], B[r * 4 + 3]);
-+    }
+     }
 +    for (int i = 0; i < 12; ++i) std::memcpy(&o[i], &M[i], 4);
 +    return true;
 +}
@@ -6300,7 +6300,7 @@ index 80d48fd..b14d901 100644
 +            for (int c = 0; c < 3; ++c)
 +                o[r * 3 + c] = cam_half[r * 4] * n[c] + cam_half[r * 4 + 1] * n[3 + c] + cam_half[r * 4 + 2] * n[6 + c];
 +        for (int j = 0; j < 9; ++j) out[g + j] = u32(o[j]);
-     }
++    }
 +    return out;
 +}
 +
@@ -6824,7 +6824,11 @@ index 80d48fd..b14d901 100644
 +    d.cull = tri && cull ? (cull == 1 ? GL_BACK : GL_FRONT) : 0;
 +    apply_state(d);
 +    bool area_hit = false;
-+
+ 
+-    if (xf_lo < xf_hi) {
+-        glNamedBufferSubData(xf_ubo, xf_lo * 4, (xf_hi - xf_lo) * 4, &xf[xf_lo]);
+-        xf_lo = 0x1058;
+-        xf_hi = 0;
 +    // debugging: WIIKIT_AREALOG=x0,y0,x1,y1 (of the screen, -1 to 1, y up): the draws whose first vertex
 +    // lands there, in both the real and the halfway frame, while the pad script's level is 2
 +    static const char* al = std::getenv("WIIKIT_AREALOG");
@@ -6844,12 +6848,10 @@ index 80d48fd..b14d901 100644
 +                   w < 62 ? (int)((row_prev_ok >> w & 7) == 7) : -1, bp[0x41], bp[0x40], (uint32_t)map_src[0], (uint32_t)map_src[1], v.pos[0], v.pos[1], v.pos[2], v.col[0][0], v.col[0][1], v.col[0][2], v.col[0][3],
 +                   xf[0x100E], xf[0x100C], m[0], m[3], m[7], m[11], xf_real[w * 4 + 3], xf_real[w * 4 + 7], xf_real[w * 4 + 11]);
 +        }
-+    }
- 
--    if (xf_lo < xf_hi) {
--        glNamedBufferSubData(xf_ubo, xf_lo * 4, (xf_hi - xf_lo) * 4, &xf[xf_lo]);
--        xf_lo = 0x1058;
--        xf_hi = 0;
+     }
+-    set_ps_uniforms();
+-    bind_textures();
++
 +    // XF for the draw: the record's, with the halfway frame's matrices over
 +    // it; each of the two blocks put in the ring only when it changed
 +    ++prof_ns[mid_mode ? 1 : 0][PR_COUNT];
@@ -7104,9 +7106,7 @@ index 80d48fd..b14d901 100644
 +            }
 +            if (xa_epoch == ubo_epoch && xb_epoch == ubo_epoch && ps_epoch == ubo_epoch) break;
 +        }
-     }
--    set_ps_uniforms();
--    bind_textures();
++    }
 +    { ProfScope prof_t_(PR_TEX, prof_draw); bind_textures(); }
 +    if (area_hit)                                              // WIIKIT_AREADUMP=file: all it is drawn with
 +        if (static FILE* f = [] { const char* e = std::getenv("WIIKIT_AREADUMP"); return e ? std::fopen(e, "wb") : nullptr; }(); f) {
@@ -7135,7 +7135,7 @@ index 80d48fd..b14d901 100644
                       v0.mtx[0], v0.pos[0], v0.pos[1], v0.pos[2], pos[0], pos[1], pos[2], c[0] / c[3], c[1] / c[3], c[3],
 -                     (bp[0x00] >> 10 & 15) + 1, xf[0x1009] & 3);
 +                     (bp[0x00] >> 10 & 15) + 1, xf[0x1009] & 3, (bp[0x88] & 1023) + 1, (bp[0x88] >> 10 & 1023) + 1, bp[0x94] & 0xFFFFFF);
-     }
++    }
 +    static const bool no_draw = [] { const char* e = std::getenv("WIIKIT_NORASTER"); return e && *e == '2'; }();
 +    // a kept list as it is (not one whose vertices went halfway): its triangles, already there
 +    if (kept_part && kept_part->index_n && kept_mesh->at >= 0 && pieces == kept_mesh->rec.data() + kept_part->off) {
@@ -7145,7 +7145,7 @@ index 80d48fd..b14d901 100644
 +                                     reinterpret_cast<const void*>((KEPT_IDX_AT + (size_t)kept_mesh->first + kept_part->index_at) * 4),
 +                                     (GLint)(KEPT_VTX_AT + (size_t)kept_mesh->at));
 +        return;
-+    }
+     }
 +    ProfScope prof_v_(PR_VBO, prof_draw);
      size_t bytes = (size_t)n * sizeof(GVtx);
      // a draw never straddles two quarters; offsets stay whole vertices
@@ -7321,7 +7321,7 @@ index 80d48fd..b14d901 100644
 +        GLsync f = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
 +        glClientWaitSync(f, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
 +        glDeleteSync(f);
-+    }
+     }
 +    auto t1 = Clock::now();
 +    if (total) {
 +        if (const uint8_t* px = static_cast<const uint8_t*>(glMapNamedBufferRange(buf, 0, (GLsizeiptr)total, GL_MAP_READ_BIT))) {
@@ -7336,7 +7336,7 @@ index 80d48fd..b14d901 100644
 +            }
 +            glUnmapNamedBuffer(buf);
 +        }
-     }
++    }
 +    static double wait_ms = 0, copy_ms = 0;
 +    static unsigned trips = 0, copies_n = 0;
 +    static Clock::time_point last;
@@ -8476,7 +8476,7 @@ index 80d48fd..b14d901 100644
 +                    }
 +            }
 +        }
-+    }
+     }
 +    if (auto it = xfbs.find(shown); it != xfbs.end()) show_put(it->second, false, opt.hfr && (behind || cut || !had_mids) ? 4 : hold);
 +    prev_shown = shown;
 +    lj_quiet = fr_cur.draws.size() < 250 ? lj_quiet + 1 : 0;
@@ -8540,7 +8540,7 @@ index 80d48fd..b14d901 100644
 +    for (uint32_t i = 0; i < fr_prev.draws.size(); ++i) {
 +        prev_by_key[fr_prev.draws[i].key].push_back(i);
 +        prev_by_loose[fr_prev.draws[i].loose].push_back(i);
-     }
++    }
 +    if (st_start_ok) { st_prev_start = st_start; st_prev_ok = true; }   // where the frame now before began
 +    state_save(st_start);                                      // the next frame starts from here
 +    st_start_ok = true;
@@ -8581,7 +8581,7 @@ index 80d48fd..b14d901 100644
                  continue;
              }
              if (SDL_strcasecmp(lhs.c_str(), "Dead Zone") == 0) {
-@@ -1089,24 +5001,65 @@ void stick(SDL_Gamepad* g, SDL_GamepadAxis ax, SDL_GamepadAxis ay, float& x, flo
+@@ -1089,24 +5001,109 @@ void stick(SDL_Gamepad* g, SDL_GamepadAxis ax, SDL_GamepadAxis ay, float& x, flo
      y *= k;
  }
  
@@ -8623,6 +8623,50 @@ index 80d48fd..b14d901 100644
 +    return hide;
 +}
 +
++// A pad with two trackpads (Valve's Steam Controller of 2026, through SDL's own driver for it, when Steam does not
++// have it): the right pad turns the camera as a mouse would, its finger's speed the right stick's push (a flick goes
++// on a moment after the finger is lifted); the left pad pressed down is the D-pad, the direction by where it is
++// pressed. WIIKIT_TRACKPAD_SPEED: how far the camera goes for a swipe (1, 0 none).
++struct Trackpad {
++    bool was = false;
++    float x = 0, y = 0, vx = 0, vy = 0;                 // the finger last time (0..1, y down); its speed (pads a second)
++    Clock::time_point t{};
++};
++void trackpads(SDL_Gamepad* g, ClassicState& s, bool left_click) {
++    if (SDL_GetNumGamepadTouchpads(g) < 2) return;
++    static const float speed = [] { const char* e = std::getenv("WIIKIT_TRACKPAD_SPEED"); return e && *e ? std::max(0.0f, (float)std::atof(e)) : 1.0f; }();
++    static std::unordered_map<SDL_JoystickID, Trackpad> pads;
++    Trackpad& r = pads[SDL_GetGamepadID(g)];
++    bool down = false;
++    float x = 0, y = 0, pressure = 0;
++    const auto now = Clock::now();
++    const float dt = r.t == Clock::time_point{} ? 0.0f : std::min(0.1f, std::chrono::duration<float>(now - r.t).count());
++    r.t = now;
++    if (speed > 0 && SDL_GetGamepadTouchpadFinger(g, 1, 0, &down, &x, &y, &pressure) && down) {
++        if (r.was && dt > 0) {
++            const float a = std::min(1.0f, dt / 0.03f);     // a little smoothing: the pad reports faster than a frame
++            r.vx += ((x - r.x) / dt - r.vx) * a;
++            r.vy += ((y - r.y) / dt - r.vy) * a;
++        } else r.vx = r.vy = 0;
++        r.x = x; r.y = y;
++    } else if (dt > 0) {
++        const float k = std::exp(-dt / 0.12f);              // lifted: the flick dies away
++        r.vx *= k; r.vy *= k;
++    }
++    r.was = down;
++    // a swipe across the whole pad in a quarter of a second pushes the stick all the way
++    float px = r.vx * 0.25f * speed, py = -r.vy * 0.25f * speed;
++    if (const float m = std::hypot(px, py); m > 1) { px /= m; py /= m; }
++    if (std::hypot(px, py) < 0.02f) px = py = 0;
++    if (std::hypot(px, py) > std::hypot(s.rx, s.ry)) { s.rx = px; s.ry = py; }
++    // the left pad's click: the D-pad, four ways, by the side of the pad pressed
++    if (left_click && SDL_GetGamepadTouchpadFinger(g, 0, 0, &down, &x, &y, &pressure) && down) {
++        const float dx = x - 0.5f, dy = y - 0.5f;
++        if (std::hypot(dx, dy) > 0.12f)
++            s.buttons |= std::fabs(dx) > std::fabs(dy) ? (dx > 0 ? CL_RIGHT : CL_LEFT) : (dy > 0 ? CL_DOWN : CL_UP);
++    }
++}
++
  ClassicState classic_from_pad(SDL_Gamepad* g) {
      ClassicState s;
      s.connected = true;
@@ -8649,7 +8693,7 @@ index 80d48fd..b14d901 100644
          if (face_by_label) switch (SDL_GetGamepadButtonLabel(g, f.b)) {
              case SDL_GAMEPAD_BUTTON_LABEL_A: case SDL_GAMEPAD_BUTTON_LABEL_CROSS: bit = CL_A; break;
              case SDL_GAMEPAD_BUTTON_LABEL_B: case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE: bit = CL_B; break;
-@@ -1118,10 +5071,15 @@ ClassicState classic_from_pad(SDL_Gamepad* g) {
+@@ -1118,12 +5115,18 @@ ClassicState classic_from_pad(SDL_Gamepad* g) {
      }
      // the triggers are ZL and ZR (the Classic Controller Pro's place for
      // them); L and R, digital on the Pro, report their analog value full
@@ -8666,8 +8710,11 @@ index 80d48fd..b14d901 100644
 +    clicked = click;
      stick(g, SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, s.lx, s.ly);
      stick(g, SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY, s.rx, s.ry);
++    trackpads(g, s, down(SDL_GAMEPAD_BUTTON_TOUCHPAD));
      return s;
-@@ -1156,6 +5114,68 @@ void update_rumble() {
+ }
+ 
+@@ -1156,6 +5159,68 @@ void update_rumble() {
      }
  }
  
@@ -8736,7 +8783,7 @@ index 80d48fd..b14d901 100644
  void update_pad() {
      const bool* ks = SDL_GetKeyboardState(nullptr);
      PadState p;
-@@ -1220,16 +5240,40 @@ void update_pad() {
+@@ -1220,16 +5285,40 @@ void update_pad() {
          hidden = p.pointer;
          if (hidden) SDL_HideCursor(); else SDL_ShowCursor();
      }
@@ -8781,7 +8828,7 @@ index 80d48fd..b14d901 100644
          for (const char* q = script; *q;) {
              char* e;
              double at = std::strtod(q, &e);
-@@ -1239,8 +5283,26 @@ void update_pad() {
+@@ -1239,8 +5328,26 @@ void update_pad() {
                  float x = std::strtof(q + 1, &e), y = std::strtof(e + 1, &e);
                  if (t >= at) { sx = x; sy = y; spointer = true; }
                  q = e;
@@ -8808,7 +8855,7 @@ index 80d48fd..b14d901 100644
                      static const char names[] = "AB12+-HUDLR";
                      static const uint32_t bits[] = {0x0800, 0x0400, 0x0200, 0x0100, 0x0010, 0x1000,
                                                      0x8000, 0x0008, 0x0004, 0x0001, 0x0002};
-@@ -1251,6 +5313,7 @@ void update_pad() {
+@@ -1251,6 +5358,7 @@ void update_pad() {
              }
              while (*q == ' ') ++q;
          }
@@ -8816,7 +8863,7 @@ index 80d48fd..b14d901 100644
          if (spointer && !p.pointer) { p.x = sx; p.y = sy; p.pointer = true; }
      }
      p.buttons |= scripted;
-@@ -1265,6 +5328,7 @@ void update_pad() {
+@@ -1265,6 +5373,7 @@ void update_pad() {
                                                    {0x0008, CL_UP}, {0x0004, CL_DOWN}, {0x0001, CL_LEFT}, {0x0002, CL_RIGHT}};
          for (auto& m : from_remote)
              if (scripted & m[0]) cl |= m[1];
@@ -8824,7 +8871,7 @@ index 80d48fd..b14d901 100644
          ClassicState& k = c[0];
          k.connected = true;
          k.buttons = cl & 0xFFFF;
-@@ -1275,46 +5339,610 @@ void update_pad() {
+@@ -1275,46 +5384,610 @@ void update_pad() {
          k.ry = dir(4) - dir(5);
          if (k.lx && k.ly) { k.lx *= 0.7071f; k.ly *= 0.7071f; }
          if (k.rx && k.ry) { k.rx *= 0.7071f; k.ry *= 0.7071f; }
@@ -9443,7 +9490,7 @@ index 80d48fd..b14d901 100644
      SDL_GL_SwapWindow(win);
  }
  
-@@ -1325,9 +5953,9 @@ void setup() {
+@@ -1325,9 +5998,9 @@ void setup() {
      glPixelStorei(GL_PACK_ALIGNMENT, 1);
  
      glCreateTextures(GL_TEXTURE_2D, 1, &efb_col);
@@ -9455,7 +9502,7 @@ index 80d48fd..b14d901 100644
      for (GLuint t : {efb_col, efb_dep}) {
          glTextureParameteri(t, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
          glTextureParameteri(t, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-@@ -1337,6 +5965,23 @@ void setup() {
+@@ -1337,6 +6010,23 @@ void setup() {
      glNamedFramebufferTexture(efb_fbo, GL_DEPTH_ATTACHMENT, efb_dep, 0);
      if (glCheckNamedFramebufferStatus(efb_fbo, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
          rt_die("video: the EFB framebuffer is incomplete");
@@ -9479,7 +9526,7 @@ index 80d48fd..b14d901 100644
      glCreateFramebuffers(1, &copy_fbo);
      glBindFramebuffer(GL_FRAMEBUFFER, efb_fbo);
      glClearColor(0, 0, 0, 1);
-@@ -1345,18 +5990,24 @@ void setup() {
+@@ -1345,18 +6035,24 @@ void setup() {
  
      glCreateBuffers(1, &vbo);
      const GLbitfield map = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
@@ -9507,7 +9554,7 @@ index 80d48fd..b14d901 100644
      struct A { GLuint loc; int n; GLenum type; bool norm, integer; size_t off; };
      const A attrs[] = {{0, 3, GL_FLOAT, false, false, offsetof(GVtx, pos)},
                         {1, 3, GL_FLOAT, false, false, offsetof(GVtx, nrm)},
-@@ -1379,25 +6030,47 @@ void setup() {
+@@ -1379,25 +6075,47 @@ void setup() {
      }
      glBindVertexArray(vao);
  
@@ -9563,7 +9610,7 @@ index 80d48fd..b14d901 100644
  
  VideoPerf g_vperf;
  bool g_vperf_on = std::getenv("WIIKIT_PERF") != nullptr;
-@@ -1412,7 +6085,7 @@ bool video_submit(std::vector<uint8_t>& rec, int frames, int wait_ms) {
+@@ -1412,7 +6130,7 @@ bool video_submit(std::vector<uint8_t>& rec, int frames, int wait_ms) {
      bool ok = true;
      if (wait_ms < 0) q_space.wait(lk, room);
      else ok = q_space.wait_for(lk, std::chrono::milliseconds(wait_ms), room);
@@ -9572,7 +9619,7 @@ index 80d48fd..b14d901 100644
      if (!ok) return false;
      q.push_back(Chunk{std::move(rec), frames});
      q_frames += frames;
-@@ -1454,15 +6127,19 @@ bool video_efb_read(std::vector<uint32_t>& argb, std::vector<uint32_t>& z) {
+@@ -1454,15 +6172,19 @@ bool video_efb_read(std::vector<uint32_t>& argb, std::vector<uint32_t>& z) {
  }
  
  bool video_copy_read(uint32_t addr, int w, int h, std::vector<uint8_t>& rgba) {
@@ -9596,7 +9643,7 @@ index 80d48fd..b14d901 100644
      }
      if (wake) SDL_SignalSemaphore(wake);
      while (!rb_ready) {                              // taking interrupts meanwhile, as video_efb_read
-@@ -1482,6 +6159,7 @@ std::atomic<bool> want_relative{false};
+@@ -1482,6 +6204,7 @@ std::atomic<bool> want_relative{false};
  std::mutex motion_mx;
  float motion_x = 0, motion_y = 0;
  void video_set_relative_mouse(bool on) { want_relative = on; }
@@ -9604,7 +9651,7 @@ index 80d48fd..b14d901 100644
  void video_take_mouse_motion(float& dx, float& dy) {
      std::lock_guard<std::mutex> lk(motion_mx);
      dx = motion_x; dy = motion_y;
-@@ -1504,6 +6182,99 @@ void video_retrace() {
+@@ -1504,8 +6227,104 @@ void video_retrace() {
      if (wake) SDL_SignalSemaphore(wake);
  }
  
@@ -9703,8 +9750,13 @@ index 80d48fd..b14d901 100644
 +
  // ---- the window --------------------------------------------------------------------------------
  void video_run(const char* title) {
++    // SDL's own driver for Steam Controllers (both of Valve's, the 2026 one from SDL 3.4): without Steam, by its
++    // receiver, a cable or Bluetooth. Under Steam, Steam has the pad and shows the game an Xbox pad instead.
++    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_STEAM, "1");
      if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) rt_die("video: SDL_Init: %s", SDL_GetError());
-@@ -1519,14 +6290,46 @@ void video_run(const char* title) {
+     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 5);
+@@ -1519,14 +6338,46 @@ void video_run(const char* title) {
      int w0 = opt.window_w ? opt.window_w : (opt.widescreen ? 1280 : 960), h0 = opt.window_h ? opt.window_h : 720;
      SDL_WindowFlags wflags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
      if (opt.fullscreen) wflags |= SDL_WINDOW_FULLSCREEN;
@@ -9752,7 +9804,7 @@ index 80d48fd..b14d901 100644
      if (debug) {
          glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
          glDebugMessageCallback(gl_debug, nullptr);
-@@ -1540,21 +6343,60 @@ void video_run(const char* title) {
+@@ -1540,21 +6391,60 @@ void video_run(const char* title) {
          SDL_GetWindowSizeInPixels(win, &ww, &wh);
          float aspect = opt.widescreen ? 16.0f / 9 : 4.0f / 3;
          float sh = std::min((float)wh, (float)ww / aspect);
@@ -9816,7 +9868,7 @@ index 80d48fd..b14d901 100644
              if (e.type == SDL_EVENT_GAMEPAD_REMOVED) pad_removed(e.gdevice.which);
              // F11 or Alt+Enter: fullscreen and back
              if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat &&
-@@ -1562,13 +6404,48 @@ void video_run(const char* title) {
+@@ -1562,13 +6452,48 @@ void video_run(const char* title) {
                   ((e.key.scancode == SDL_SCANCODE_RETURN || e.key.scancode == SDL_SCANCODE_KP_ENTER) &&
                    (e.key.mod & SDL_KMOD_ALT))))
                  SDL_SetWindowFullscreen(win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN));
@@ -9869,7 +9921,7 @@ index 80d48fd..b14d901 100644
                  const SDL_MessageBoxButtonData buttons[] = {
                      {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Resume"},
                      {0, 1, "Quit"}};
-@@ -1579,20 +6456,42 @@ void video_run(const char* title) {
+@@ -1579,20 +6504,42 @@ void video_run(const char* title) {
                  if (SDL_ShowMessageBox(&box, &choice) && choice == 1) quit = true;
              }
          }
@@ -9913,7 +9965,7 @@ index 80d48fd..b14d901 100644
              if (rel != SDL_GetWindowRelativeMouseMode(win)) SDL_SetWindowRelativeMouseMode(win, rel);
              float dx = 0, dy = 0;
              SDL_GetRelativeMouseState(&dx, &dy);
-@@ -1604,21 +6503,69 @@ void video_run(const char* title) {
+@@ -1604,21 +6551,69 @@ void video_run(const char* title) {
          if (now - t_title >= std::chrono::seconds(1)) {
              double s = std::chrono::duration<double>(now - t_title).count();
              char buf[256];
@@ -9990,7 +10042,7 @@ index 80d48fd..b14d901 100644
              Chunk c;
              {
                  std::lock_guard<std::mutex> lk(qmx);
-@@ -1626,28 +6573,83 @@ void video_run(const char* title) {
+@@ -1626,28 +6621,83 @@ void video_run(const char* title) {
                  c = std::move(q.front());
                  q.pop_front();
              }

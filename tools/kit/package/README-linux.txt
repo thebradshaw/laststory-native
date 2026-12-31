@@ -133,6 +133,9 @@ All of these are in SETUP, under Settings. They are kept in settings.txt:
                  100 as on the disc, 0 hides it.
   BATTLESTART=70 size of the BATTLE START label over the button, in percent:
                  100 as on the disc.
+  TRACKPAD=1     for a Steam Controller (Valve's, 2026): the right trackpad
+                 turns the camera as a mouse would, the left one pressed is
+                 the D-pad. 0.5 slower, 2 faster, 0 leaves the trackpads alone.
   SAVE_PAD=off   buttons on the controller that save a state when held together,
   LOAD_PAD=off   and that load it, such as back+rightshoulder. SETUP writes
                  them for you.
