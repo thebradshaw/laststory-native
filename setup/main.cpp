@@ -444,7 +444,7 @@ std::vector<Item> menu() {
     std::vector<Item> m;
     if (ready()) m.push_back({"Play", "To the title screen", [] { left_at = 0; turn(Leaving); }});
     else if (game_ready()) m.push_back({"Build the game", "From your unpacked disc. A few minutes, once", start_build});
-    else m.push_back({"Choose your disc", "The Last Story, USA", [] { turn(Disc); }});
+    else m.push_back({"Choose your disc", "The Last Story, USA or Europe", [] { turn(Disc); }});
     m.push_back({"Settings", "Picture, effects, controls", [] { settings.load(); turn(Options); }});
     if (game_ready()) {
         m.push_back({"Japanese voices", undub_ready() ? (settings.get("UNDUB") == "1" ? "Ready, switched on" : "Ready, switched off") : "Needs the undub patch",
@@ -638,9 +638,9 @@ void draw_page() {
         write(Serif, 78, "SETUP", 640, 396, kInk, Mid, 1, 5);
         push(640, 512, "PUSH");
 #ifdef _WIN32
-        write(Sans, 14, "An unofficial PC port. It needs your own USA disc.", 640, 640, kGrey);
+        write(Sans, 14, "An unofficial PC port. It needs your own USA or European disc.", 640, 640, kGrey);
 #else
-        write(Sans, 14, "An unofficial port. It needs your own USA disc. Linux and Steam Deck version: experimental.", 640, 640, kGrey);
+        write(Sans, 14, "An unofficial port. It needs your own USA or European disc. Linux and Steam Deck version: experimental.", 640, 640, kGrey);
 #endif
         write(Sans, 14, hd_ready() ? "HD textures (Beta) by Matrix2525 (The Last Story HD GUI+)" : "HD texture support (Beta) made with The Last Story HD GUI+ by Matrix2525", 640, 664, kGrey);
         spot(0, 0, 1280, 720, 0);
@@ -717,7 +717,7 @@ void draw_page() {
         }
         paragraph(20, d ? "Choose the image of your own The Last Story disc, or drop it on this window."
                         : "Unpack the undub patch v1.2, then choose its folder, or drop it on this window.", 640, 452, 640, 29, kInk);
-        paragraph(15, d ? "USA version, as a .wbfs, .iso or .rvz file. It is unpacked once, into about 5 GB next to this program. Your file is not changed."
+        paragraph(15, d ? "USA or European version, as a .wbfs, .iso or .rvz file. It is unpacked once, into about 5 GB next to this program. Your file is not changed."
                         : "The folder has \"PatchIt!\" and \"data\" in it. This takes about 2.5 GB. English stays one switch away.", 640, 526, 640, 22, kGrey);
         spot(400, 220, 480, 330, 0);
         button("A", "Enter", d ? "Choose file" : "Choose folder", hx, hy, Yes);

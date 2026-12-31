@@ -18,6 +18,7 @@ void notice_paint(const std::string& text, int window_h, int& w, int& h, std::ve
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <set>
 #include <unordered_map>
@@ -478,7 +479,7 @@ void d2a_place(PPCContext& c) {
     for (int i = 0; i < 4; ++i) st32(out + 4 * i, std::bit_cast<uint32_t>(to[i]));
 }
 // TLS_BATTLESTART=0 to 100: the size, in percent, of the action prompt's label where it is a long one,
-// BATTLE START or BATTLE RESUME (default 70; the game writes them as large as SAVE or OPEN)
+// BATTLE START or BATTLE RESUME, in any language (default 70; the game writes them as large as SAVE or OPEN)
 const int battle_percent = [] { const char* e = std::getenv("TLS_BATTLESTART"); return e && *e ? std::clamp(std::atoi(e), 0, 100) : 70; }();
 PPCFunc o_text;
 bool text_is(uint32_t at, const char* s) {               // the game's text is UTF-16
@@ -495,8 +496,15 @@ void text_draw(PPCContext& c) {
         for (uint32_t i = 0; i < 60; ++i) { const uint32_t ch = ld16(str + 2 * i); if (!ch) break; a += ch < 127 ? (char)ch : '?'; }
         if (seen.insert(a).second) rt_log("text: frame %u at %08X \"%s\"", g_update, str, a.c_str());
     }
-    // (the label is centred by its caller, which sets where it starts: these are the widths, in letter widths)
-    const float width = !str || ld16(str) != 'B' ? 0 : text_is(str, "BATTLE START") ? 9.33f : text_is(str, "BATTLE RESUME") ? 10.3f : 0;
+    // (the label is centred by its caller, which sets where it starts: the width, in letter widths, about 0.78
+    // a capital; BATTLE START is 9.33)
+    static const char* const labels[] = {"BATTLE START", "BATTLE RESUME", "RESUME BATTLE",       // English, Japanese
+                                         "KAMPF BEGINNEN", "KAMPF FORTSETZEN", "COMBATTRE", "REPRENDRE LE COMBAT",
+                                         "COMENZAR COMBATE", "CONTINUAR COMBATE", "COMBATTI!", "RIPRENDI LA BATTAGLIA"};
+    float width = 0;
+    if (str && ld16(str) >= 'B' && ld16(str) <= 'R')
+        for (const char* l : labels)
+            if (text_is(str, l)) { width = std::strlen(l) * 0.7775f; break; }
     if (!width || battle_percent == 100) { o_text(c); return; }
     const float k = battle_percent / 100.0f;
     const uint32_t at[] = {0x14, 0x18, 0x1C, 0x20, 0x64, 0x68};   // x, y (its top), letter width and height, the shadow
@@ -893,14 +901,33 @@ void compress_copy(PPCContext& c) {                   // (src, dst, w, h)
     g_t_cmpr += now_us() - t0;
 }
 
+// The game's language: an index into its suffixes "_jp _en _de _fr _es _it" (80731460), at -0x6800(r13).
+// main sets it from the console's (SCGetLanguage, 8047A534), but the American program turns Japanese into
+// English there; the text of all six is on the disc. TLS_LANGUAGE=ja|en|de|fr|es|it chooses it (SETUP's
+// Game language, which also gives wiiboot --language for the HOME menu and the console's own messages).
+constexpr uint32_t kLanguage = 0x8087EEC0;
+const int language_env = [] {
+    static const char* codes[] = {"ja", "en", "de", "fr", "es", "it"};
+    if (const char* e = std::getenv("TLS_LANGUAGE"))
+        for (int i = 0; i < 6; ++i) if (!std::strcmp(e, codes[i])) return i;
+    return -1;
+}();
+int language() { const uint32_t l = ld32(kLanguage); return l < 6 ? (int)l : 1; }
+PPCFunc o_language;
+void language_set(PPCContext& c) {
+    if (language_env >= 0) c.r[3] = (uint32_t)language_env;
+    o_language(c);
+    rt_log("tls: game language %d", language());
+}
+
 // The HOME menu, made for a PC: its "Wii Menu" button (which wiikit takes
-// as leaving) reads "Exit Game", and its question "Return to your desktop?". The
+// as leaving) reads "Exit Game", and its question "Return to your desktop?", in each language. The
 // menu's font only has the glyphs its own messages use (no E, C or Q,
-// for one), hence the wording. The menu's files are loaded by HBMRsoCreate (HBMDataInfo: +0 the layout
-// archive, U8; +8 the messages, UTF-16 CSV), and the menu keeps pointing
-// into them: both are rewritten in place once it returns, the text at the
-// same length.
-const uint8_t kExitLabel[] = {
+// for one), hence the wording (and the Japanese question is left as it is: its font lacks the kana).
+// The menu's files are loaded by HBMRsoCreate (HBMDataInfo: +0 the layout
+// archive, U8, one for each language; +8 the messages, UTF-16 CSV, all languages in one), and the menu keeps
+// pointing into them: both are rewritten in place once it returns, the text at the same length.
+const uint8_t kExitLabel[6][240 * 64 / 2] = {
 #include "hbm-exit-label.inc"
 };
 PPCFunc o_hbm_create;
@@ -929,25 +956,35 @@ void hbm_label(uint32_t arc) {
     auto at = [tpl](uint32_t v) { return v >= 0x80000000u ? v : tpl + v; };
     uint32_t img = at(ld32(at(ld32(tpl + 8))));                   // the first image's header
     uint32_t data = at(ld32(img + 8));
-    if (ld16(img) != 64 || ld16(img + 2) != 240 || ld32(img + 4) != 0 || data + sizeof kExitLabel > tpl + size) return;
-    std::memcpy(host(data), kExitLabel, sizeof kExitLabel);
-    rt_log("tls: HOME menu: \"Wii Menu\" now reads \"Exit Game\"");
+    const uint8_t* label = kExitLabel[language()];
+    if (ld16(img) != 64 || ld16(img + 2) != 240 || ld32(img + 4) != 0 || data + sizeof kExitLabel[0] > tpl + size) return;
+    std::memcpy(host(data), label, sizeof kExitLabel[0]);
+    rt_log("tls: HOME menu: \"Wii Menu\" now reads \"Exit Game\" (language %d)", language());
 }
 
 void hbm_text(uint32_t csv, uint32_t span) {
-    static const char16_t from[] = u"Return to the Wii Menu?\r\n(Anything not saved will be lost.)",
-                          to[] = u"Return to your desktop?\r\n(Anything not saved will be lost.)";
-    static_assert(sizeof from == sizeof to, "the CSV is rewritten in place");
-    constexpr uint32_t n = sizeof from / 2 - 1;
+    // (each the same length as what it replaces: the shorter ones are made up with spaces, half before)
+    static const std::pair<std::u16string_view, std::u16string_view> swaps[] = {
+        {u"Return to the Wii Menu?", u"Return to your desktop?"},
+        {u"Zur\u00FCck zum Wii-Men\u00FC?", u"Zur\u00FCck zum Desktop?"},
+        {u"Voulez-vous retourner au menu Wii?", u"Voulez-vous retourner au bureau?"},
+        {u"\u00BFDeseas volver al men\u00FA de Wii?", u"\u00BFDeseas volver al escritorio?"},
+        {u"Vuoi tornare al menu Wii?", u"Vuoi tornare al desktop?"},
+    };
     int done = 0;
-    for (uint32_t at = csv; at + n * 2 <= csv + span; at += 2) {
-        uint32_t k = 0;
-        while (k < n && ld16(at + k * 2) == from[k]) ++k;
-        if (k < n) continue;
-        for (k = 0; k < n; ++k) st16(at + k * 2, to[k]);
-        ++done;
+    for (const auto& [from, to] : swaps) {
+        std::u16string put(from.size(), u' ');
+        put.replace((from.size() - to.size()) / 2, to.size(), to);
+        const uint32_t n = (uint32_t)from.size();
+        for (uint32_t at = csv; at + n * 2 <= csv + span; at += 2) {
+            uint32_t k = 0;
+            while (k < n && ld16(at + k * 2) == from[k]) ++k;
+            if (k < n) continue;
+            for (k = 0; k < n; ++k) st16(at + k * 2, put[k]);
+            ++done;
+        }
     }
-    if (done) rt_log("tls: HOME menu: its question now reads \"Return to your desktop?\" (%d)", done);
+    if (done) rt_log("tls: HOME menu: its question now asks about the desktop (%d)", done);
 }
 
 void hbm_create(PPCContext& c) {
@@ -1209,6 +1246,7 @@ void install() {
             }
             o_texmtx(c);
         });
+    o_language = ppc_hook("Language_Set", language_set);
     o_hbm_create = ppc_hook("HBMRsoCreate", hbm_create);
     o_loading = ppc_hook("LoadingIcon_Show", loading_show);
     if (!std::getenv("TLS_RESET_QUITS")) ppc_hook("OSRestart", restart);
