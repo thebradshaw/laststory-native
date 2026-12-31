@@ -1,0 +1,113 @@
+diff --git a/runtime/video.cpp b/runtime/video.cpp
+--- a/runtime/video.cpp
++++ b/runtime/video.cpp
+@@ -178,7 +178,7 @@
+ uint8_t* vbo_ptr = nullptr;
+ GLsync vbo_fence[4] = {};
+ constexpr size_t VBO_QUARTER = VBO_CAP / 4;
+-PSUniforms ps_last;
++const PSUniforms* ps_last = nullptr;
+ bool ps_valid = false;
+ // The uniform blocks: a ring mapped once, as the vertex buffer, each draw's
+ // blocks written where the GPU is done and bound there (glBufferSubData
+@@ -223,8 +223,6 @@
+     if (unit_tex[m] != tex) { glBindTextureUnit(m, tex); unit_tex[m] = tex; }
+     if (unit_smp[m] != smp) { glBindSampler(m, smp); unit_smp[m] = smp; }
+ }
+-uint32_t sampler_mode[8][2];
+-bool sampler_set[8];
+
+ struct Tex { GLuint name = 0; int w = 0, h = 0, levels = 0; bool own = false; int hd = -1; };   // own: the port's own picture; hd: its picture in the HD pack
+ std::deque<std::pair<uint64_t, TexJobShare*>> tex_jobs;      // textures the helpers decoded, by the frame they came in
+@@ -1969,6 +1967,8 @@
+     return used;
+ }
+
++#include "materials.inc"
++
+ void set_ps_uniforms() {
+     PSUniforms u{};
+     std::memcpy(u.reg, tev_reg, sizeof u.reg);
+@@ -1981,8 +1981,8 @@
+         const int off = (m & 3) + (m >= 4 ? 0x20 : 0);
+         u.lodBias[m / 4][m % 4] = (float)(int8_t)(bp[0x80 + off] >> 9 & 0xFF) / 32.0f;
+         uint32_t img0 = bp[0x88 + off];
+-        u.texdim[m][0] = 1.0f / (float)(((img0 & 0x3FF) + 1) * 128);
+-        u.texdim[m][1] = 1.0f / (float)(((img0 >> 10 & 0x3FF) + 1) * 128);
++        u.texdim[m][0] = ps_reciprocal[img0 & 0x3FF];
++        u.texdim[m][1] = ps_reciprocal[img0 >> 10 & 0x3FF];
+         u.texdim[m][2] = (float)(((bp[0x30 + 2 * m] & 0xFFFF) + 1) * 128);
+         u.texdim[m][3] = (float)(((bp[0x31 + 2 * m] & 0xFFFF) + 1) * 128);
+     }
+@@ -2030,17 +2030,15 @@
+         for (int i = 0; i < 6; ++i) t += " im" + std::to_string(i) + "(" + std::to_string(u.indmtx[i][0]) + "," + std::to_string(u.indmtx[i][1]) + "," + std::to_string(u.indmtx[i][2]) + "," + std::to_string(u.indmtx[i][3]) + ")";
+         rt_log("%s", t.c_str());
+     }
+-    if (ps_valid && ps_epoch == ubo_epoch && !std::memcmp(&u, &ps_last, sizeof u)) return;
++    if (ps_valid && ps_epoch == ubo_epoch && !std::memcmp(&u, ps_last, sizeof u)) return;
++    const auto& slot = material_block(u);
++    tls_gles_bind_uniform(1, ubo_ring, slot.offset, sizeof u);
++    ps_last = &slot.value;
+     ps_epoch = ubo_epoch;
+-    tls_gles_bind_uniform(1, ubo_ring, ubo_put(&u, sizeof u), sizeof u);
+-    ps_last = u;
+     ps_valid = true;
+ }
+
+ void bind_textures() {
+-    static const GLint wrap[4] = {GL_CLAMP_TO_EDGE, GL_REPEAT, GL_MIRRORED_REPEAT, GL_REPEAT};
+-    static const GLint minf[8] = {GL_NEAREST, GL_NEAREST_MIPMAP_NEAREST, GL_NEAREST_MIPMAP_LINEAR, GL_NEAREST,
+-                                  GL_LINEAR, GL_LINEAR_MIPMAP_NEAREST, GL_LINEAR_MIPMAP_LINEAR, GL_LINEAR};
+     uint32_t used = used_maps();
+     for (int m = 0; m < 8; ++m) {
+         if (!(used >> m & 1)) continue;
+@@ -2085,26 +2083,7 @@
+         }
+         int off = (m & 3) + (m >= 4 ? 0x20 : 0);
+         uint32_t m0 = bp[0x80 + off], m1 = bp[0x84 + off];
+-        if (!sampler_set[m] || sampler_mode[m][0] != m0 || sampler_mode[m][1] != m1) {
+-            GLuint s = samplers[m];
+-            glSamplerParameteri(s, GL_TEXTURE_WRAP_S, wrap[m0 & 3]);
+-            glSamplerParameteri(s, GL_TEXTURE_WRAP_T, wrap[m0 >> 2 & 3]);
+-            glSamplerParameteri(s, GL_TEXTURE_MAG_FILTER, (m0 >> 4 & 1) ? GL_LINEAR : GL_NEAREST);
+-            glSamplerParameteri(s, GL_TEXTURE_MIN_FILTER, minf[m0 >> 5 & 7]);
+-            glSamplerParameterf(s, GL_TEXTURE_MIN_LOD, (float)(m1 & 0xFF) / 16.0f);
+-            glSamplerParameterf(s, GL_TEXTURE_MAX_LOD, (float)(m1 >> 8 & 0xFF) / 16.0f);
+-            if (!hd_names.empty()) {               // the same for its HD picture, which has all its smaller levels
+-                s = hd_samplers[m];
+-                glSamplerParameteri(s, GL_TEXTURE_WRAP_S, wrap[m0 & 3]);
+-                glSamplerParameteri(s, GL_TEXTURE_WRAP_T, wrap[m0 >> 2 & 3]);
+-                glSamplerParameteri(s, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+-                glSamplerParameteri(s, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+-            }
+-            sampler_mode[m][0] = m0;
+-            sampler_mode[m][1] = m1;
+-            sampler_set[m] = true;
+-        }
+-        bind_unit(m, name, own ? own_sampler : hd ? hd_samplers[m] : samplers[m]);
++        bind_unit(m, name, own ? own_sampler : material_sampler(m, hd, m0, m1));
+     }
+ }
+
+@@ -3710,11 +3689,11 @@
+     { ProfScope prof_t_(PR_TEX, prof_draw); bind_textures(); }
+     if (area_hit)                                              // WIIKIT_AREADUMP=file: all it is drawn with
+         if (static FILE* f = [] { const char* e = std::getenv("WIIKIT_AREADUMP"); return e ? std::fopen(e, "wb") : nullptr; }(); f) {
+-            const uint32_t h[8] = {0xA4EAD0D0, (uint32_t)cnt.frames, mid_mode, n, XA_WORDS, XB_WORDS, sizeof ps_last, sizeof(GVtx)};
++            const uint32_t h[8] = {0xA4EAD0D0, (uint32_t)cnt.frames, mid_mode, n, XA_WORDS, XB_WORDS, sizeof *ps_last, sizeof(GVtx)};
+             std::fwrite(h, 4, 8, f);
+             std::fwrite(xa_last, 4, XA_WORDS, f);
+             std::fwrite(xb_last, 4, XB_WORDS, f);
+-            std::fwrite(&ps_last, 1, sizeof ps_last, f);
++            std::fwrite(ps_last, 1, sizeof *ps_last, f);
+             std::fwrite(map_src, 8, 8, f);
+             std::fwrite(unit_tex, 4, 8, f);
+             std::fwrite(vtx, sizeof(GVtx), n, f);
+@@ -6675,6 +6654,7 @@
+     glCreateSamplers(8, samplers);
+     glCreateSamplers(1, &own_sampler);
+     glCreateSamplers(8, hd_samplers);
++    material_setup();
+     if (hdtex_count()) {
+         hd_names.assign((size_t)hdtex_count(), 0);
+         hd_last.assign(hd_names.size(), 0);

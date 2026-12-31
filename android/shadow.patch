@@ -1,0 +1,111 @@
+--- a/runtime/video.cpp
++++ b/runtime/video.cpp
+@@ -296,6 +296,7 @@
+ // (vbo_seq: the quarter of the vertex ring its vertices went into, counted from 1 on; 0: not uploaded)
+ struct DrawRec { uint64_t key, loose; const uint8_t* vtx; size_t vtx_len; uint64_t vbo_seq; GLint base; uint32_t counts_at; uint32_t view; uint64_t rows; uint32_t owner{}, order{}, loose_order{};
+     uint8_t kind{}, primitive{};
++    bool shadow_source{};
+     uint64_t skin_key{}, spatial{};
+     uint32_t actor{}, tag_start{}, vertices{};
+ };
+@@ -500,21 +501,24 @@
+         }
+         return travel2>1.e-6f && radius2<=.04f && residual2<=.0025f;
+     }
+-    void decide(const float* v0, const float* v1) {
++    bool jump(const float* v0, const float* v1, float* delta) const {
+         auto depth = [](const float* v, const float* x) {
+             return -(v[8]*x[0]+v[9]*x[1]+v[10]*x[2]+v[11]);
+         };
+         const float z = std::min(depth(v0,last.xyz), depth(v1,now.xyz));
+         float d2 = 0;
+         for (int i=0; i<3; ++i) {
+-            step[i] = now.xyz[i] - last.xyz[i];
+-            d2 += step[i]*step[i];
++            delta[i] = now.xyz[i] - last.xyz[i];
++            d2 += delta[i]*delta[i];
+         }
+         // A bone's matrix translation includes its offset from the bind
+         // origin. It can jump by metres without the joint moving at all.
+         // Keep 0.32's model teleport limit, with no per-bone exceptions.
+         const float limit = std::max(.6f,.35f*z);
+-        snap = !(std::isfinite(z) && std::isfinite(d2) && d2 <= limit*limit);
++        return !(std::isfinite(z) && std::isfinite(d2) && d2 <= limit*limit);
++    }
++    void decide(const float* v0, const float* v1) {
++        snap = jump(v0, v1, step);
+         checked = true;
+     }
+ };
+@@ -1293,6 +1297,7 @@
+ }
+ #endif
+
++static void shadow_copy(uint32_t dest, bool screen);
+ void ghost_pass();
+ void efb_copy(uint32_t v) {
+     ProfScope prof_(PR_COPY);
+@@ -1317,6 +1322,8 @@
+     int x = (int)(bp[0x49] & 0x3FF), y = (int)(bp[0x49] >> 10 & 0x3FF);
+     int w = (int)(bp[0x4A] & 0x3FF) + 1, h = (int)(bp[0x4A] >> 10 & 0x3FF) + 1;
+     uint32_t dest = (bp[0x4B] & 0xFFFFFF) << 5;
++    if (!mid_mode && opt.interpolate && tls_refine_motion && tls_shadow_motion)
++        shadow_copy(dest, v & (1u << 14));
+     glDisable(GL_SCISSOR_TEST);
+     if (efb_dumping() && !mid_mode) {
+         char tag[64];
+@@ -2972,6 +2979,7 @@
+
+ #include "weapon_draw.inc"
+ #include "motion_draw.inc"
++#include "shadow.inc"
+
+ // A VC_DRAW's pieces (each n, then n vertices), drawn with one call.
+ // n: the vertices of all of them (counted by gx.cpp: a walk through the pieces to add them up was
+@@ -3023,7 +3031,11 @@
+         loose = mix64(prim, vflags);
+         const uint32_t used = used_maps();
+         for (int m = 0; m < 8; ++m)
+-            if (used >> m & 1) loose = mix64(loose, map_src[m] + (uint64_t)m * 0x9E37);
++            if (used >> m & 1) {
++                loose = mix64(loose, map_src[m] + (uint64_t)m * 0x9E37);
++                if ((map_src[m] >> 32) && !mid_mode && tls_refine_motion && tls_shadow_motion)
++                    shadow_sample(uint32_t(map_src[m]), xf[0x1026] == 0);
++            }
+         if (n) loose = mix64(loose, reinterpret_cast<const GVtx*>(vtx)->mtx[0]);
+         loose = mix64(loose, (uint64_t)n << 32 | npieces);
+         // the exact kind: also where its first and last vertices are (a
+@@ -3067,9 +3079,12 @@
+             // them; matched by kind they doubled up (two lines of a name's letters)
+             ++ist.draws;
+             lerp_xf = mid_matrices(nullptr);
+-            // (shadow casters too, drawn from the light: the real frame's poses, as the ground
+-            // that reads the shadow image uses the real frame's light)
+-            std::memcpy(const_cast<uint32_t*>(lerp_xf), xf_real, XI_POS * 4);
++            // Leave the HUD and every unverified offscreen draw on the real pose.
++            auto* out = const_cast<uint32_t*>(lerp_xf);
++            std::memcpy(out, xf_real, XI_POS * 4);
++            if (tls_refine_motion && tls_shadow_motion && mid_t == .5f && own && n &&
++                own->shadow_source && own->vtx == pieces && own->rows == draw_rows)
++                shadow_midpoint(out);
+         } else {
+             ++ist.draws;
+             // every vertex's position matrix loaded by name: already halfway (VC_XF), no matching
+@@ -5463,6 +5478,7 @@
+     fr_cur.segs.clear();
+     fr_cur.counts.clear();
+     fr_cur.draws.clear();
++    shadow_reset();
+     spatial_tags.clear();
+     spatial_meshes.clear();
+     spatial_shared.clear();
+@@ -7147,6 +7163,9 @@
+                 rt_log("poses: %llu groups, %llu jumps, %llu blended, %llu affine, %llu carried",
+                        pose_counts.groups, pose_counts.jumps, pose_counts.blended,
+                        pose_counts.affine, pose_counts.carried);
++            if (tls_refine_motion && tls_shadow_motion)
++                rt_log("shadows: %llu offscreen, %llu owned, %llu paired, %llu blended",
++                       shadow_counts.offscreen, shadow_counts.owned, shadow_counts.paired, shadow_counts.blended);
+             if (tls_refine_motion)
+                 rt_log("scenery: %llu centres, %llu arrivals, %llu jumps",
+                        scenery_counts.centres, scenery_counts.arrivals, scenery_counts.jumps);

@@ -1,0 +1,457 @@
+--- a/runtime/video.cpp
++++ b/runtime/video.cpp
+@@ -42,6 +42,7 @@
+ #include "motion.h"
+ #include "motion_guard.h"
+ #include "weapon_record.h"
++#include "shadow_capture.h"
+ #include "motion_shared.h"
+ #include <stdexcept>
+ #include "rt.h"
+@@ -297,6 +298,9 @@
+ struct DrawRec { uint64_t key, loose; const uint8_t* vtx; size_t vtx_len; uint64_t vbo_seq; GLint base; uint32_t counts_at; uint32_t view; uint64_t rows; uint32_t owner{}, order{}, loose_order{};
+     uint8_t kind{}, primitive{};
+     bool shadow_source{};
++    uint8_t light_slot{}, shadow_textures{};
++    uint32_t shadow_slot{};
++    uint64_t motion_id{};
+     uint64_t skin_key{}, spatial{};
+     uint32_t actor{}, tag_start{}, vertices{};
+ };
+@@ -307,6 +311,10 @@
+ struct SegPos { size_t seg; const uint8_t* at; };
+ struct FrameRec { std::vector<Seg> segs; std::vector<DrawRec> draws; std::vector<uint32_t> xfs, counts; std::vector<SegPos> copies; };
+ FrameRec fr_prev, fr_cur;
++static struct {
++    unsigned long long normals{}, meshes{}, views{}, lights{}, additive{}, attachments{}, skin_shadows{};
++} smooth_stats;
++
+ TlsDrawMap<std::vector<uint32_t>> prev_by_key, prev_by_loose, prev_skin;
+ TlsDrawMap<uint32_t> cur_n_key, cur_n_loose;
+ std::unordered_map<uint32_t, int> tex_ups, tex_ups_cur;          // texture uploads in the frame, by id   // how many of each kind the current frame draws
+@@ -434,6 +442,7 @@
+     Bone single_rigid{};  // consensus of position loads, never normal loads
+     bool attachment_checked = false, attachment_ok = false, was_attached = false;
+     bool attached(const float* prev_eye, const float* cur_eye);
++    bool attachment_valid(const float* prev_eye, const float* cur_eye) const;
+     TlsRoot last{}, now{};
+     float step[3]{};
+     bool seen = false, conflict = false, checked = false, snap = false;
+@@ -1298,6 +1307,7 @@
+ #endif
+
+ static void shadow_copy(uint32_t dest, bool screen);
++static void shadow_receiver_copy(uint32_t v);
+ void ghost_pass();
+ void efb_copy(uint32_t v) {
+     ProfScope prof_(PR_COPY);
+@@ -1322,8 +1332,10 @@
+     int x = (int)(bp[0x49] & 0x3FF), y = (int)(bp[0x49] >> 10 & 0x3FF);
+     int w = (int)(bp[0x4A] & 0x3FF) + 1, h = (int)(bp[0x4A] >> 10 & 0x3FF) + 1;
+     uint32_t dest = (bp[0x4B] & 0xFFFFFF) << 5;
+-    if (!mid_mode && opt.interpolate && tls_refine_motion && tls_shadow_motion)
++    if (!mid_mode && opt.interpolate && tls_refine_motion && tls_shadow_motion) {
+         shadow_copy(dest, v & (1u << 14));
++        shadow_receiver_copy(v);
++    }
+     glDisable(GL_SCISSOR_TEST);
+     if (efb_dumping() && !mid_mode) {
+         char tag[64];
+@@ -2359,6 +2371,12 @@
+ bool TlsPose::attached(const float* prev_eye, const float* cur_eye) {
+     if (attachment_checked) return attachment_ok;
+     attachment_checked = true;
++    return attachment_ok = attachment_valid(prev_eye,cur_eye);
++}
++
++// A light pass may precede the actual camera. Query the same test without
++// updating the perspective pass's cached attachment history.
++bool TlsPose::attachment_valid(const float* prev_eye, const float* cur_eye) const {
+     const auto& b = single_rigid;
+     if (indexed || last_indexed || !last.model || last.model != now.model ||
+         !seen || conflict || !b.paired || !b.seen || b.conflict) return false;
+@@ -2409,9 +2427,8 @@
+         return m[0]*(m[5]*m[10]-m[6]*m[9]) - m[1]*(m[4]*m[10]-m[6]*m[8]) +
+                m[2]*(m[4]*m[9]-m[5]*m[8]);
+     };
+-    attachment_ok = radius2 <= 36.f && error2 <= 4.e-6f && turn > 0.f &&
+-                    determinant(object[0])*determinant(object[1]) > 0.f;
+-    return attachment_ok;
++    return radius2 <= 36.f && error2 <= 4.e-6f && turn > 0.f &&
++           determinant(object[0])*determinant(object[1]) > 0.f;
+ }
+
+ // The camera's move between the two frames, from the scenery: for each
+@@ -2698,7 +2715,17 @@
+     if (!(xf[0x1009] & 3) || !((xf[0x100E] | xf[0x100F] | xf[0x1010] | xf[0x1011]) & 2))
+         return src;
+     const uint64_t rows = draw_rows & row_named & row_prev_ok;
+-    if (!rows || draw_rows == ~0ull || std::popcount(draw_rows) <= 3) return src;
++    if (!rows || draw_rows == ~0ull) return src;
++    if (std::popcount(draw_rows) <= 3) {
++        // A single indexed joint can arrive in a separate material draw.
++        // Apply the same normal check as a batch, but never repurpose an
++        // authored basis or a rigid shape's companion direction matrix.
++        const unsigned r = std::countr_zero(rows);
++        if (!tls_smooth49 || r >= 30 || r%3 || draw_rows != (7ull << r) ||
++            rows != draw_rows || !row_tag[r] || (row_tag[r]&3)) return src;
++        for (unsigned j=r+1; j<r+3; ++j)
++            if (row_tag[j]!=row_tag[r] || row_owner[j]!=row_owner[r]) return src;
++    }
+     const uint32_t* out = src;
+     for (unsigned row = 0; row < 30; row += 3) {
+         if (((rows >> row) & 7) != 7) continue;
+@@ -2730,6 +2757,7 @@
+         for (int i = 0; i < 12; ++i) ok &= std::isfinite(direct ? m[i] : inv[i]);
+         if (!ok) continue;
+         if (out == src) { std::memcpy(tmp, src, XI_NRM * 4); out = tmp; }
++        if (!mid_again && std::popcount(draw_rows)==3) ++smooth_stats.normals;
+         for (int r = 0; r < 3; ++r)
+             for (int c = 0; c < 3; ++c)
+                 tmp[3*row+3*r+c] = u32(direct ? m[4*r+c] : inv[4*c+r]);
+@@ -2875,6 +2903,47 @@
+     return different;
+ }
+
++// Both lit and shadow draws consult the same previous camera meshes.
++// A matching name by itself cannot distinguish a recycled palette slot.
++static bool tls_skin_history(const DrawRec& cur, const uint32_t* row_prev,
++                             const uint32_t*& prior, uint64_t& unsupported, uint64_t& conflicts) {
++    const auto list = prev_skin.find(cur.skin_key);
++    if (!list || list->second.size() > 64) return false;
++    // Repeated material passes often agree with every named bone.
++    // Avoid walking any vertex streams when all their matrices agree.
++    if (list->second.size() > 1) {
++        bool disagreement = false;
++        for (uint32_t i : list->second) {
++            if (tls_skin_diff(draw_rows, row_prev, fr_prev.xfs.data() + size_t(i)*XI_WORDS)) {
++                disagreement = true;
++                break;
++            }
++        }
++        if (!disagreement) return false;
++    }
++    for (uint32_t i : list->second) {
++        const DrawRec& prev = fr_prev.draws[i];
++        if (prev.owner != cur.owner || prev.view != cur.view || prev.rows != cur.rows ||
++            prev.primitive != cur.primitive || prev.vtx_len != cur.vtx_len) continue;
++        const auto* m = fr_prev.xfs.data() + size_t(i)*XI_WORDS;
++        const uint64_t diff = tls_skin_diff(draw_rows, row_prev, m);
++        // The sole candidate agrees with the ordinary interpolation.
++        // Avoid walking the vertex stream in the common case.
++        if (!diff && list->second.size() == 1) return false;
++        if (!tls_same_skin(prev, cur)) continue;
++        if (!prior) {
++            prior = m;
++            unsupported = diff;
++        } else {
++            // Keep a tag supported by any verified previous pass.
++            unsupported &= diff;
++            conflicts |= tls_skin_diff(draw_rows, prior, m);
++        }
++        if (!unsupported) return false;
++    }
++    return prior != nullptr;
++}
++
+ static unsigned long long skin_repairs;
+ struct TlsSkinDraw {
+     struct Change { unsigned at; Mtx12 mid, prev; };
+@@ -2885,43 +2954,9 @@
+     void check(const DrawRec& cur, const uint8_t* pieces) {
+         if (!cur.owner || cur.view != view_idx || cur.rows != draw_rows || cur.vtx != pieces ||
+             !(draw_rows & row_prev_ok) || mid_t != .5f) return;
+-        const auto list = prev_skin.find(cur.skin_key);
+-        if (!list || list->second.size() > 64) return;
+-        // Repeated material passes often agree with every named bone.
+-        // Avoid walking any vertex streams when all their matrices agree.
+-        if (list->second.size() > 1) {
+-            bool disagreement = false;
+-            for (uint32_t i : list->second) {
+-                if (tls_skin_diff(draw_rows, row_prev, fr_prev.xfs.data() + size_t(i)*XI_WORDS)) {
+-                    disagreement = true;
+-                    break;
+-                }
+-            }
+-            if (!disagreement) return;
+-        }
+         const uint32_t* prior = nullptr;
+         uint64_t unsupported = 0, conflicts = 0;
+-        for (uint32_t i : list->second) {
+-            const DrawRec& prev = fr_prev.draws[i];
+-            if (prev.owner != cur.owner || prev.view != cur.view || prev.rows != cur.rows ||
+-                prev.primitive != cur.primitive || prev.vtx_len != cur.vtx_len) continue;
+-            const auto* m = fr_prev.xfs.data() + size_t(i)*XI_WORDS;
+-            const uint64_t diff = tls_skin_diff(draw_rows, row_prev, m);
+-            // The sole candidate agrees with the ordinary interpolation.
+-            // Avoid walking the vertex stream in the common case.
+-            if (!diff && list->second.size() == 1) return;
+-            if (!tls_same_skin(prev, cur)) continue;
+-            if (!prior) {
+-                prior = m;
+-                unsupported = diff;
+-            } else {
+-                // Keep a tag supported by any verified previous pass.
+-                unsupported &= diff;
+-                conflicts |= tls_skin_diff(draw_rows, prior, m);
+-            }
+-            if (!unsupported) return;
+-        }
+-        if (!prior) return;
++        if (!tls_skin_history(cur, row_prev, prior, unsupported, conflicts)) return;
+         const auto it = tls_poses.find(tls_pose_key(cur.owner, view_idx));
+         if (it == tls_poses.end() || !it->second.checked || it->second.snap ||
+             !it->second.indexed || !it->second.last_indexed) return;
+@@ -2980,6 +3015,9 @@
+ #include "weapon_draw.inc"
+ #include "motion_draw.inc"
+ #include "shadow.inc"
++#include "shadow_receivers.inc"
++#include "shadow_replay.inc"
++#include "smooth49.inc"
+
+ // A VC_DRAW's pieces (each n, then n vertices), drawn with one call.
+ // n: the vertices of all of them (counted by gx.cpp: a walk through the pieces to add them up was
+@@ -3004,6 +3042,7 @@
+     // the real frame's record of this very draw
+     camera_draws += xf[0x1026] == 0;
+     DrawRec* own = mid_mode && !ghost_mode && mid_draw < fr_cur.draws.size() ? &fr_cur.draws[mid_draw++] : nullptr;
++    const DrawRec* generic_match = nullptr;
+     const bool as_before = g_ghost_kind == 7;                  // (debugging: nothing taken over from it, as before build 52)
+     if (ghost_mode) {
+         uint32_t i = ghost_draw++;
+@@ -3025,6 +3064,7 @@
+     } else if (opt.interpolate) {
+         static_draw = false;
+         size_t len = (size_t)n * sizeof(GVtx) + 4 * npieces;
++        uint8_t shadow_maps=0;
+         uint64_t loose, key;
+         if (own && !as_before) { loose = own->loose; key = own->key; }
+         else {
+@@ -3033,8 +3073,8 @@
+         for (int m = 0; m < 8; ++m)
+             if (used >> m & 1) {
+                 loose = mix64(loose, map_src[m] + (uint64_t)m * 0x9E37);
+-                if ((map_src[m] >> 32) && !mid_mode && tls_refine_motion && tls_shadow_motion)
+-                    shadow_sample(uint32_t(map_src[m]), xf[0x1026] == 0);
++                if ((map_src[m] >> 32) && !mid_mode && tls_refine_motion && tls_shadow_motion &&
++                    shadow_sample(uint32_t(map_src[m]), xf[0x1026] == 0)) shadow_maps |= 1u << m;
+             }
+         if (n) loose = mix64(loose, reinterpret_cast<const GVtx*>(vtx)->mtx[0]);
+         loose = mix64(loose, (uint64_t)n << 32 | npieces);
+@@ -3060,6 +3100,12 @@
+                 own->kind = (bp[0x41] & 0x18) | (xf[0x1026] ? 1 : 0) |
+                     (tags_seen && draw_rows != ~0ull && !(draw_rows & ~row_named) ? 2 : 0);
+                 if (xf[0x1026] == 0) own->owner = tls_skin_owner(draw_rows);
++                if (tls_smooth49 && tls_shadow_motion) {
++                    if (xf[0x1026]) shadow_record(*own,prim);
++                    else own->shadow_textures=shadow_maps;
++                }
++                if (tls_smooth49 && !xf[0x1026])
++                    smooth_record(*own, prim, n, npieces);
+                 spatial_index(*own, prim, n, npieces);
+                 if (own->owner) {
+                     own->primitive = prim;
+@@ -3084,7 +3130,7 @@
+             std::memcpy(out, xf_real, XI_POS * 4);
+             if (tls_refine_motion && tls_shadow_motion && mid_t == .5f && own && n &&
+                 own->shadow_source && own->vtx == pieces && own->rows == draw_rows)
+-                shadow_midpoint(out);
++                shadow_observe(out,own,prim,n,npieces);
+         } else {
+             ++ist.draws;
+             // every vertex's position matrix loaded by name: already halfway (VC_XF), no matching
+@@ -3171,6 +3217,7 @@
+                 }
+             }
+             static std::vector<uint8_t> moved;
++            if (a && (static_draw || smooth_additive())) generic_match = a;
+             if (a && static_draw && full) {
+                 ++ist.matched;
+                 ++ist.camera;
+@@ -3326,6 +3373,7 @@
+             else placement.check(*own, pieces);
+         }
+         const uint32_t* pos = lerp_xf ? lerp_xf : &xf[0];
++        uint32_t shadow_pos[XI_POS];
+         TlsSpatialGuard guard;
+         if (tls_refine_motion && mid_mode && !ghost_mode && own && own->spatial &&
+             pieces == own->vtx && xf[0x1026] == 0) {
+@@ -3334,6 +3382,17 @@
+         }
+         if (tracking && mid_mode)
+             weapon_mid(*own,pos,prj_ok ? prj_half : lerp_xf ? lerp_xf+XI_POS+XI_NRM : xf+0x1020);
++        // Run after the skin/placement checks. Their identity tests need
++        // the original draw, even when a temporary vertex buffer is used.
++        if (mid_mode && !ghost_mode && tls_refine_motion && tls_smooth49 && mid_t==.5f &&
++            own && view_ok && own->view==view_idx && own->vtx==pieces &&
++            xf[0x1026]==0 && !skin.count && !guard.restore && !as_before) {
++            if (const uint8_t* local = smooth_vertices(*own, generic_match, n, npieces)) {
++                pieces = local;
++                vtx = pieces + 4;
++                ++ist.vtx;
++            }
++        }
+         const uint32_t* nrm = lerp_xf ? lerp_xf + XI_POS : &xf[0x400];
+         uint32_t palette[XI_NRM];
+         if (tls_refine_motion && mid_mode && !ghost_mode && !lerp_xf && xf[0x1026] == 0)
+@@ -3342,6 +3401,8 @@
+         if (mid_mode) {
+             std::memcpy(xb, &xf[0x500], 0x180 * 4);
+             std::memcpy(xb + 0x180, &xf[0x1000], 0x58 * 4);
++            if (tls_refine_motion && tls_smooth49 && !ghost_mode && own && mid_t==.5f)
++                smooth_light(*own,xb);
+         }
+         // the halfway frame: a texture projected from the view (shadows, light falling on the
+         // ground): its coordinates come from the position through a named (halfway) matrix, then
+@@ -3389,7 +3450,7 @@
+             // the texture coordinates that sample an EFB copy (a shadow map, drawn this frame from the
+             // real frame's casters): those keep the real frame's coordinates, or the shadow lands off
+             // by the light's own move (Chris's build 31 video: shadows jumping about)
+-            uint32_t copy_tc = 0, mirror_tc = 0;
++            uint32_t copy_tc = 0, mirror_tc = 0, shared_tc = 0, shadow_tc = 0;
+             // Build 45: but a full-size colour copy this halfway frame made itself is the halfway
+             // picture (the scene as the in-between camera sees it, which light shafts and glows
+             // sample): read at the real frame's coordinates it was off by half the camera's turn,
+@@ -3412,6 +3473,8 @@
+                 int ntev = (int)(gen >> 10 & 15) + 1, nind = (int)(gen >> 16 & 7);
+                 for (int st = 0; st < ntev; ++st) {
+                     uint32_t t = bp[0x28 + st / 2] >> (12 * (st & 1));
++                    if ((t & 0x40) && own && (own->shadow_textures >> (t & 7) & 1)) shadow_tc |= 1u << (t >> 3 & 7);
++                    if ((t & 0x40) && (!own || !(own->shadow_textures >> (t & 7) & 1))) shared_tc |= 1u << (t >> 3 & 7);
+                     if ((t & 0x40) && (map_src[t & 7] >> 32) && g_dbg_var != 3) {
+                         if (scene_copy(map_src[t & 7])) scene_tc |= 1u << (t >> 3 & 7);
+                         else if (mirrors && mirror_copies.count((uint32_t)map_src[t & 7]) && mid_copies_made.count((uint32_t)map_src[t & 7])) mirror_tc |= 1u << (t >> 3 & 7);
+@@ -3420,6 +3483,8 @@
+                 }
+                 for (int k = 0; k < nind && k < 4; ++k) {
+                     uint32_t mi = bp[0x27] >> (6 * k) & 7, ci = bp[0x27] >> (6 * k + 3) & 7;
++                    if (own && (own->shadow_textures >> mi & 1)) shadow_tc |= 1u << ci;
++                    else shared_tc |= 1u << ci;
+                     if ((map_src[mi] >> 32) && g_dbg_var != 3) {
+                         if (scene_copy(map_src[mi])) scene_tc |= 1u << ci;
+                         else copy_tc |= 1u << ci;
+@@ -3461,6 +3526,46 @@
+                     ++ist.mirrors;
+                     continue;
+                 }
++                // The first transform of a position-based texgen may have
++                // a dedicated texture tag (11) instead of a position tag.
++                // Preserve the real lookup only if this row is private to
++                // the copy and no other coordinates or positions alias it.
++                if (tls_refine_motion && tls_shadow_motion && xf[0x1026] == 0 &&
++                    (shadow_tc & copy_tc & ~shared_tc & ~mirror_tc & (1u << i)) && (tg >> 7 & 31) == 0 &&
++                    row + 2 < 64 && !(draw_rows & (7ull << row)) &&
++                    (row_tag[row] & 3) == 3 && row_tag[row] == row_tag[row+1] &&
++                    row_tag[row] == row_tag[row+2]) {
++                    bool dedicated = true;
++                    for (uint32_t k = 0; k < ntg; ++k)
++                        if (k != i && (xf[0x1050+k] & 63) == pm) dedicated = false;
++                    if (n>4096) dedicated=false;
++                    if (dedicated) {
++                        const uint8_t* cursor = pieces;
++                        for (uint32_t g=0; g<npieces && dedicated; ++g) {
++                            uint32_t count;
++                            std::memcpy(&count,cursor,4);
++                            cursor+=4;
++                            for (uint32_t q=0; q<count && dedicated; ++q,cursor+=sizeof(GVtx)) {
++                                const uint8_t* m=cursor+offsetof(GVtx,mtx)+1;
++                                for (uint32_t k=0; k<ntg; ++k) {
++                                    if (k==i ? m[k]!=row : (m[k]+2u>=row && m[k]<=row+2u)) {
++                                        dedicated=false;
++                                        break;
++                                    }
++                                }
++                            }
++                        }
++                    }
++                    if (dedicated) {
++                        if (std::memcmp(pos+4*row,xf_real+4*row,48)) {
++                            if (pos!=shadow_pos) std::memcpy(shadow_pos,pos,sizeof shadow_pos);
++                            std::memcpy(shadow_pos+4*row,xf_real+4*row,48);
++                            pos = shadow_pos;
++                            if (!mid_again) ++shadow_detail.receivers;
++                        }
++                        continue;
++                    }
++                }
+                 bool pnamed = (post_prev_ok >> pm & 7) == 7;
+                 bool rnamed = (tg >> 7 & 31) == 0 && xf[0x1026] == 0 && row + 2 < 64 && (row_named >> row & 7) == 7;
+                 float P[12], Q[12];
+@@ -3569,6 +3674,10 @@
+         }
+         if (mid_mode && lerp_xf) std::memcpy(xb + 0x180 + 0x20, lerp_xf + XI_POS + XI_NRM, XI_PRJ * 4);
+         if (mid_mode && prj_ok && xf[0x1026] == 0) std::memcpy(xb + 0x180 + 0x20, prj_half, sizeof prj_half);
++        if (own && (own->shadow_textures || (!mid_mode && own->shadow_slot)) &&
++            n && !ghost_mode && (!mid_mode || (!mid_again && mid_t==.5f)) &&
++            tls_smooth49 && tls_shadow_motion && tls_shadow_capture::active())
++            shadow_rx::observe(*own,d,vtx,n,pos,xb,pos==shadow_pos);
+         for (int pass = 0; pass < 2; ++pass) {                 // again if a put moved to the next quarter
+             if (xa_epoch != ubo_epoch || std::memcmp(pos, xa_last, XI_POS * 4) || std::memcmp(nrm, xa_last + XI_POS, XI_NRM * 4)) {
+                 xa_epoch = ubo_epoch;
+@@ -4039,6 +4148,18 @@
+             std::array<float, 12> v;
+             std::memcpy(v.data(), p, 48);
+             p += 48;
++            // Count consecutive identical camera loads once across real,
++            // replay and ghost passes, including the pose history keys.
++            // Distinct views still require exact ordinal correspondence.
++            if (opt.interpolate && tls_refine_motion && tls_smooth49) {
++                const auto& seq = ghost_mode ? views_prev : views_cur;
++                const size_t seen = ghost_mode ? ghost_view_idx :
++                                    mid_mode ? view_idx : seq.size();
++                if (seen && seen<=seq.size() && seq[seen-1]==v) {
++                    if (!mid_mode && !ghost_mode) ++smooth_stats.views;
++                    break;
++                }
++            }
+             if (ghost_mode) {
+                 uint32_t k = ghost_view_idx++;
+                 ghost_view_ok = false;
+@@ -4101,6 +4222,8 @@
+                     row_tag[r] = tag;
+                     row_owner[r] = owner;
+                 }
++                if (!mid_mode && !ghost_mode && owner && tls_shadow_motion && tls_smooth49)
++                    shadow_root[a/4]=xf_root_next;
+                 if (ghost_mode) for (uint32_t r = a / 4; r < std::min<uint32_t>(0x40, (a + n + 3) / 4); ++r) ghost_tag[r] = tex ? 0 : tag;
+                 if (tag && n == 12 && a % 4 == 0) {
+                     if (tex) row_named &= ~rows; else row_named |= rows;
+@@ -5446,6 +5569,11 @@
+     work_ms = 0;
+     work_from = Clock::now();
+     tex_ups_cur.clear();
++    if (tls_shadow_capture::active()) {
++        shadow_publish(cnt.frames,had_mids,reset_motion);
++        shadow_receivers_reset();
++        shadow_snapshot.reset();
++    }
+     std::swap(fr_prev, fr_cur);
+     if (tls_weapon::writer) {
+         bool mark=false;
+@@ -5479,6 +5607,7 @@
+     fr_cur.counts.clear();
+     fr_cur.draws.clear();
+     shadow_reset();
++    smooth_advance();
+     spatial_tags.clear();
+     spatial_meshes.clear();
+     spatial_shared.clear();
+@@ -7163,9 +7292,17 @@
+                 rt_log("poses: %llu groups, %llu jumps, %llu blended, %llu affine, %llu carried",
+                        pose_counts.groups, pose_counts.jumps, pose_counts.blended,
+                        pose_counts.affine, pose_counts.carried);
++            if (tls_refine_motion && tls_smooth49)
++                rt_log("smooth49: %llu normals, %llu meshes, %llu views, %llu lights, %llu glows, %llu attachments, %llu skin shadows",
++                       smooth_stats.normals, smooth_stats.meshes, smooth_stats.views, smooth_stats.lights,
++                       smooth_stats.additive, smooth_stats.attachments, smooth_stats.skin_shadows);
+             if (tls_refine_motion && tls_shadow_motion)
+                 rt_log("shadows: %llu offscreen, %llu owned, %llu paired, %llu blended",
+                        shadow_counts.offscreen, shadow_counts.owned, shadow_counts.paired, shadow_counts.blended);
++            if (tls_refine_motion && tls_shadow_motion && tls_smooth49)
++                rt_log("shadow detail: %llu indexed, %llu proxies, %llu missing poses, %llu missing joints, %llu rejected lights, %llu missing anchors, %llu missing history, %llu receivers",
++                       shadow_detail.indexed, shadow_detail.proxies, shadow_detail.no_pose, shadow_detail.no_joints,
++                       shadow_detail.rejected_light, shadow_detail.no_anchor, shadow_detail.no_history, shadow_detail.receivers);
+             if (tls_refine_motion)
+                 rt_log("scenery: %llu centres, %llu arrivals, %llu jumps",
+                        scenery_counts.centres, scenery_counts.arrivals, scenery_counts.jumps);

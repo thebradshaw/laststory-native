@@ -1,0 +1,8 @@
+# Keep shell scripts, patches and pinned compiler inputs byte-stable on Windows.
+* text=auto eol=lf
+*.patch -text
+*.png binary
+*.tar.gz binary
+*.tar.xz binary
+# Preserve the Windows signer byte-for-byte in checkouts and archives.
+*.cmd -text whitespace=cr-at-eol

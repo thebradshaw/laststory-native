@@ -1,0 +1,23 @@
+--- a/shadow.inc
++++ b/shadow.inc
+@@ -163,6 +163,20 @@
+     for (const auto& a:shadow_parts) {
+         if (a.pass!=target.pass || (a.tags[0]&3)!=2 || fr_cur.draws[a.draw].rows!=7) continue;
+         const auto* b=shadow_history(a);
++        // Host-only hypothesis. A single rigid shape may alternate tags.
++        // Only replace the light reference, never the body's mesh pairing.
++        if (!b) {
++            const auto& d=fr_cur.draws[a.draw];
++            for (const auto& prev:shadow_old) {
++                if (prev.root.model!=a.root.model || prev.pass!=old.pass ||
++                    prev.primitive!=a.primitive || (prev.tags[0]&3)!=2) continue;
++                const auto& q=fr_prev.draws[prev.draw];
++                if (!q.shadow_source || q.rows!=7 || q.kind!=d.kind ||
++                    q.key!=d.key || q.vtx_len!=d.vtx_len) continue;
++                if (b || prev.tags[0]==a.tags[0]) { b=nullptr; break; }
++                b=&prev;
++            }
++        }
+         if (!b) { shadow_note(a,Anchor::history); continue; }
+         if (b->pass!=old.pass) { shadow_note(a,Anchor::pass); continue; }
+         const TlsPose* pose=nullptr;

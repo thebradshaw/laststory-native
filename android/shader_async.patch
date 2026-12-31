@@ -1,0 +1,215 @@
+diff --git a/runtime/video.cpp b/runtime/video.cpp
+--- a/runtime/video.cpp
++++ b/runtime/video.cpp
+@@ -32,6 +32,7 @@
+ #include "presentation_time.h"
+ #include "presentation_lifecycle.h"
+ #include "shader_warmup.h"
++#include "shader_async.h"
+ #endif
+ #include "draw_index.h"
+ #include "draw_match.h"
+@@ -240,7 +241,9 @@
+ std::atomic<long> g_snap_frame{[] { const char* e = std::getenv("WIIKIT_SNAP"); return e ? std::atol(e) : -1L; }()};
+ uint64_t map_src[8];                               // per map: texture id, or 1 << 32 | EFB copy address
+ uint32_t last_xfb = 0;
+-std::unordered_map<std::string, GLuint> programs;       // by the registers that shape the code (gx_shader_key)
++// Store stable pointers to programs_by_source entries. All alias keys and
++// the hot direct-mapped cache see one program change at a frame boundary.
++std::unordered_map<std::string, GLuint*> programs;       // by the registers that shape the code (gx_shader_key)
+ // by the code itself: registers a game rewrites with bits the generator
+ // ignores give new keys for the same code, and a link costs milliseconds
+ // (Crystal Bearers: 1 160 keys for 396 programs in its title's first minute)
+@@ -264,6 +267,7 @@
+ Clock::duration between_passes{};
+ bool phone_prepare = false;
+ unsigned phone_links = 0;
++TlsShaderAsync phone_async;
+ std::unordered_map<uint32_t, uint64_t> xfb_serial;
+ uint64_t last_submitted = 0;
+ #endif
+@@ -618,7 +622,11 @@
+
+ GLuint link(const std::string& vs, const std::string& fs) {
+     GLuint v = compile(GL_VERTEX_SHADER, vs), f = compile(GL_FRAGMENT_SHADER, fs);
+-    if (!v || !f) return 0;
++    if (!v || !f) {
++        if (v) glDeleteShader(v);
++        if (f) glDeleteShader(f);
++        return 0;
++    }
+     GLuint p = glCreateProgram();
+     glAttachShader(p, v);
+     glAttachShader(p, f);
+@@ -632,6 +640,7 @@
+         char log[4096];
+         glGetProgramInfoLog(p, sizeof log, nullptr, log);
+         rt_log("video: program does not link: %s", log);
++        glDeleteProgram(p);
+         return 0;
+     }
+     return p;
+@@ -1607,12 +1616,12 @@
+         for (auto it = lj_pending.begin(); it != lj_pending.end();)      // (asked for in play while it was built ahead)
+             if (it->second == j.hash) it = lj_pending.erase(it); else ++it;
+         if (j.prog) { ++cnt.linked; save_source(j.source); }
+-        programs_by_source.emplace(j.source, j.prog);
++        auto slot = programs_by_source.emplace(j.source, j.prog).first;
+         if (j.key.empty()) {
+             if (prebuilt == lj_ahead) rt_log("video: %u effects known but new to this PC's driver were built during play", prebuilt);
+             continue;
+         }
+-        programs.emplace(j.key, j.prog);
++        programs.emplace(j.key, &slot->second);
+         ++cnt.programs;
+     }
+ }
+@@ -1641,12 +1650,43 @@
+            std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+ }
+
++#ifdef TLS_PORTABLE
++GLuint phone_compile(const std::string& source) {
++    const auto split = source.find('\0');
++    if (!split || split == source.npos || split + 1 >= source.size()) return 0;
++    const GLuint p = link(source.substr(0, split), source.substr(split + 1));
++    if (p) {
++        // Driver binaries and first use both happen off the render thread.
++        tls_warm_shaders(p, {});
++        save_program(p, source_hash(source));
++    }
++    return p;
++}
++
++void phone_shader_boundary() {
++    if (!phone_async.active()) return;
++    // A fresh install still specializes the opening set synchronously. Once
++    // those common materials are ready, later areas can learn in background.
++    if (!phone_prepare && programs_by_source.size() >= 96) {
++        phone_prepare = true;
++        rt_log("shaders: initial set ready, switching to background linking");
++    }
++    phone_async.boundary();
++}
++#endif
++
+ GLuint program_for(uint8_t vflags) {
+     ProfScope prof_program(PR_SHADER);
+     if (standin && (standin_mode == 2 || g_ghost_kind == 6)) return standin;
+     // the ready ones by the key's words where they were found last (build 76: making and hashing a string for each
+     // draw was a tenth of the renderer's time in the town)
+-    struct Known { uint32_t n = 0, w[GX_KEY_WORDS]; GLuint prog; };
++    struct Known { uint32_t n = 0, w[GX_KEY_WORDS]; GLuint* prog = nullptr; };
++    auto use = [](GLuint* slot) {
++#ifdef TLS_PORTABLE
++        if (*slot == standin && phone_async.active()) phone_async.seen(slot);
++#endif
++        return *slot;
++    };
+     static std::vector<Known> known(1024);
+     uint32_t w[GX_KEY_WORDS + 1];
+     const uint32_t n = (uint32_t)gx_shader_words(bp, xf, vflags, w);
+@@ -1659,25 +1699,26 @@
+         h ^= h >> 32;
+     }
+     Known& k = known[h & 1023];
+-    if (k.n == n && !std::memcmp(k.w, w, 4 * n)) return k.prog;
++    if (k.n == n && k.prog && !std::memcmp(k.w, w, 4 * n)) return use(k.prog);
+     std::string key(reinterpret_cast<const char*>(w), 4 * n);
+     auto it = programs.find(key);
+     if (it != programs.end()) {
+         k.n = n;
+         std::memcpy(k.w, w, 4 * n);
+-        return k.prog = it->second;
++        k.prog = it->second;
++        return use(k.prog);
+     }
+     if (lj_on) {
+         link_collect();
+-        if (auto jt = programs.find(key); jt != programs.end()) return jt->second;
++        if (auto jt = programs.find(key); jt != programs.end()) return use(jt->second);
+         if (lj_pending.count(key)) { ++(standin ? standin_draws : lj_skipped); return standin; }
+     }
+     std::string vs, fs;
+     gx_shader_gen(bp, xf, vflags, vs, fs);
+     std::string source = vs + '\0' + fs;
+     if (auto same = programs_by_source.find(source); same != programs_by_source.end()) {
+-        programs.emplace(std::move(key), same->second);
+-        return same->second;
++        programs.emplace(std::move(key), &same->second);
++        return use(&same->second);
+     }
+     // The warm-up already loaded all known sources. On a new material
+     // skip ES translation and an attempted driver-binary read in play.
+@@ -1703,8 +1744,8 @@
+     }
+ #ifdef TLS_PORTABLE
+     // The general GX shader receives the same registers at draw time.
+-    // Store the new source once, then specialize it during the next preload.
+-    // Only this process's in-memory maps may associate it with the stand-in.
++    // Persist the source on its first encounter. A previously unseen
++    // material can become specialized in this same run if it recurs.
+     else if (learn) {
+         p = standin;
+         ++phone_output.learned; ++trace_learned;
+@@ -1712,7 +1753,10 @@
+ #endif
+     else if ((p = link(vs, fs))) { ++cnt.linked; save_program(p, hash); }
+     if (p) save_source(source);
+-    programs_by_source.emplace(std::move(source), p);
++    auto slot = programs_by_source.emplace(std::move(source), p).first;
++#ifdef TLS_PORTABLE
++    if (learn) phone_async.learned(slot->first, slot->second);
++#endif
+     if (const char* dir = std::getenv("WIIKIT_SHADERDUMP")) {           // debugging: the sources
+         std::string path = std::string(dir) + "/prog_" + std::to_string(cnt.programs) + ".glsl";
+         if (FILE* f = std::fopen(path.c_str(), "w")) {
+@@ -1721,7 +1765,7 @@
+         }
+         dump_ps = true;
+     }
+-    programs.emplace(std::move(key), p);
++    programs.emplace(std::move(key), &slot->second);
+     ++cnt.programs;
+     return p;
+ }
+@@ -3628,6 +3672,7 @@
+             }
+ #ifdef TLS_PORTABLE
+             if (!phone_presenter.active()) phone_queue.completed_frame();
++            phone_shader_boundary();
+ #endif
+         }
+     }
+@@ -5455,6 +5500,11 @@
+ #ifdef __ANDROID__
+     if (phone_prepare) tls_shader_progress(-1, false);
+ #endif
++    if (standin && !lj_on && !opt.shader_cache.empty() && !std::getenv("TLS_NO_ASYNC_SHADERS") &&
++        (phone_prepare || std::getenv("TLS_BOOTSTRAP_SHADERS"))) {
++        const bool working = phone_async.start(standin, phone_compile);
++        rt_log("shaders: background linking %s", working ? "active" : "unavailable, keeping original policy");
++    }
+ #endif
+ }
+
+@@ -5885,6 +5935,7 @@
+ #endif
+         if (quit) {
+ #ifdef TLS_PORTABLE
++            phone_async.shutdown();
+             lifecycle.close();
+ #endif
+             if (standin) rt_log("video: %llu draws made with the stand-in program", (unsigned long long)standin_draws);
+@@ -5962,6 +6013,11 @@
+             dropped = ist.dropped; behind = ist.busy; cuts = ist.cuts;
+             frame_perf.report(s, cnt.frames - frames_then, cnt.draws, cnt.linked, phone_output, phone_queue.take());
+             phone_output = {};
++            static unsigned reported = 0;
++            if (reported != phone_async.promoted + phone_async.failed) {
++                reported = phone_async.promoted + phone_async.failed;
++                rt_log("shaders: background totals %u promoted, %u failed", phone_async.promoted, phone_async.failed);
++            }
+ #endif
+             char buf[256];
+             static uint64_t shown_then = 0;

@@ -1,0 +1,226 @@
+--- a/runtime/hdtex.cpp
++++ b/runtime/hdtex.cpp
+@@ -1,6 +1,9 @@
+ // HD texture packs (hdtex.h).
+ #include "hdtex.h"
+ #include "rt.h"
++#ifdef TLS_PORTABLE
++#include "hd_decode.h"
++#endif
+ #include <algorithm>
+ #include <atomic>
+ #include <chrono>
+@@ -56,7 +59,7 @@
+ std::mutex mx;
+ std::condition_variable cv;
+ std::deque<int> wanted;                            // the game has just asked for these
+-enum : uint8_t { IDLE, BEGUN, BAD };
++enum : uint8_t { IDLE, QUEUED, BEGUN, BAD };
+ std::vector<uint8_t> state;
+ std::vector<int> early;                            // to be made ready before anyone asks, in this order
+ std::string seen_file;                             // the pictures used in earlier sessions, one key a line
+@@ -64,11 +67,17 @@
+ std::deque<HdPicture> ready;
+ size_t ready_bytes = 0;
+ std::atomic<int> n_ready{0};
++#ifdef TLS_PORTABLE
++constexpr size_t READY_MAX = 16u << 20;            // allow one in-flight picture to exceed this
++bool stopping = false;
++#else
+ constexpr size_t READY_MAX = 64u << 20;            // what may wait for the renderer
++#endif
+ bool whole = false;                                // the pack is small enough to be loaded from end to end
+ 
+ using Rgba = std::vector<uint8_t>;
+ 
++#ifndef TLS_PORTABLE
+ void decode_colour(const uint8_t* b, uint8_t* o, size_t stride) {   // a DXT3 block's colours
+     const uint32_t c0 = b[0] | b[1] << 8, c1 = b[2] | b[3] << 8;
+     uint8_t p[4][3];
+@@ -140,10 +149,11 @@
+     }
+ }
+ 
++#endif
++
+ // half as wide and high: each colour weighed by its alpha, so that what lies hidden under the
+ // clear parts does not bleed into the edges
+-Rgba half(const Rgba& a, int aw, int stride_px, int ah, int w, int h) {
+-    Rgba o((size_t)w * h * 4);
++void downsample(const uint8_t* a, uint8_t* o, int aw, int stride_px, int ah, int w, int h) {
+     for (int y = 0; y < h; ++y) {
+         const int y0 = std::min(y * 2, ah - 1), y1 = std::min(y * 2 + 1, ah - 1);
+         for (int x = 0; x < w; ++x) {
+@@ -162,22 +172,41 @@
+             d[3] = (uint8_t)((sa + 2) / 4);
+         }
+     }
++}
++
++#ifndef TLS_PORTABLE
++Rgba half(const Rgba& a, int aw, int stride_px, int ah, int w, int h) {
++    Rgba o((size_t)w * h * 4);
++    downsample(a.data(), o.data(), aw, stride_px, ah, w, h);
+     return o;
+ }
++#endif
+ 
+ constexpr uint32_t GL_DXT1 = 0x83F1, GL_DXT3 = 0x83F2, GL_DXT5 = 0x83F3, GL_BC7 = 0x8E8C, GL_RGBA8_ = 0x8058;
+ int full_levels(int w, int h) { int n = 1; while ((w >> n) || (h >> n)) ++n; return n; }
+ 
+ // one DDS file: its levels as they are (plain 32-bit pictures as RGBA)
+-bool read_dds(const std::filesystem::path& path, HdPicture& out) {
++bool read_dds(const std::filesystem::path& path, HdPicture& out, int mip_w = 0, int mip_h = 0) {
+     std::ifstream f(path, std::ios::binary | std::ios::ate);
+     if (!f) return false;
++#ifdef TLS_PORTABLE
++    const std::streamoff size = f.tellg();
++    if (size < 128 || size > (96 << 20)) return false;
++    std::vector<uint8_t> d((size_t)std::min<std::streamoff>(size, 148));
++#else
++    (void)mip_w; (void)mip_h;
+     std::vector<uint8_t> d((size_t)std::max<std::streamoff>(0, f.tellg()));
++#endif
+     f.seekg(0);
+     if (d.size() < 128 || !f.read((char*)d.data(), (std::streamsize)d.size()) || std::memcmp(d.data(), "DDS ", 4)) return false;
+     auto u32 = [&](size_t at) { uint32_t v; std::memcpy(&v, &d[at], 4); return v; };
+     const uint32_t h = u32(12), w = u32(16);
++#ifdef TLS_PORTABLE
++    if (w < 1 || h < 1 || w > 4096 || h > 4096) return false;
++    if (mip_w && (w != (uint32_t)mip_w || h != (uint32_t)mip_h)) return false;
++#else
+     if (w < 1 || h < 1 || w > 16384 || h > 16384) return false;
++#endif
+     size_t at = 128;
+     uint32_t gl = 0;
+     bool bgra = false;
+@@ -201,6 +230,20 @@
+     out.w = (int)w;
+     out.h = (int)h;
+     const int listed = (int)std::clamp<uint32_t>(u32(28), 1, (uint32_t)full_levels(out.w, out.h));
++#ifdef TLS_PORTABLE
++    tls_hd::Decode decode = nullptr;
++    switch (gl) {
++    case GL_DXT1: decode = bcdec_bc1; break;
++    case GL_DXT3: decode = bcdec_bc2; break;
++    case GL_DXT5: decode = bcdec_bc3; break;
++    case GL_BC7:  decode = bcdec_bc7; break;
++    case GL_RGBA8_: break;
++    default: return false;
++    }
++    f.seekg((std::streamoff)at);
++    return tls_hd::read_levels(f, (size_t)size - at, out, mip_w ? 1 : listed,
++                               mip_w ? 1 : full_levels(out.w, out.h), decode, bgra);
++#else
+     size_t n = 0;
+     for (int l = 0; l < listed && at + n + out.bytes(l) <= d.size(); ++l) { out.at.push_back(n); n += out.bytes(l); }
+     if (out.at.empty()) return false;
+@@ -210,6 +253,7 @@
+     if (bgra) for (size_t i = 0; i < n; i += 4) std::swap(d[i], d[i + 2]);
+     out.data = std::move(d);
+     return true;
++#endif
+ }
+ 
+ bool load(int index, HdPicture& out) {
+@@ -220,11 +264,23 @@
+     // smaller levels in files of their own (_mip1, _mip2 ...)
+     for (size_t i = (size_t)out.levels - 1; i < e.smaller.size() && !e.smaller[i].empty() && out.levels < full; ++i) {
+         HdPicture m;
+-        if (!read_dds(e.smaller[i], m) || m.gl_format != out.gl_format || m.w != std::max(1, w >> out.levels) || m.h != std::max(1, h >> out.levels)) break;
++        const int mw = std::max(1, w >> out.levels), mh = std::max(1, h >> out.levels);
++        if (!read_dds(e.smaller[i], m, mw, mh) || m.gl_format != out.gl_format || m.w != mw || m.h != mh) break;
+         out.at.push_back(out.data.size());
+         out.data.insert(out.data.end(), m.data.begin(), m.data.begin() + (ptrdiff_t)m.bytes(0));
+         ++out.levels;
+     }
++#ifdef TLS_PORTABLE
++    // Keep the author's inline and separate mipmaps, then fill the missing tail.
++    for (int l = out.levels; l < full; ++l) {
++        const int pw = std::max(1, w >> (l - 1)), ph = std::max(1, h >> (l - 1));
++        out.at.push_back(out.data.size());
++        out.data.resize(out.data.size() + out.bytes(l));
++        downsample(out.data.data() + out.at[l - 1], out.data.data() + out.at[l],
++                   pw, pw, ph, std::max(1, w >> l), std::max(1, h >> l));
++    }
++    out.levels = full;
++#else
+     if (out.levels == 1 && (out.gl_format == GL_DXT3 || out.gl_format == GL_RGBA8_)) {     // made here
+         const bool packed = out.gl_format == GL_DXT3;
+         size_t all = 0;
+@@ -251,6 +307,7 @@
+         }
+         out.levels = full;
+     }
++#endif
+     out.at.push_back(out.data.size());
+     return true;
+ }
+@@ -266,9 +323,12 @@
+         {
+             std::unique_lock<std::mutex> lk(mx);
+             for (;;) {
++#ifdef TLS_PORTABLE
++                if (stopping) return;
++#endif
+                 if (ready_bytes < READY_MAX) {
+                     while (!wanted.empty() && i < 0) {
+-                        if (state[(size_t)wanted.front()] == IDLE) i = wanted.front();
++                        if (state[(size_t)wanted.front()] == QUEUED) i = wanted.front();
+                         wanted.pop_front();
+                     }
+                     while (i < 0 && next < early.size()) { if (state[(size_t)early[next]] == IDLE) i = early[next]; ++next; }
+@@ -350,12 +410,20 @@
+             if (v.size() < (size_t)m.level) v.resize((size_t)m.level);
+             v[(size_t)m.level - 1] = m.path;
+         }
++#ifdef TLS_PORTABLE
++    // GX can request a picture before the renderer starts its loader.
++    state.resize(pack.size(), IDLE);
++#endif
+     const auto said = dir.u8string();
+     rt_log("hd textures: %zu pictures found in %s", pack.size() - before, std::string(said.begin(), said.end()).c_str());
+ }
+ 
+ void hdtex_start(uint64_t budget, const std::string& seen_in) {
+     if (pack.empty()) return;
++#ifdef TLS_PORTABLE
++    // Compressed file sizes cannot predict the cost in RGBA8. Load on demand.
++    (void)seen_in;
++#else
+     state.assign(pack.size(), IDLE);
+     seen.assign(pack.size(), 0);
+     whole = pack_bytes * 4 / 3 < std::min<uint64_t>(budget * 4 / 5, 3ull << 30);
+@@ -376,9 +444,24 @@
+                 early.push_back(i->second);
+             }
+     }
++#endif
+     rt_log("hd textures: %zu pictures, %llu MB: %s (up to %llu MB of graphics memory)", pack.size(), (unsigned long long)(pack_bytes >> 20),
+            whole ? "all loaded from the start" : "loaded as the game needs them", (unsigned long long)(budget >> 20));
++#ifdef TLS_PORTABLE
++    // One decoder bounds transient memory. Stop it before the queues and
++    // condition variable are destroyed when the native library unloads.
++    struct Worker {
++        std::thread thread{loader};
++        ~Worker() {
++            { std::lock_guard<std::mutex> lk(mx); stopping = true; }
++            cv.notify_all();
++            thread.join();
++        }
++    };
++    static Worker worker;
++#else
+     for (int i = 0; i < 2; ++i) std::thread(loader).detach();
++#endif
+ }
+ 
+ int hdtex_count() { return (int)pack.size(); }
+@@ -412,6 +495,7 @@
+         std::lock_guard<std::mutex> lk(mx);
+         if (state[(size_t)i] != IDLE) return;
+         wanted.push_back(i);
++        state[(size_t)i] = QUEUED;
+     }
+     cv.notify_one();
+ }

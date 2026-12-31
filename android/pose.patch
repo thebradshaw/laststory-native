@@ -1,0 +1,293 @@
+--- a/runtime/video.cpp
++++ b/runtime/video.cpp
+@@ -404,6 +404,73 @@
+     float xyz[3]{};
+     bool operator==(const TlsRoot&) const = default;
+ };
++// One history per instance and perspective view. A tag can also occur in a
++// shadow pass, on another camera or many times on different materials. Only
++// pair identical copies inside this particular pose. The ordinary name
++// matcher remains available for unverified transforms.
++struct TlsPose {
++    struct Bone {
++        Mtx12 last{}, now{};
++        bool paired = false, seen = false, conflict = false;
++    };
++    std::unordered_map<uint32_t, Bone> bones;
++    TlsRoot last{}, now{};
++    float step[3]{};
++    bool seen = false, conflict = false, checked = false, snap = false;
++
++    void observe(const TlsRoot& root, uint32_t tag, const uint32_t* m) {
++        if (!seen) { now = root; seen = true; }
++        if (now != root) conflict = true;
++        auto& b = bones[tag >> 2];
++        if (!b.seen) {
++            std::memcpy(b.now.data(), m, 48);
++            b.seen = true;
++        } else if (std::memcmp(b.now.data(), m, 48)) {
++            b.conflict = true;
++        }
++    }
++
++    void advance() {
++        last = conflict ? TlsRoot{} : now;
++        for (auto it = bones.begin(); it != bones.end();) {
++            Bone& b = it->second;
++            if (!b.seen) { it = bones.erase(it); continue; }
++            b.last = b.now;
++            b.paired = !b.conflict;
++            b.conflict = b.seen = false;
++            ++it;
++        }
++        seen = checked = conflict = false;
++    }
++    void decide(const float* v0, const float* v1) {
++        auto depth = [](const float* v, const float* x) {
++            return -(v[8]*x[0]+v[9]*x[1]+v[10]*x[2]+v[11]);
++        };
++        const float z = std::min(depth(v0,last.xyz), depth(v1,now.xyz));
++        float d2 = 0;
++        for (int i=0; i<3; ++i) {
++            step[i] = now.xyz[i] - last.xyz[i];
++            d2 += step[i]*step[i];
++        }
++        // A bone's matrix translation includes its offset from the bind
++        // origin. It can jump by metres without the joint moving at all.
++        // Keep 0.32's model teleport limit, with no per-bone exceptions.
++        const float limit = std::max(.6f,.35f*z);
++        snap = !(std::isfinite(z) && std::isfinite(d2) && d2 <= limit*limit);
++        checked = true;
++    }
++};
++static std::unordered_map<uint64_t,TlsPose> tls_poses;
++static uint64_t tls_pose_key(uint32_t model, uint32_t view) {
++    // Keep the mixed instance ID in the low bits for masked buckets.
++    return (uint64_t(view) << 32) | model;
++}
++static void tls_poses_advance() {
++    for (auto it = tls_poses.begin(); it != tls_poses.end();) {
++        if (!it->second.seen) it = tls_poses.erase(it);
++        else { it->second.advance(); ++it; }
++    }
++}
+ struct TagRec {
+     TlsRoot root_prev, root_cur;
+     // A rejected delta is evidence for continuity only on the very next
+@@ -461,7 +528,7 @@
+ TlsRoot xf_root_next;
+ // Count paired matrix loads on the renderer thread, never GPU queries.
+ // These are continuity decisions. Other guards can still refuse a blend.
+-struct { unsigned long long pairs{}, anchored{}, rescued{}, snap{}; } pose_counts;
++struct { unsigned long long pairs{}, anchored{}, rescued{}, snap{}, groups{}, blended{}, affine{}, carried{}, jumps{}; } pose_counts;
+ // Build 74: kept display lists (video.h). Their vertices and triangles lie behind the ring's four quarters and
+ // behind the quads' indices, in the same two buffers: nothing is bound anew for them.
+ constexpr size_t KEPT_VTX = (32u << 20) / sizeof(GVtx), KEPT_IDX = (8u << 20) / 4;
+@@ -1957,6 +2024,8 @@
+     for (int i = 0; i < 12; ++i) { std::memcpy(&A[i], &a[i], 4); std::memcpy(&B[i], &b[i], 4); }
+     for (float v : A) if (!(v == v) || std::fabs(v) > 1e30f) return false;
+     for (float v : B) if (!(v == v) || std::fabs(v) > 1e30f) return false;
++    const bool coherent = root_step && world_tag && !(world_tag & 3) &&
++                          tls_refine_motion && same && mid_t == .5f;
+     // columns' lengths: the scale; what is left, the rotation
+     float sa[3], sb[3], ra[9], rb[9];
+     for (int c = 0; c < 3; ++c) {
+@@ -2009,7 +2078,7 @@
+     float pra[9], psa[9], prb[9], psb[9];
+     // Factor out the same model-space reflection at each end of a
+     // rigid world-space turn. Linear blending would shorten the blade.
+-    const bool reflect = world_tag && da < -0.5f && db < -0.5f && tls_rigid_turn(A, B, false);
++    const bool reflect = world_tag && da < -0.5f && db < -0.5f && (coherent || tls_rigid_turn(A, B, false));
+     if (reflect) {
+         for (int i : {0, 4, 8}) { A[i] = -A[i]; B[i] = -B[i]; }
+         da = -da; db = -db;
+@@ -2023,6 +2092,34 @@
+         quat(pra, qa); quat(prb, qb);
+         float d = qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3];
+         if (d < 0) { d = -d; for (float& v : qb) v = -v; }
++        if (coherent) {
++            // For an attached point x, interpolate its two positions with
++            // one linear operator across ALL columns, including translation.
++            // Applied to q = B*x - A*x - step, the arc correction is
++            // -0.5 tan(angle/4) axis x q. For a rigid joint this gives the
++            // same rotation as slerp. A weighted/sheared row now preserves
++            // a fixed joint equally well, even as its local scale changes.
++            // Fade the entire correction for extreme turns, never only t.
++            const float k = .5f * std::clamp((d-.5f)/(.7933533f-.5f), 0.f, 1.f)/(1.f+d);
++            const float v[3] = {
++                k*(qa[0]*qb[1] - qb[0]*qa[1] + qa[2]*qb[3] - qa[3]*qb[2]),
++                k*(qa[0]*qb[2] - qb[0]*qa[2] + qa[3]*qb[1] - qa[1]*qb[3]),
++                k*(qa[0]*qb[3] - qb[0]*qa[3] + qa[1]*qb[2] - qa[2]*qb[1])
++            };
++            for (int col = 0; col < 4; ++col) {
++                float delta[3];
++                for (int r=0; r<3; ++r)
++                    delta[r] = B[4*r+col] - A[4*r+col] - (col == 3 ? root_step[r] : 0.f);
++                for (int r=0; r<3; ++r) {
++                    const int i=(r+1)%3, j=(r+2)%3, at=4*r+col;
++                    const float m = between(A[at], B[at]) - (v[i]*delta[j] - v[j]*delta[i]);
++                    if (!std::isfinite(m)) return false;
++                    M[at] = reflect && col == 0 ? -m : m;
++                }
++            }
++            std::memcpy(o, M, sizeof M);
++            return true;
++        }
+         if (d < 0.5f) return false;                            // turned more than 120 degrees in a frame
+         float ka = 1, kb = 1;                                  // halfway: slerp at 0.5 is the normalised sum
+         if (mid_t != 0.5f) {
+@@ -3503,6 +3600,9 @@
+                     if (!mid_mode && !ghost_mode) {
+                         auto& tr = *tag_find(tag, true);
+                         auto& v = tr.cur;
++                        if (tls_refine_motion && xf_root_next.model && !(tag & 3) &&
++                            xf[0x1026] == 0 && !views_cur.empty())
++                            tls_poses[tls_pose_key(xf_root_next.model, views_cur.size())].observe(xf_root_next, tag, xf+a);
+                         if (v.empty()) tr.root_cur = xf_root_next;
+                         else if (tr.root_cur != xf_root_next) tr.root_cur = {};
+                         v.emplace_back();
+@@ -3531,7 +3631,35 @@
+                         // pairing matched, the frame before's (W0): worked out once, used again below
+                         float W1c[12], W0c[12];
+                         bool w1c = false, w0c = false;
+-                        if (had_prev) {
++                        TlsPose* pose = nullptr;
++                        // A new perspective view must not borrow a previous
++                        // shadow pass or another camera's pose via the global tags.
++                        const bool scoped = tls_refine_motion && xf_root_next.model && !(tag & 3) &&
++                                            xf[0x1026] == 0 && g_dbg_var != 6 && mid_t == .5f;
++                        if (scoped && view_ok) {
++                            const auto it = tls_poses.find(tls_pose_key(xf_root_next.model, view_idx));
++                            if (it != tls_poses.end()) {
++                                auto& g = it->second;
++                                const auto found = g.bones.find(tag >> 2);
++                                if (g.last.model && g.seen && !g.conflict && g.now == xf_root_next &&
++                                    found != g.bones.end() && found->second.seen) {
++                                    if (!g.checked) {
++                                        g.decide(views_prev[view_idx-1].data(), views_cur[view_idx-1].data());
++                                        if (!mid_again) {
++                                            ++pose_counts.groups;
++                                            pose_counts.jumps += g.snap;
++                                        }
++                                    }
++                                    pose = &g;
++                                    const auto& b = found->second;
++                                    if (b.paired && !b.conflict) {
++                                        prev = b.last.data();
++                                        same = true;
++                                    }
++                                }
++                            }
++                        }
++                        if (!scoped && had_prev) {
+                             const auto& pv = rec->prev;
+                             size_t ncur = rec->cur.size();
+                             auto& used = rec->used;
+@@ -3664,9 +3792,10 @@
+                             }
+                         }
+                         float root_step[3];
+-                        const bool anchored = tls_refine_motion && same && rec && !rec->queue &&
+-                            rec->root_prev.model && rec->root_prev.model == rec->root_cur.model;
+-                        if (anchored)
++                        const bool anchored = pose || (tls_refine_motion && same && rec && !rec->queue &&
++                            rec->root_prev.model && rec->root_prev.model == rec->root_cur.model);
++                        if (pose) std::memcpy(root_step, pose->step, sizeof root_step);
++                        else if (anchored)
+                             for (int r=0; r<3; ++r) root_step[r] = rec->root_cur.xyz[r] - rec->root_prev.xyz[r];
+                         // Build 47: two pieces of a room made from one model (a dresser and the wall behind
+                         // it, at either end of the lantern room) go by one name. Turning, one is culled in
+@@ -3703,7 +3832,8 @@
+                                             : d > 3.0f + 4 * std::max(last, 0.0f) || (!one && rec->cur.size() != rec->prev.size() && t > 0.9f) ||
+                                               (leapt && one && last <= still && d > 0.3f);
+                             const bool old_leap = leap;
+-                            if (tls_refine_motion && one && !rec->queue && (leap || anchored)) {
++                            if (pose) leap = pose->snap;
++                            else if (tls_refine_motion && one && !rec->queue && (leap || anchored)) {
+                                 const float depth = std::min(-f32(prev[11]), -f32(xf[a+11]));
+                                 if (anchored) {
+                                     // view_ok is set by view_pair only for a valid, paired index.
+@@ -3729,7 +3859,7 @@
+                                 pose_counts.rescued += old_leap && !leap;
+                                 pose_counts.snap += leap;
+                             }
+-                            leapt = leap;
++                            leapt = leap && !pose;
+                             rec->step[1] = std::max(rec->step[1], leap ? 0.01f : std::max(d, t));   // (after a leap: moving, a little)
+                             if (leap) {
+                                 ++ist.pair_leap;
+@@ -3795,6 +3925,18 @@
+                                 uint32_t w0[12], w1[12], wh[12];
+                                 for (int j = 0; j < 12; ++j) { w0[j] = u32(W0[j]); w1[j] = u32(W1[j]); }
+                                 ok = mtx_halfway(w0, w1, wh, same, tag, anchored ? root_step : nullptr);
++                                // Collapsing weights or a singular orientation still have
++                                // finite endpoints. Use a vertex-equivalent affine blend
++                                // rather than advance this bone alone to the next tick.
++                                if (!ok && pose) {
++                                    bool safe = true;
++                                    for (int j=0; j<12; ++j) {
++                                        safe &= std::fabs(W0[j]) < 1.e30f && std::fabs(W1[j]) < 1.e30f;
++                                        wh[j] = u32(between(W0[j],W1[j]));
++                                    }
++                                    ok = safe;
++                                    if (safe && !mid_again) ++pose_counts.affine;
++                                }
+                                 // A rejected interpolation leaves the output unwritten.
+                                 if (ok) {
+                                     for (int j = 0; j < 12; ++j) Wh[j] = f32(wh[j]);
+@@ -3809,6 +3951,7 @@
+                                 if (fin) { for (int j = 0; j < 12; ++j) xf[a + j] = u32(Mh[j]); by_view = true; }
+                             }
+                             if (!by_view) { ++ist.tag_far; prev = nullptr; }
++                            else if (pose && !mid_again) ++pose_counts.blended;
+                         }
+                         if (by_view) {}
+                         else if (prev && !mtx_halfway(prev, &xf[a], &xf[a], same && !tex)) { ++ist.tag_far; prev = nullptr; }
+@@ -3819,6 +3962,12 @@
+                             float m[12], w[12], dm[12];
+                             for (int j = 0; j < 12; ++j) m[j] = f32(xf[a + j]);
+                             aff_mul(view_inv_cur, m, w);
++                            // A newly visible or ambiguous row lacks a trustworthy
++                            // local pose. Carry it with its own model's root only.
++                            if (pose && !pose->snap) {
++                                for (int r=0; r<3; ++r) w[4*r+3] -= .5f*pose->step[r];
++                                if (!mid_again) ++pose_counts.carried;
++                            }
+                             aff_mul(view_half, w, dm);
+                             for (int j = 0; j < 12; ++j) xf[a + j] = u32(dm[j]);
+                             ++ist.view_new;
+@@ -4299,6 +4448,7 @@
+     std::memcpy(k_post, post_prev, sizeof k_post);
+     const uint64_t k_named = row_named, k_rok = row_prev_ok, k_pok = post_prev_ok;
+     const uint32_t k_tag = xf_tag_next;
++    const TlsRoot k_root = xf_root_next;
+     static bool gprj_ok = false;                                 // the replay's own halfway projection, pass to pass
+     static uint32_t gprj[6];
+     if (!ghost_prj_idx) gprj_ok = false;
+@@ -4336,6 +4486,7 @@
+     std::memcpy(post_prev, k_post, sizeof k_post);
+     row_named = k_named; row_prev_ok = k_rok; post_prev_ok = k_pok;
+     xf_tag_next = k_tag;
++    xf_root_next = k_root;
+     }
+     ghost_at = end;
+     state_save(st_ghost);
+@@ -4726,6 +4877,7 @@
+     work_from = Clock::now();
+     tex_ups_cur.clear();
+     std::swap(fr_prev, fr_cur);
++    tls_poses_advance();
+     bool gone = false;
+     for (auto it = tags.begin(); it != tags.end();) {
+         auto& r = it->second;
+@@ -6354,6 +6506,10 @@
+             if (pose_counts.pairs)
+                 rt_log("motion: %llu pairs, %llu anchored, %llu recovered, %llu snapped",
+                        pose_counts.pairs, pose_counts.anchored, pose_counts.rescued, pose_counts.snap);
++            if (tls_refine_motion)
++                rt_log("poses: %llu groups, %llu jumps, %llu blended, %llu affine, %llu carried",
++                       pose_counts.groups, pose_counts.jumps, pose_counts.blended,
++                       pose_counts.affine, pose_counts.carried);
+             static unsigned reported = 0;
+             if (reported != phone_async.promoted + phone_async.failed) {
+                 reported = phone_async.promoted + phone_async.failed;

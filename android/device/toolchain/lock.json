@@ -1,0 +1,85 @@
+{
+  "outputs": {
+    "libLLVM.so": "6d8523c8eb8c03c54815f286909cddeb751721724934f4aecc866e01c20fe306",
+    "libc++_shared.so": "05bef9d3901910c3ff8ab450b03bc8b28383d363a2290f2f7b9aed7331ea6ff7",
+    "libclang-cpp.so": "0dbe4fd909ebc432875369e08ddb4bb65f0fb63650720b9f2410d24cb8f0ff70",
+    "libffi.so": "087bf7e429cbf6d2c764d1211ab8633891dd2012f2032cc221da1ae45dfbe419",
+    "libpython3.14.so": "a7ee5e89e585cc1e8c64bbf21a63c03922e44f888e4e449535a0b82f94fbf1b2",
+    "libtls_py_bisect.so": "dad564bb545c7d5b28bcaa556569a7fdbf99f8626b58c352e7c922988d1eaed5",
+    "libtls_py_struct.so": "b07249b137351f4be61e110e75d94b916aa36fd7c4202413ea9b5bd3ec3103d3",
+    "libtls_pyzlib.so": "c7ef2048d476cf41884d691a97fa3895897077b6d346054a185f82166aa8c4d5",
+    "libtlsclang.so": "f51d84effab2aa0304dd5c10cea9e94be5574aa9269d9067025210c7e6267b8a",
+    "libtlslld.so": "7750d5cc9bb6ff41e0d6cf9c5622042419396730f5ccc0148a2a683f5dbf80d5",
+    "libxml2-16.so": "23c182b24c70d06067fee27f4cd8fcd7b5ee3e1b81a5416ab47adc2c176efe50",
+    "libz-1.so": "bcf96f3d2cbe206d5b4906061e5b998a37407968ade0489d2fd0e6bdf5776bca",
+    "libzstd-1.so": "8280603be6fdeff1375013c0d4af98f5aa30c6347f40263cb93e129eb7545df1",
+    "python314.zip": "b856ff70da97b4c3b0677085c051d72fd1c740b3b23624ab164958129988c37a"
+  },
+  "sources": {
+    "clang-license.txt": {
+      "local": "licenses/clang-license.txt",
+      "sha256": "ebcd9bbf783a73d05c53ba4d586b8d5813dcdf3bbec50265860ccc885e606f47",
+      "url": "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-21.1.8/clang/LICENSE.TXT"
+    },
+    "clang_21.1.8-3_aarch64.deb": {
+      "sha256": "9fb565013b96ce10abd8f8f217aaebb48f72873f53acbf8886329bcea841a21c",
+      "url": "https://packages.termux.dev/apt/termux-main/pool/main/c/clang/clang_21.1.8-3_aarch64.deb"
+    },
+    "libc++_30_aarch64.deb": {
+      "sha256": "53d0b84a7ba7459024257cb94d5b136fe13ef858567f65a8064b35950799f2ca",
+      "url": "https://packages.termux.dev/apt/termux-main/pool/main/libc/libc++/libc++_30_aarch64.deb"
+    },
+    "libcxx-license.txt": {
+      "local": "licenses/libcxx-license.txt",
+      "sha256": "539dd7aed86e8a4f12cbdd0e6c50c189c7d74847e4fecc64ce2c6ee3a01da38b",
+      "url": "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-21.1.8/libcxx/LICENSE.TXT"
+    },
+    "libffi_3.8.3_aarch64.deb": {
+      "sha256": "b02d4d1ce52c70c621f2c550d4b79b465b5ab4b89a0f29719657ccef946de73b",
+      "url": "https://packages.termux.dev/apt/termux-main/pool/main/libf/libffi/libffi_3.8.3_aarch64.deb"
+    },
+    "libiconv-1.19.1.tar.gz": {
+      "local": "vendor/libiconv-1.19.1.tar.gz",
+      "sha256": "9a06844846d664d7122161700c10a64480d7c7bcead3091925a785b38c91edab",
+      "url": "https://ftp.gnu.org/gnu/libiconv/libiconv-1.19.1.tar.gz"
+    },
+    "libllvm_21.1.8-3_aarch64.deb": {
+      "sha256": "5056a73f2645fc9c0759e6f94a1bd6edcf36305acaef58dc685211ced9cc2a02",
+      "url": "https://packages.termux.dev/apt/termux-main/pool/main/libl/libllvm/libllvm_21.1.8-3_aarch64.deb"
+    },
+    "libxml2_2.15.4-1_aarch64.deb": {
+      "sha256": "d315861bbcf716cfb088f53cddab9fb6a96430cc66769f79774cc69c2f53bcff",
+      "url": "https://packages.termux.dev/apt/termux-main/pool/main/libx/libxml2/libxml2_2.15.4-1_aarch64.deb"
+    },
+    "lld-license.txt": {
+      "local": "licenses/lld-license.txt",
+      "sha256": "f7891568956e34643eb6a0db1462db30820d40d7266e2a78063f2fe233ece5a0",
+      "url": "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-21.1.8/lld/LICENSE.TXT"
+    },
+    "lld_21.1.8-3_aarch64.deb": {
+      "sha256": "6299c8fdff59dcff972f6b444805bcdb211c2bd797a64d2ddb3875e699f30630",
+      "url": "https://packages.termux.dev/apt/termux-main/pool/main/l/lld/lld_21.1.8-3_aarch64.deb"
+    },
+    "python-3.14.5-aarch64-linux-android.tar.gz": {
+      "sha256": "f008321abf837fcaec569df143283ece0e764b18d8c75763200160553f906af1",
+      "url": "https://www.python.org/ftp/python/3.14.5/python-3.14.5-aarch64-linux-android.tar.gz"
+    },
+    "termux-licenses_2.2_all.deb": {
+      "sha256": "a3265cd1cf7d04754f2fb683eaf5b21918263792fd714457127900c1d6d9bcd9",
+      "url": "https://packages.termux.dev/apt/termux-main/pool/main/t/termux-licenses/termux-licenses_2.2_all.deb"
+    },
+    "zlib_1.4_aarch64.deb": {
+      "sha256": "e3027565ae50bcd8ba5113c988b589754ae192c9cc3e6afbe3e4ed7c06b2598e",
+      "url": "https://packages.termux.dev/apt/termux-main/pool/main/z/zlib/zlib_1.4_aarch64.deb"
+    },
+    "zstd-license.txt": {
+      "local": "licenses/zstd-license.txt",
+      "sha256": "7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8",
+      "url": "https://raw.githubusercontent.com/facebook/zstd/v1.6.0/LICENSE"
+    },
+    "zstd_1.6.0_aarch64.deb": {
+      "sha256": "c487af7d68664585cc5187330acc7a7a054614cb742fcbb1d8a62e214bb3368a",
+      "url": "https://packages.termux.dev/apt/termux-main/pool/main/z/zstd/zstd_1.6.0_aarch64.deb"
+    }
+  }
+}

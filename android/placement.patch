@@ -1,0 +1,362 @@
+--- a/runtime/video.cpp
++++ b/runtime/video.cpp
+@@ -288,7 +288,7 @@
+ // than without (17 ms). The game itself runs exactly as before.
+ constexpr uint32_t XI_POS = 0x100, XI_NRM = 0x60, XI_PRJ = 7, XI_WORDS = XI_POS + XI_NRM + XI_PRJ;
+ // (vbo_seq: the quarter of the vertex ring its vertices went into, counted from 1 on; 0: not uploaded)
+-struct DrawRec { uint64_t key, loose; const uint8_t* vtx; size_t vtx_len; uint64_t vbo_seq; GLint base; uint32_t counts_at; };
++struct DrawRec { uint64_t key, loose; const uint8_t* vtx; size_t vtx_len; uint64_t vbo_seq; GLint base; uint32_t counts_at; uint32_t view; uint64_t rows; };
+ // A frame's commands: stretches of the game's own record buffers, held as long as the frame is
+ // (build 52; a copy of all of them, the vertices tens of megabytes a frame, before)
+ using Buf = std::shared_ptr<const std::vector<uint8_t>>;
+@@ -417,11 +417,15 @@
+     TlsRoot last{}, now{};
+     float step[3]{};
+     bool seen = false, conflict = false, checked = false, snap = false;
++    // Rigid room sections are also owned by models. A palette address
++    // alone is insufficient evidence of a skeleton at either endpoint.
++    bool indexed = false, last_indexed = false;
+
+     void observe(const TlsRoot& root, uint32_t tag, const uint32_t* m) {
+         if (!seen) { now = root; seen = true; }
+         if (now != root) conflict = true;
+-        auto& b = bones[tag >> 2];
++        indexed |= (tag & 3u) == 0;
++        auto& b = bones[tag];
+         if (!b.seen) {
+             std::memcpy(b.now.data(), m, 48);
+             b.seen = true;
+@@ -432,6 +436,8 @@
+
+     void advance() {
+         last = conflict ? TlsRoot{} : now;
++        last_indexed = indexed;
++        indexed = false;
+         for (auto it = bones.begin(); it != bones.end();) {
+             Bone& b = it->second;
+             if (!b.seen) { it = bones.erase(it); continue; }
+@@ -533,7 +539,10 @@
+ // Count paired matrix loads on the renderer thread, never GPU queries.
+ // These are continuity decisions. Other guards can still refuse a blend.
+ struct { unsigned long long pairs{}, anchored{}, rescued{}, snap{}, groups{}, blended{}, affine{}, carried{}, jumps{}; } pose_counts;
+-struct { unsigned long long centres{}, arrivals{}, jumps{}; } scenery_counts;
++struct { unsigned long long centres{}, arrivals{}, jumps{}, held{}, rigid{}; } scenery_counts;
++// Only previously matched matrices that actually moved in world space
++// need the independent mesh check. Never inherit a mask across views.
++static uint64_t moving_rows;
+ // Build 74: kept display lists (video.h). Their vertices and triangles lie behind the ring's four quarters and
+ // behind the quads' indices, in the same two buffers: nothing is bound anew for them.
+ constexpr size_t KEPT_VTX = (32u << 20) / sizeof(GVtx), KEPT_IDX = (8u << 20) / 4;
+@@ -2318,7 +2327,7 @@
+     if (d.size() < 64) {
+         for (const auto& [tag, rec] : tags) {
+             if (d.size() >= 512) break;
+-            if ((tag & 2) || rec.cur.size() != 1 || rec.prev.size() != 1) continue;
++            if ((tls_classic_motion ? (tag & 3) != 1 : (tag & 3) == 3) || rec.cur.size() != 1 || rec.prev.size() != 1) continue;
+             float ma[12], mb[12], ib[12], dl[12];
+             for (int j = 0; j < 12; ++j) { ma[j] = f32(rec.prev[0][j]); mb[j] = f32(rec.cur[0][j]); }
+             float tl = std::sqrt(mb[3] * mb[3] + mb[7] * mb[7] + mb[11] * mb[11]);
+@@ -2595,6 +2604,83 @@
+     return out;
+ }
+
++// A recycled name can pair two different copies of a pillar even when
++// BOTH copies are on screen. Look for the actual mesh in its current
++// world placement, independently of the proposed pair. Keep the camera
++// interpolation and the real material. Scope the change to this draw,
++// including its projected texture calculations. Never split a skin.
++struct TlsStationaryDraw {
++    uint32_t at = XI_POS;
++    uint64_t old_ok;
++    Mtx12 saved;
++    bool normals = false;
++    uint32_t direction[12], light[9];
++
++    void check(const DrawRec& cur, const uint8_t* pieces) {
++        if (cur.view != view_idx || cur.vtx != pieces || cur.rows != draw_rows ||
++            std::popcount(draw_rows) != 3 || (draw_rows & moving_rows) != draw_rows) return;
++        const unsigned row = std::countr_zero(draw_rows);
++        if (row > 61 || draw_rows != (7ull << row) ||
++            reinterpret_cast<const GVtx*>(pieces+4)->mtx[0] != row) return;
++        const auto list = prev_by_key.find(cur.key);
++        if (!list || list->second.size() > 64) return;
++
++        const uint32_t base = row*4;
++        float real[12], world[12], mag = 1.f;
++        for (int j=0; j<12; ++j) real[j] = f32(xf_real[base+j]);
++        aff_mul(view_inv_cur,real,world);
++        for (float f : world) mag = std::max(mag,std::fabs(f));
++        for (uint32_t index : list->second) {
++            const DrawRec& before = fr_prev.draws[index];
++            if (before.view != cur.view || before.rows != cur.rows || before.vtx_len != cur.vtx_len) continue;
++            const auto* prior = fr_prev.xfs.data()+size_t(index)*XI_WORDS;
++            if (prior[XI_POS+XI_NRM+6]) continue;
++            float prev[12], placed[12], mid[12];
++            for (int j=0; j<12; ++j) prev[j] = f32(prior[base+j]);
++            aff_mul(view_inv_prev,prev,placed);
++            if (!tls_world_still(placed,world,mag)) continue;
++            // The key only samples the mesh. Check the full vertex record
++            // before overriding a pair, including the row indices.
++            if (before.vtx != pieces && std::memcmp(before.vtx,pieces,cur.vtx_len)) continue;
++            aff_mul(view_half,world,mid);
++            for (float f : mid) if (!std::isfinite(f)) return;
++            at = base;
++            old_ok = row_prev_ok;
++            row_prev_ok &= ~draw_rows;
++            std::memcpy(saved.data(), xf+at, 48);
++            for (int j=0; j<12; ++j) xf[at+j] = u32(mid[j]);
++            // A BA28 rigid piece also uses a transformed direction in
++            // row 3. Replace it only if it matches the old normal basis.
++            if (!row && (row_tag[0]&3) == 2 && (row_tag[3]&3) == 2 && !(row_prev_ok&56)) {
++                float inv[12];
++                normals = aff_inv(mid,inv);
++                for (int r=0; r<3 && normals; ++r) {
++                    if (xf[15+4*r] || std::memcmp(xf+12+4*r,xf+0x400+3*r,12)) normals=false;
++                    for (int c=0; c<3; ++c) if (!std::isfinite(inv[c*4+r])) normals=false;
++                }
++                if (normals) {
++                    std::memcpy(direction,xf+12,48);
++                    std::memcpy(light,xf+0x400,36);
++                    for (int r=0; r<3; ++r) for (int c=0; c<3; ++c)
++                        xf[12+4*r+c] = xf[0x400+3*r+c] = u32(inv[4*c+r]);
++                }
++            }
++            if (!mid_again) ++scenery_counts.held;
++            return;
++        }
++    }
++
++    ~TlsStationaryDraw() {
++        if (at == XI_POS) return;
++        row_prev_ok = old_ok;
++        std::memcpy(xf+at, saved.data(), 48);
++        if (normals) {
++            std::memcpy(xf+12,direction,48);
++            std::memcpy(xf+0x400,light,36);
++        }
++    }
++};
++
+ // A VC_DRAW's pieces (each n, then n vertices), drawn with one call.
+ // n: the vertices of all of them (counted by gx.cpp: a walk through the pieces to add them up was
+ // half of this function's own time, every step a wait for memory).
+@@ -2662,7 +2748,7 @@
+         }
+         }
+         if (!mid_mode) {
+-            fr_cur.draws.push_back({key, loose, pieces, len, 0, 0, 0});
++            fr_cur.draws.push_back({key, loose, pieces, len, 0, 0, 0, uint32_t(views_cur.size()), draw_rows});
+             own = &fr_cur.draws.back();
+             // The draw count owns the live range. Each slot is completely
+             // overwritten below. Reusing it avoids a 1436-byte zero fill per
+@@ -2905,6 +2991,10 @@
+     {
+         ProfScope prof_u_(PR_UBO, prof_draw);
+         uint32_t xb[XB_WORDS];
++        TlsStationaryDraw placement;
++        if (tls_refine_motion && mid_mode && !ghost_mode && !lerp_xf && own && n &&
++            view_ok && xf[0x1026] == 0 && (draw_rows & moving_rows))
++            placement.check(*own, pieces);
+         const uint32_t* pos = lerp_xf ? lerp_xf : &xf[0];
+         const uint32_t* nrm = lerp_xf ? lerp_xf + XI_POS : &xf[0x400];
+         uint32_t palette[XI_NRM];
+@@ -3608,6 +3698,7 @@
+                 break;
+             }
+             if (!mid_mode) { if (opt.interpolate) views_cur.push_back(v); break; }
++            moving_rows = 0;
+             uint32_t k = view_idx++;
+             view_ok = false;
+             float c0[12], c1[12];
+@@ -3648,6 +3739,8 @@
+                 // (low bits 11: a texture matrix, halfway too but not a position: the rows stay
+                 // unnamed for the draws' and projected textures' tests, and no camera move for it)
+                 bool tex = (tag & 3) == 3;
++                const bool rigid = tls_refine_motion && a == 0 && (tag & 3) == 2;
++                if (!ghost_mode) moving_rows &= ~rows;
+                 for (uint32_t r = a / 4; r < std::min<uint32_t>(0x40, (a + n + 3) / 4); ++r) row_tag[r] = tag;
+                 if (ghost_mode) for (uint32_t r = a / 4; r < std::min<uint32_t>(0x40, (a + n + 3) / 4); ++r) ghost_tag[r] = tex ? 0 : tag;
+                 if (tag && n == 12 && a % 4 == 0) {
+@@ -3655,7 +3748,7 @@
+                     if (!mid_mode && !ghost_mode) {
+                         auto& tr = *tag_find(tag, true);
+                         auto& v = tr.cur;
+-                        if (tls_refine_motion && xf_root_next.model && !(tag & 3) &&
++                        if (tls_refine_motion && xf_root_next.model && (rigid || !(tag & 3)) &&
+                             xf[0x1026] == 0 && !views_cur.empty())
+                             tls_poses[tls_pose_key(xf_root_next.model, views_cur.size())].observe(xf_root_next, tag, xf+a);
+                         if (v.empty()) tr.root_cur = xf_root_next;
+@@ -3689,14 +3782,15 @@
+                         TlsPose* pose = nullptr;
+                         // A new perspective view must not borrow a previous
+                         // shadow pass or another camera's pose via the global tags.
+-                        const bool scoped = tls_refine_motion && xf_root_next.model && !(tag & 3) &&
++                        bool scoped = tls_refine_motion && xf_root_next.model && (rigid || !(tag & 3)) &&
+                                             xf[0x1026] == 0 && g_dbg_var != 6 && mid_t == .5f;
+                         if (scoped && view_ok) {
+                             const auto it = tls_poses.find(tls_pose_key(xf_root_next.model, view_idx));
+                             if (it != tls_poses.end()) {
+                                 auto& g = it->second;
+-                                const auto found = g.bones.find(tag >> 2);
+-                                if (g.last.model && g.seen && !g.conflict && g.now == xf_root_next &&
++                                const auto found = g.bones.find(tag);
++                                if ((!rigid || (g.indexed && g.last_indexed)) &&
++                                    g.last.model && g.seen && !g.conflict && g.now == xf_root_next &&
+                                     found != g.bones.end() && found->second.seen) {
+                                     if (!g.checked) {
+                                         g.decide(views_prev[view_idx-1].data(), views_cur[view_idx-1].data());
+@@ -3714,6 +3808,23 @@
+                                 }
+                             }
+                         }
++                        // A rigid part may follow its character only when
++                        // the same instance supplied indexed skin in both
++                        // views. Otherwise keep 0.23's independent checks.
++                        if (rigid && !pose) {
++                            // Changing owner or an ambiguous pass must not
++                            // inherit a row just because its slot survived.
++                            scoped = !view_ok || !rec || rec->root_prev.model != rec->root_cur.model ||
++                                     rec->root_cur.model != xf_root_next.model;
++                        }
++                        const bool classic = tls_classic_motion || (rigid && !pose);
++                        if (rigid && classic && !mid_again) ++scenery_counts.rigid;
++                        auto still_world = [classic](const float* a, const float* b, float mag) {
++                            if (!classic) return tls_world_still(a, b, mag);
++                            for (int j=0; j<12; ++j)
++                                if (!(std::fabs(a[j]-b[j]) <= 1.e-4f*mag)) return false;
++                            return true;
++                        };
+                         if (!scoped && had_prev) {
+                             const auto& pv = rec->prev;
+                             size_t ncur = rec->cur.size();
+@@ -3750,7 +3861,7 @@
+                             size_t at_w = SIZE_MAX, at_near = SIZE_MAX, partner = SIZE_MAX;
+                             bool newcomer = false;
+                             const bool world = view_ok && !tex && xf[0x1026] == 0 && g_dbg_var != 6;
+-                            const bool copies = world && (ncur != pv.size() || (tls_refine_motion && ncur > 1)) && !rec->queue &&
++                            const bool copies = !classic && world && (ncur != pv.size() || (tls_refine_motion && ncur > 1)) && !rec->queue &&
+                                                 tls_same_pose(rec->cur) && tls_same_pose(pv);
+                             if (world && !copies && (pv.size() > 1 || ncur > 1)) {   // (the search over all of a name's loads only for names of a few: n^2)
+                                 float C[12], P[12];
+@@ -3765,11 +3876,11 @@
+                                     for (int r = 0; r < 3; ++r) {
+                                         const uint32_t* q = pv[i].data();
+                                         float t = view_inv_prev[r * 4] * f32(q[3]) + view_inv_prev[r * 4 + 1] * f32(q[7]) + view_inv_prev[r * 4 + 2] * f32(q[11]) + view_inv_prev[r * 4 + 3];
+-                                        if (std::fabs(t - W1c[r * 4 + 3]) > tls_position_noise(mag)) return false;
++                                        if (std::fabs(t - W1c[r * 4 + 3]) > (classic ? 1.e-4f*mag : tls_position_noise(mag))) return false;
+                                     }
+                                     for (int j = 0; j < 12; ++j) P[j] = f32(pv[i][j]);
+                                     aff_mul(view_inv_prev, P, W0c);
+-                                    return tls_world_still(W0c, W1c, mag);
++                                    return still_world(W0c, W1c, mag);
+                                 };
+                                 if (occ < pv.size() && !used[occ] && same_w(occ)) at_w = occ;
+                                 else if (pv.size() <= 16) for (size_t i = 0; i < pv.size(); ++i) if (!used[i] && same_w(i)) { at_w = i; break; }
+@@ -3780,7 +3891,7 @@
+                                 // number each went halfway to its neighbour's place for a frame (the rays'
+                                 // flicker). Matched by its place alone; and in a group once seen to move up, one
+                                 // that stands nowhere the frame before had one is new, not a dead one moved.
+-                                if (tls_refine_motion && at_w != occ && !rec->queue && g_ghost_kind != 3 && ncur <= 4 && pv.size() <= 4)
++                                if (!classic && tls_refine_motion && at_w != occ && !rec->queue && g_ghost_kind != 3 && ncur <= 4 && pv.size() <= 4)
+                                     partner = tls_pose_partner(*rec, occ);
+                                 if (partner == SIZE_MAX && at_w != SIZE_MAX && at_w != occ) rec->queue = true;
+                                 if (at_w != SIZE_MAX) partner = SIZE_MAX;
+@@ -3821,7 +3932,7 @@
+                                     const float alike = 0.002f + 1e-4f * mag;
+                                     // Motion in the same slot (or a tie between identical
+                                     // passes) is no evidence that this group changed order.
+-                                    if (bi != SIZE_MAX && bi != occ && best < own && best <= alike && own > 0.02f) {
++                                    if (bi != SIZE_MAX && (classic || (bi != occ && best < own)) && best <= alike && own > 0.02f) {
+                                         at_near = bi; rec->queue = true;
+                                     }
+                                     else if (rec->queue && own > 0.1f) newcomer = true;
+@@ -3868,7 +3979,7 @@
+                             }
+                         }
+                         float root_step[3];
+-                        const bool anchored = pose || (tls_refine_motion && same && rec && !rec->queue &&
++                        const bool anchored = pose || (!classic && tls_refine_motion && same && rec && !rec->queue &&
+                             rec->root_prev.model && rec->root_prev.model == rec->root_cur.model);
+                         if (pose) std::memcpy(root_step, pose->step, sizeof root_step);
+                         else if (anchored)
+@@ -3898,18 +4009,18 @@
+                             const float still = 1e-3f + 2e-5f * mag, last = std::max(rec->step[0], rec->step[2]);
+                             const bool known = rec->step[0] >= 0 && rec->step[2] >= 0;
+                             // (leapt: the load before was one; the rest of its figure goes with it)
+-                            const bool one = same;
++                            const bool one = classic ? rec->cur.size() == 1 && rec->prev.size() == 1 : same;
+                             // A grip can move slightly on the first frame of a swing.
+                             // Only trust matched slots, never a reordered group.
+                             const bool stable = one || (!rec->queue && rec->cur.size() == rec->prev.size() &&
+                                                        occ < rec->prev.size() && prev == rec->prev[occ].data());
+                             bool leap = known && last <= still ? d > 0.6f + still ||
+-                                              (t > 0.6f && !(stable && d <= std::max(still, 0.1f) && tls_rigid_turn(W0, W1c)))
++                                              (t > 0.6f && !(stable && !classic && d <= std::max(still, 0.1f) && tls_rigid_turn(W0, W1c)))
+                                             : d > 3.0f + 4 * std::max(last, 0.0f) || (!one && rec->cur.size() != rec->prev.size() && t > 0.9f) ||
+                                               (leapt && one && last <= still && d > 0.3f);
+                             const bool old_leap = leap;
+                             if (pose) leap = pose->snap;
+-                            else if (tls_refine_motion && one && !rec->queue && (leap || anchored)) {
++                            else if (!classic && tls_refine_motion && one && !rec->queue && (leap || anchored)) {
+                                 const float depth = std::min(-f32(prev[11]), -f32(xf[a+11]));
+                                 if (anchored) {
+                                     // view_ok is set by view_pair only for a valid, paired index.
+@@ -3934,7 +4045,7 @@
+                                 pose_counts.anchored += anchored;
+                                 pose_counts.rescued += old_leap && !leap;
+                                 pose_counts.snap += leap;
+-                                scenery_counts.jumps += leap && (tag & 3) == 1;
++                                scenery_counts.jumps += leap && (rigid || (tag & 3) == 1);
+                             }
+                             leapt = leap && !pose;
+                             rec->step[1] = std::max(rec->step[1], leap ? 0.01f : std::max(d, t));   // (after a leap: moving, a little)
+@@ -3997,11 +4108,12 @@
+                             aff_mul(view_inv_prev, P, W0);
+                             float mag = 1;
+                             for (float v : W1) mag = std::max(mag, std::fabs(v));
+-                            if (tls_world_still(W0, W1, mag)) { std::memcpy(Wh, W1, 48); ++ist.view_static; }
++                            if (still_world(W0, W1, mag)) { std::memcpy(Wh, W1, 48); ++ist.view_static; }
+                             else {
+                                 uint32_t w0[12], w1[12], wh[12];
+                                 for (int j = 0; j < 12; ++j) { w0[j] = u32(W0[j]); w1[j] = u32(W1[j]); }
+-                                ok = mtx_halfway(w0, w1, wh, same, tag, anchored ? root_step : nullptr);
++                                const uint32_t motion_tag = classic ? 0 : (rigid ? (tag & ~3u) : tag);
++                                ok = mtx_halfway(w0, w1, wh, same, motion_tag, anchored ? root_step : nullptr);
+                                 // Collapsing weights or a singular orientation still have
+                                 // finite endpoints. Use a vertex-equivalent affine blend
+                                 // rather than advance this bone alone to the next tick.
+@@ -4017,6 +4129,7 @@
+                                 // A rejected interpolation leaves the output unwritten.
+                                 if (ok) {
+                                     for (int j = 0; j < 12; ++j) Wh[j] = f32(wh[j]);
++                                    moving_rows |= rows;
+                                     ++ist.view_moving;
+                                 }
+                             }
+@@ -4044,6 +4157,7 @@
+                             if (pose && !pose->snap) {
+                                 for (int r=0; r<3; ++r) w[4*r+3] -= .5f*pose->step[r];
+                                 if (!mid_again) ++pose_counts.carried;
++                                moving_rows |= rows;
+                             }
+                             aff_mul(view_half, w, dm);
+                             for (int j = 0; j < 12; ++j) xf[a + j] = u32(dm[j]);
+@@ -4779,7 +4893,7 @@
+             mid_mode = true;
+             mid_xfb_made = false;
+             ++mid_gen;
+-            row_prev_ok = post_prev_ok = 0;
++            row_prev_ok = post_prev_ok = moving_rows = 0;
+             view_idx = 0; view_ok = false; leapt = false; prj_idx = 0; prj_ok = false;
+             if (!views_cur.empty() && views_cur.size() == views_prev.size()) ++ist.view_frames;
+             auto tm = Clock::now();
+@@ -6590,6 +6704,9 @@
+             if (tls_refine_motion)
+                 rt_log("scenery: %llu centres, %llu arrivals, %llu jumps",
+                        scenery_counts.centres, scenery_counts.arrivals, scenery_counts.jumps);
++            if (tls_refine_motion)
++                rt_log("placement: %llu rigid loads, %llu stationary draws protected",
++                       scenery_counts.rigid, scenery_counts.held);
+             static unsigned reported = 0;
+             if (reported != phone_async.promoted + phone_async.failed) {
+                 reported = phone_async.promoted + phone_async.failed;

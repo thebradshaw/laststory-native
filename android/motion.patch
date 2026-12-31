@@ -1,0 +1,316 @@
+--- a/runtime/video.cpp
++++ b/runtime/video.cpp
+@@ -36,6 +36,7 @@
+ #endif
+ #include "draw_index.h"
+ #include "draw_match.h"
++#include "motion.h"
+ #include <stdexcept>
+ #include "rt.h"
+ #include <SDL3/SDL.h>
+@@ -402,6 +403,8 @@
+     std::vector<Mtx12> prev, cur;
+     std::vector<uint8_t> used;
+     uint32_t occ = 0, gen = 0;
++    uint32_t group_view = UINT32_MAX;
++    uint8_t group_match[4]{};
+     float step[3] = {-1, -1, -1};                          // how far its loads moved in the world: last frame, this, the one before last (build 47)
+     bool queue = false;                                    // its loads change places from frame to frame (build 46)
+     // post matrices (build 49): the ones of this frame, the one before and the one before that, and
+@@ -572,7 +575,15 @@
+ const bool zoom_off = std::getenv("WIIKIT_NOZOOM") != nullptr;
+ void prj_pair(size_t k) {
+     prj_ok = false;
+-    if (zoom_off || k >= prjs_cur.size() || prjs_cur.size() != prjs_prev.size()) return;
++    if (zoom_off) return;
++    if (prjs_cur.size() != prjs_prev.size()) {
++        // A repeated projection load does not change the lens. Both the
++        // current replay and the older ghost pass need the same midpoint.
++        if (!tls_refine_motion || k >= (ghost_mode ? prjs_prev.size() : prjs_cur.size()) ||
++            !tls_same_pose(prjs_cur) || !tls_same_pose(prjs_prev)) return;
++        k = 0;
++    }
++    if (k >= prjs_cur.size()) return;
+     const auto &a = prjs_prev[k], &b = prjs_cur[k];
+     if (a == b) return;                                          // no zoom: nothing to do
+     std::memcpy(prj_half, b.data(), sizeof prj_half);
+@@ -1923,7 +1934,7 @@
+ // where there is one in-between frame): rotation
+ // by quaternion slerp (no shrinking while it turns), scale and translation by lerp. False (o
+ // left alone) where the two are too far apart to be one object's move (a teleport, a cut).
+-bool mtx_halfway(const uint32_t* a, const uint32_t* b, uint32_t* o, bool same = false, bool world = false) {
++bool mtx_halfway(const uint32_t* a, const uint32_t* b, uint32_t* o, bool same = false, uint32_t world_tag = 0) {
+     float A[12], B[12];
+     for (int i = 0; i < 12; ++i) { std::memcpy(&A[i], &a[i], 4); std::memcpy(&B[i], &b[i], 4); }
+     for (float v : A) if (!(v == v) || std::fabs(v) > 1e30f) return false;
+@@ -1980,7 +1991,7 @@
+     float pra[9], psa[9], prb[9], psb[9];
+     // Factor out the same model-space reflection at each end of a
+     // rigid world-space turn. Linear blending would shorten the blade.
+-    const bool reflect = world && da < -0.5f && db < -0.5f && tls_rigid_turn(A, B, false);
++    const bool reflect = world_tag && da < -0.5f && db < -0.5f && tls_rigid_turn(A, B, false);
+     if (reflect) {
+         for (int i : {0, 4, 8}) { A[i] = -A[i]; B[i] = -B[i]; }
+         da = -da; db = -db;
+@@ -2013,6 +2024,30 @@
+         for (int r = 0; r < 3; ++r)
+             for (int c = 0; c < 3; ++c) M[r * 4 + c] = R[r * 3] * Sh[c] + R[r * 3 + 1] * Sh[3 + c] + R[r * 3 + 2] * Sh[6 + c];
+         for (int r = 0; r < 3; ++r) M[r * 4 + 3] = between(A[r * 4 + 3], B[r * 4 + 3]);
++        // Only the shape palette (nonzero tags ending in 00) uses
++        // bind-space offsets. Leave cameras, independent props and
++        // texture transforms on their original paths.
++        if (tls_refine_motion && world_tag && !(world_tag & 3) && mid_t == .5f && d < 1.f && d > .8660254f &&
++            tls_rigid_turn(A, B, false)) {
++            // A joint at local p has t = pivot - R*p. Blending t linearly
++            // while rotating R pulls it away from the pivot every other
++            // picture. Solve (I + Rhalf) * step = delta_t for the half
++            // step of the relative rigid motion. v is the vector part of
++            // qb * inverse(qa). Fade from 30 to 60 degrees when a swing
++            // is too fast to robustly infer the pivot from two poses.
++            const float v[3] = {
++                qa[0]*qb[1] - qb[0]*qa[1] + qa[2]*qb[3] - qa[3]*qb[2],
++                qa[0]*qb[2] - qb[0]*qa[2] + qa[3]*qb[1] - qa[1]*qb[3],
++                qa[0]*qb[3] - qb[0]*qa[3] + qa[1]*qb[2] - qa[2]*qb[1]
++            };
++            const float delta[3] = {B[3]-A[3], B[7]-A[7], B[11]-A[11]};
++            const float weight = std::min(1.f, (d - .8660254f) / (.9659258f - .8660254f));
++            const float k = .5f * weight / (1.f + d);
++            for (int r = 0; r < 3; ++r) {
++                const int i = (r+1)%3, j = (r+2)%3;
++                M[4*r+3] -= k * (v[i]*delta[j] - v[j]*delta[i]);
++            }
++        }
+     }
+     if (reflect) for (int i : {0, 4, 8}) M[i] = -M[i];
+     for (int i = 0; i < 12; ++i) std::memcpy(&o[i], &M[i], 4);
+@@ -2157,7 +2192,7 @@
+     if (d.size() < 64) {
+         for (const auto& [tag, rec] : tags) {
+             if (d.size() >= 512) break;
+-            if ((tag & 3) != 1 || rec.cur.size() != 1 || rec.prev.size() != 1) continue;
++            if ((tag & 2) || rec.cur.size() != 1 || rec.prev.size() != 1) continue;
+             float ma[12], mb[12], ib[12], dl[12];
+             for (int j = 0; j < 12; ++j) { ma[j] = f32(rec.prev[0][j]); mb[j] = f32(rec.cur[0][j]); }
+             float tl = std::sqrt(mb[3] * mb[3] + mb[7] * mb[7] + mb[11] * mb[11]);
+@@ -2347,6 +2382,32 @@
+     ds_valid = true;
+ }
+
++// During an orbit the eye travels on an arc. A straight line between the
++// two eyes puts every intermediate frame closer to a stationary target.
++// For eye = target + radius * back, fit the radius from the change in
++// the back axis. Fade out the correction for unrelated camera movement.
++static void tls_orbit_eye(const float* a, const float* b, float* m) {
++    float turn2 = 0.f, step2 = 0.f, along = 0.f;
++    for (int i : {2, 6, 10}) {
++        const float turn = b[i] - a[i], step = b[i+1] - a[i+1];
++        turn2 += turn * turn;
++        step2 += step * step;
++        along += turn * step;
++    }
++    // A stationary camera, translation, roll, large jump, target behind
++    // the eye or changing lens transform does not define a forward orbit.
++    if (!(turn2 > 1.e-5f && turn2 < .71f && step2 > 1.e-10f && along > 0.f)
++            || !tls_rigid_turn(a, b)) return;
++    const float radius = along / turn2;
++    const float fraction = radius * along / step2;
++    // Full strength when the turn explains the entire step. Zero if
++    // more than a quarter of its squared length remains unexplained.
++    if (!(fraction > .75f && fraction < 1.001f)) return;
++    const float amount = radius * std::min(1.f, 4.f * (fraction - .75f));
++    for (int i : {2, 6, 10})
++        m[i+1] += amount * (m[i] - between(a[i], b[i]));
++}
++
+ // The two frames' k-th view as the halfway frame uses it: c0, c1 the camera's place in the world in
+ // each (the views' inverses), vh the in-between view.
+ bool view_pair(size_t k, float* c0, float* c1, float* vh) {
+@@ -2357,7 +2418,55 @@
+     for (int j = 0; j < 12; ++j) { a0[j] = u32(c0[j]); a1[j] = u32(c1[j]); }
+     if (!mtx_halfway(a0, a1, ah, true)) return false;
+     for (int j = 0; j < 12; ++j) ch[j] = f32(ah[j]);
++    if (tls_refine_motion) tls_orbit_eye(c0, c1, ch);
+     return aff_inv(ch, vh);
++}
++
++// A named skinned draw bypasses mid_matrices(). Its positions are already
++// interpolated, but the separately loaded normal palette is from the real
++// frame. Derive the normals only for verified matching, paired XF slots.
++// Keep the source XF intact for subsequent draws and independent normals.
++static const uint32_t* tls_palette_normals(const uint32_t* src, uint32_t* tmp) {
++    if (!(xf[0x1009] & 3) || !((xf[0x100E] | xf[0x100F] | xf[0x1010] | xf[0x1011]) & 2))
++        return src;
++    const uint64_t rows = draw_rows & row_named & row_prev_ok;
++    if (!rows || draw_rows == ~0ull || std::popcount(draw_rows) <= 3) return src;
++    const uint32_t* out = src;
++    for (unsigned row = 0; row < 30; row += 3) {
++        if (((rows >> row) & 7) != 7) continue;
++        const uint32_t* real = xf_real + 4*row;
++        const uint32_t* mid = xf + 4*row;
++        const uint32_t* n = src + 3*row;
++        if (!std::memcmp(real, mid, 12) && !std::memcmp(real+4, mid+4, 12) &&
++            !std::memcmp(real+8, mid+8, 12)) continue;
++        // GX can receive the upper 3x3 verbatim or its inverse transpose.
++        // Leave any other authored lighting basis alone.
++        bool direct = true;
++        for (int r = 0; r < 3; ++r)
++            direct &= std::memcmp(real + 4*r, n + 3*r, 12) == 0;
++        if (!direct) {
++            bool inverse = true;
++            for (int r = 0; r < 3 && inverse; ++r) {
++                for (int c = 0; c < 3; ++c) {
++                    float dot = 0;
++                    for (int j = 0; j < 3; ++j) dot += f32(real[4*j+r]) * f32(n[3*j+c]);
++                    if (!(std::fabs(dot - float(r == c)) < .001f)) { inverse = false; break; }
++                }
++            }
++            if (!inverse) continue;
++        }
++        float m[12], inv[12];
++        for (int i = 0; i < 12; ++i) m[i] = f32(mid[i]);
++        if (!direct && !aff_inv(m, inv)) continue;
++        bool ok = true;
++        for (int i = 0; i < 12; ++i) ok &= std::isfinite(direct ? m[i] : inv[i]);
++        if (!ok) continue;
++        if (out == src) { std::memcpy(tmp, src, XI_NRM * 4); out = tmp; }
++        for (int r = 0; r < 3; ++r)
++            for (int c = 0; c < 3; ++c)
++                tmp[3*row+3*r+c] = u32(direct ? m[4*r+c] : inv[4*c+r]);
++    }
++    return out;
+ }
+
+ // A VC_DRAW's pieces (each n, then n vertices), drawn with one call.
+@@ -2672,6 +2781,9 @@
+         uint32_t xb[XB_WORDS];
+         const uint32_t* pos = lerp_xf ? lerp_xf : &xf[0];
+         const uint32_t* nrm = lerp_xf ? lerp_xf + XI_POS : &xf[0x400];
++        uint32_t palette[XI_NRM];
++        if (tls_refine_motion && mid_mode && !ghost_mode && !lerp_xf && xf[0x1026] == 0)
++            nrm = tls_palette_normals(nrm, palette);
+         // (the real frame's go straight from XF; only the halfway frame's second block is changed below)
+         if (mid_mode) {
+             std::memcpy(xb, &xf[0x500], 0x180 * 4);
+@@ -3169,6 +3281,71 @@
+ void interp_frame_end();
+ void rec_keep(const uint8_t* p);
+
++// A small group can contain several poses and repeat just one for a
++// material pass. Only take the group out of the ordinary occurrence/queue
++// matcher if every distinct pose has exactly one plausible partner, in both
++// directions. This also handles reordering with two orientations at one pivot.
++static bool tls_pose_group(TagRec& tag) {
++    constexpr size_t cap = 4;
++    if (tag.cur.size() < 2 || tag.prev.size() < 2 ||
++        tag.cur.size() > cap || tag.prev.size() > cap)
++        return false;
++    struct Pose { size_t slot; float m[12]; } cur[cap], prev[cap];
++    auto collect = [](const auto& loads, const float* inv, Pose* poses) {
++        size_t n = 0;
++        for (size_t i = 0; i < loads.size(); ++i) {
++            size_t j = 0;
++            while (j < n && loads[poses[j].slot] != loads[i]) ++j;
++            if (j < n) continue;
++            float m[12];
++            for (int k = 0; k < 12; ++k) m[k] = f32(loads[i][k]);
++            poses[n].slot = i;
++            aff_mul(inv, m, poses[n++].m);
++        }
++        return n;
++    };
++    const size_t n = collect(tag.cur, view_inv_cur, cur);
++    if (n < 2 || n != collect(tag.prev, view_inv_prev, prev)) return false;
++    unsigned claimed = 0;
++
++    for (size_t i = 0; i < n; ++i) {
++        size_t match = SIZE_MAX;
++        for (size_t j = 0; j < n; ++j) {
++            const auto& a = cur[i].m;
++            const auto& b = prev[j].m;
++            float d2 = 0;
++            for (int k : {3, 7, 11}) d2 += (a[k]-b[k]) * (a[k]-b[k]);
++            if (!(d2 <= .04f)) continue;
++            // Small turns only. Two nearby limbs with similar orientations
++            // are deliberately ambiguous and fall back to the usual rules.
++            float diff = 0, norm = 0;
++            for (int k = 0; k < 12; ++k) if (k % 4 != 3) {
++                diff += (a[k]-b[k]) * (a[k]-b[k]);
++                norm += a[k]*a[k];
++            }
++            if (!(norm > 1.e-12f && diff <= .025f * norm &&
++                  tls_rigid_turn(a, b))) continue;
++            if (match != SIZE_MAX || (claimed & (1u << j))) return false;
++            match = j;
++        }
++        if (match == SIZE_MAX) return false;
++        claimed |= 1u << match;
++        for (size_t k = 0; k < tag.cur.size(); ++k)
++            if (tag.cur[k] == tag.cur[cur[i].slot]) tag.group_match[k] = uint8_t(prev[match].slot);
++    }
++    return true;
++}
++
++// All group members see the same map for this camera in this replay.
++static size_t tls_pose_partner(TagRec& tag, size_t occ) {
++    if (occ >= 4 || occ >= tag.cur.size()) return SIZE_MAX;
++    if (tag.group_view != view_idx) {
++        tag.group_view = view_idx;
++        if (!tls_pose_group(tag)) tag.group_match[0] = UINT8_MAX;
++    }
++    return tag.group_match[0] == UINT8_MAX ? SIZE_MAX : tag.group_match[occ];
++}
++
+ // Model_DrawShapeMtx loads the same inverse transpose twice, first as a
+ // 3x3 lighting normal, then as a direction transform in position row 3.
+ // Rebuild both from the interpolated row 0. Keep translation zero, since
+@@ -3281,6 +3458,7 @@
+                             const bool on = rec->gen + 1 == mid_gen;
+                             if (!mid_again) { rec->step[2] = on ? rec->step[0] : -1; rec->step[0] = on ? rec->step[1] : -1; rec->step[1] = rec->prev.empty() ? -1 : 0; }
+                             rec->gen = mid_gen; rec->occ = 0; rec->used.assign(rec->prev.size(), 0);
++                            rec->group_view = UINT32_MAX;
+                         }
+                         uint32_t occ = rec ? rec->occ++ : 0;
+                         const bool had_prev = rec && !rec->prev.empty();
+@@ -3323,7 +3501,7 @@
+                             // the object at the same place in the world, whatever order the two frames drew
+                             // them in (a light's shaft pieces, sorted back to front, swap places as the
+                             // camera turns: paired by number, one went halfway to another's place)
+-                            size_t at_w = SIZE_MAX, at_near = SIZE_MAX;
++                            size_t at_w = SIZE_MAX, at_near = SIZE_MAX, partner = SIZE_MAX;
+                             bool newcomer = false;
+                             const bool world = view_ok && !tex && xf[0x1026] == 0 && g_dbg_var != 6;
+                             const bool copies = world && ncur != pv.size() && !rec->queue &&
+@@ -3356,8 +3534,11 @@
+                                 // number each went halfway to its neighbour's place for a frame (the rays'
+                                 // flicker). Matched by its place alone; and in a group once seen to move up, one
+                                 // that stands nowhere the frame before had one is new, not a dead one moved.
+-                                if (at_w != SIZE_MAX && at_w != occ) rec->queue = true;
+-                                if (at_w == SIZE_MAX && pv.size() <= 64 && g_ghost_kind != 3) {
++                                if (tls_refine_motion && at_w != occ && !rec->queue && g_ghost_kind != 3 && ncur <= 4 && pv.size() <= 4)
++                                    partner = tls_pose_partner(*rec, occ);
++                                if (partner == SIZE_MAX && at_w != SIZE_MAX && at_w != occ) rec->queue = true;
++                                if (at_w != SIZE_MAX) partner = SIZE_MAX;
++                                if (partner == SIZE_MAX && at_w == SIZE_MAX && pv.size() <= 64 && g_ghost_kind != 3) {
+                                     auto apart = [&](size_t i) {
+                                         float d = 0;
+                                         for (int r = 0; r < 3; ++r) {
+@@ -3387,6 +3568,10 @@
+                                 // Every pass needs the same previous pose, even when
+                                 // a preceding draw has already consumed that load.
+                                 prev = pv.front().data();
++                                same = true;
++                            } else if (partner != SIZE_MAX) {
++                                used[partner] = 1;
++                                prev = pv[partner].data();
+                                 same = true;
+                             } else if (at_w != SIZE_MAX) {
+                                 used[at_w] = 1;
+@@ -3514,7 +3699,7 @@
+                             else {
+                                 uint32_t w0[12], w1[12], wh[12];
+                                 for (int j = 0; j < 12; ++j) { w0[j] = u32(W0[j]); w1[j] = u32(W1[j]); }
+-                                ok = mtx_halfway(w0, w1, wh, same, true);
++                                ok = mtx_halfway(w0, w1, wh, same, tag);
+                                 // A rejected interpolation leaves the output unwritten.
+                                 if (ok) {
+                                     for (int j = 0; j < 12; ++j) Wh[j] = f32(wh[j]);

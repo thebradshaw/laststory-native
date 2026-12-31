@@ -6,6 +6,17 @@
 #include "rt.h"
 #include "video.h"
 #include "icons.h"
+#ifdef TLS_PORTABLE
+#include "motion.h"
+#include "model_motion.h"
+#endif
+#ifdef TLS_STATIC_GAME
+#include "game_timing.h"
+#include "gameplay_trace.h"
+#include "benchmark.h"
+#include "benchmark_event.h"
+#include "benchmark_field.h"
+#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -53,8 +64,13 @@ FILE* log = [] { const char* e = std::getenv("TLS_SPEEDLOG"); return e ? std::fo
 extern uint32_t g_update;
 // 8013CB68's second multiply by the speed (speed60.py): TLS_UNSPEED=0 leaves it squared.
 double tls_unspeed() {
+#ifdef TLS_STATIC_GAME
+    // The Android launcher sets the mode after loading the library.
+    return 1.0 / g_tls_speed;
+#else
     static const double k = [] { const char* e = std::getenv("TLS_UNSPEED"); return e && *e == '0' ? 1.0 : 1.0 / g_tls_speed; }();
     return k;
+#endif
 }
 double tls_speed(uint32_t site) {
     if (speedsites::log) {
@@ -219,10 +235,39 @@ PPCFunc o_strap;
 // the interface's 2D animations, movies, the cinematics' timeline, the
 // title sequence. TLS_NATIVE30=0 runs them every frame.
 bool native_halves = [] { const char* e = std::getenv("TLS_NATIVE30"); return !(e && *e == '0'); }();
+
+// Keep input thresholds and the aiming camera's response in seconds when
+// the Android trial runs the game loop twice as often.
+#ifdef TLS_STATIC_GAME
+uint32_t ticks_per_step = 1;
+#else
+constexpr uint32_t ticks_per_step = 1;
+#endif
+
 PPCFunc o_mtx, o_texmtx, o_shape, o_d2a, o_movie_task, o_thp, o_thp_decode, o_event, o_title, o_player;
 // TLS_OBJLOG=file: each player-object update, its frame, address and position (+0x600..+0x608)
 FILE* objlog = [] { const char* e = std::getenv("TLS_OBJLOG"); return e ? std::fopen(e, "w") : nullptr; }();
 void player_update(PPCContext& c) {
+#ifdef TLS_STATIC_GAME
+    if (tls_bench::active) {
+        auto& sample = tls_bench::sample;
+        uint32_t o = c.r[3];
+        const uint32_t manager = ld32(kSda - 0x5e20);
+        uint32_t primary = 0;
+        if (!(manager & 3) && ((manager >= 0x80000000 && manager <= 0x817fffb4) ||
+                (manager >= 0x90000000 && manager <= 0x93ffffb4)) && ld32(manager) == 0x80794920u)
+            primary = ld32(manager + 0x48);
+        // Prefer the controlled actor. If the manager has not selected one,
+        // stick to the same task for displacement measurements.
+        if ((!sample.player || o == (primary ? primary : tls_bench::route.first_actor)) && !(o & 3) &&
+            ((o >= 0x80000000u && o <= 0x817ff9f4u) || (o >= 0x90000000u && o <= 0x93fff9f4u))) {
+            sample.player = true;
+            sample.actor = o;
+            sample.x = std::bit_cast<float>(ld32(o + 0x528));
+            sample.z = std::bit_cast<float>(ld32(o + 0x530));
+        }
+    }
+#endif
     if (objlog) {
         uint32_t o = c.r[3];
         auto f = [&](uint32_t off) { uint32_t v = ld32(o + off); float x; std::memcpy(&x, &v, 4); return x; };
@@ -239,6 +284,19 @@ template <PPCFunc* O> void every_other(PPCContext& c) {
             O == &o_d2a ? "d2a" : O == &o_movie_task ? "movie" : O == &o_thp_decode ? "thp" : O == &o_event ? "event" : "title", calls, g_update);
     }
     if (want_fps == 60 && native_halves && (g_update & 1)) return;
+#ifdef TLS_STATIC_GAME
+    if constexpr (O == &o_thp_decode) tls_trace::activity_note(tls_trace::ThpDecode);
+    if constexpr (O == &o_event) tls_trace::activity_note(tls_trace::EventUpdate);
+    if constexpr (O == &o_title) {
+        tls_trace::activity_note(tls_trace::TitleUpdate);
+        if (tls_bench::active) {
+            const auto state = ld32(c.r[3] + 0x2ac);
+            tls_bench::sample.title_state = state;
+            if (state == 4 || state == 6 || (state >= 9 && state <= 11))
+                tls_bench::sample.menu = true;
+        }
+    }
+#endif
     (*O)(c);
 }
 void strap_update(PPCContext& c) {
@@ -332,7 +390,10 @@ struct CounterScan {
 // TLS_NO_GRADING=1 (no color-grading pass), TLS_DOF_SOFT=1 (depth of field radius 1.5 -> 0.375),
 // TLS_GODRAYS_HALF=1 (light shafts 255 -> 127.5)
 struct Poke { uint32_t addr, value; };
-std::vector<Poke> pokes = [] {
+// Android passes preferences after the shared library is loaded. Read
+// them at hook installation, before a game frame can use these settings.
+std::vector<Poke> pokes;
+std::vector<Poke> visual_settings() {
     std::vector<Poke> v;
     auto on = [](const char* n) { const char* e = std::getenv(n); return e && *e == '1'; };
     if (on("TLS_SHADOWS_HQ")) v.push_back({0x80C94C70, 0});
@@ -341,7 +402,7 @@ std::vector<Poke> pokes = [] {
         for (uint32_t a : {0x80C9495Cu, 0x80C94960u, 0x80794DA0u, 0x80794DA4u}) v.push_back({a, 0x3EC00000});
     if (on("TLS_GODRAYS_HALF")) v.push_back({0x80880E2C, 0x42FF0000});
     return v;
-}();
+}
 // The 2D animations (data/d2anime/*.d2a) drawn at another size: which one a D2A_Task plays is noted as
 // it is made; while it draws, its elements are placed anew about a point of the screen (D2ACommon_Placement).
 struct D2aScale { const char* name; float scale, x, y; };
@@ -357,9 +418,9 @@ std::vector<D2aScale> d2a_scales = [] {
 std::unordered_map<uint32_t, std::string> d2a_paths;
 uint32_t g_aim_frame = 0;                                // when the crossbow's mark (ui_seek.d2a) was last drawn
 const bool crossbow_a = std::getenv("TLS_CROSSBOW_A") != nullptr;
-bool aiming() { return g_aim_frame && g_update - g_aim_frame <= 2; }
+bool aiming() { return g_aim_frame && g_update - g_aim_frame <= 2 * ticks_per_step; }
 uint32_t g_menu_frame = 0;                               // when a part of the menus (camp_*.d2a) was last drawn
-bool in_menu() { return g_menu_frame && g_update - g_menu_frame <= 2; }
+bool in_menu() { return g_menu_frame && g_update - g_menu_frame <= 2 * ticks_per_step; }
 const D2aScale* d2a_now = nullptr;                      // the scale of the one being drawn
 const char* d2a_drawn = nullptr;                        // and its name
 const bool d2a_log = std::getenv("TLS_D2ALOG") != nullptr;   // (all of them, and where each element lands)
@@ -441,7 +502,18 @@ void d2a_draw(PPCContext& c) {
         for (const D2aScale& k : d2a_scales) if (it->second.find(k.name) != std::string::npos) d2a_now = &k;
         d2a_drawn = it->second.c_str();
         if (it->second == "ui_seek.d2a") g_aim_frame = g_update;
-        if (it->second.starts_with("camp_")) g_menu_frame = g_update;
+        const bool camp = it->second.starts_with("camp_");
+        if (camp) g_menu_frame = g_update;
+#ifdef TLS_STATIC_GAME
+        if (tls_bench::active) {
+            if (it->second == "title_cursor.d2a" || it->second.starts_with("title_logo_")) tls_bench::sample.menu = true;
+            if (it->second == "ui_c_black_mask.d2a") tls_bench::sample.mask = true;
+        }
+        if (tls_trace::activity_enabled.load(std::memory_order_relaxed)) {
+            if (camp) tls_trace::activity_note(tls_trace::CampDraw);
+            else if (it->second == "ui_c_black_mask.d2a") tls_trace::activity_note(tls_trace::BlackMaskDraw);
+        }
+#endif
     }
     // the action prompt while aiming says SHOOT: its A is R's then (crossbow_buttons). Set from here on
     // and not around this draw, which only queues its pictures.
@@ -609,7 +681,7 @@ void say(PPCContext& c, PPCFunc original) {
 // TLS_BLOOM=0 to 100: the bloom's strength in percent (0: the pass left out). The game's own settings,
 // set per area, are put back after each use, so the areas keep their differences.
 const uint32_t kFxSettings = kSda - 0x6718;         // the settings block (its address): +0x54 bloom on, +0x68 its strength
-const int bloom_percent = [] { const char* e = std::getenv("TLS_BLOOM"); return e && *e ? std::clamp(std::atoi(e), 0, 100) : 100; }();
+int bloom_percent = 100;
 PPCFunc o_fx_queue, o_bloom;
 void with_setting(PPCContext& c, PPCFunc f, uint32_t at, uint32_t value) {
     const uint32_t keep = ld32(at);
@@ -630,6 +702,32 @@ void bloom_draw(PPCContext& c) {
 void burst_frame();
 void swap_frame(PPCContext& c) {
     ++g_update;
+#ifdef TLS_PORTABLE
+    ++tls_model::frame;
+#endif
+#ifdef TLS_STATIC_GAME
+    // Sample once at the same game-thread boundary as the benchmark.
+    // No input injection or changes to guest state in normal play.
+    const bool tracing = tls_trace::activity_enabled.load(std::memory_order_relaxed) ||
+                         tls_trace::cadence_sampling.load(std::memory_order_relaxed);
+    if (tls_bench::active || tracing) {
+        const auto field = tls_bench::read_field();
+        const auto ev = tls_bench::read_event(ld32(kSda - 0x6180));
+        if (tracing)
+            tls_trace::guest_sample(ev.id, ev.active, ev.accelerated, ev.eligible, field.normal, field.cutscene);
+        if (tls_bench::active) {
+            auto& s = tls_bench::sample;
+            s.event_id = ev.id;
+            s.event = ev.active;
+            s.eligible = ev.eligible;
+            s.accelerated = ev.accelerated;
+            s.normal = field.normal;
+            s.cinematic = field.cutscene;
+            s.can_press = field.can_press;
+            tls_bench::tick(tls_trace::stamp(tls_trace::Clock::now()));
+        }
+    }
+#endif
     if (hints_once && !in_battle()) said.forget();
     burst_frame();
     for (const Poke& k : pokes) st32(k.addr, k.value);
@@ -699,9 +797,9 @@ void trigger_buttons(int chan, ClassicState& s) {
     const bool down = s.buttons & ZL;
     if (down && !t.down) { t.menu = in_menu(); t.since = g_update; }
     if (t.menu) {
-        const bool held = g_update - t.since >= kHeld;
+        const bool held = g_update - t.since >= kHeld * ticks_per_step;
         if (down && !held) s.buttons &= ~ZL;
-        if (!down && t.down && !held) t.tap = g_update + kTap;
+        if (!down && t.down && !held) t.tap = g_update + kTap * ticks_per_step;
     }
     t.down = down;
     if (t.tap) { if (g_update < t.tap) s.buttons |= L; else t.tap = 0; }
@@ -737,7 +835,7 @@ void set_camera(PPCContext& c) {
     for (int i = 0; i < 7; ++i) { uint32_t v = ld32(cam + at[i]); std::memcpy(&now[i], &v, 4); }
     if (g_update != last_frame) {                                 // (once a frame)
         const uint32_t held = video_classic(0).buttons & (aiming() ? 0x0294 : 0x0084);   // ZL, ZR; R and A while aiming
-        if (held != held_was) window = 45;                        // the weapon is drawn first: half a second
+        if (held != held_was) window = 45 * ticks_per_step;
         else if (window) --window;
         held_was = held;
         const float zoom = std::fabs(now[6] - was[6]);
@@ -751,7 +849,7 @@ void set_camera(PPCContext& c) {
             for (int i = 0; i < 7; ++i) off[i] += was[i] - now[i];
         }
         if (active) {
-            const float w = 0.6f, e = std::exp(-w);
+            const float w = 0.6f / ticks_per_step, e = std::exp(-w);
             for (int i = 0; i < 7; ++i) {
                 const float t = vel[i] + w * off[i];
                 off[i] = (off[i] + t) * e;
@@ -983,6 +1081,9 @@ void hbm_create(PPCContext& c) {
 bool loading_notice = std::getenv("TLS_LOADING") && *std::getenv("TLS_LOADING") == '1';
 PPCFunc o_loading;
 void loading_show(PPCContext& c) {
+#ifdef TLS_STATIC_GAME
+    tls_trace::activity_note(tls_trace::LoadingRequest);
+#endif
     if (loading_notice) o_loading(c);
 }
 
@@ -998,6 +1099,9 @@ int disc_fast = std::getenv("TLS_DISC_FAST") ? std::atoi(std::getenv("TLS_DISC_F
 constexpr uint32_t DISC_DONE_CB = 0x80046398, DISC_FLAG = 0x6840, DISC_GOT = 0x683C;
 void dvd_read(PPCContext& c) {
     const bool blocking = c.r[7] == DISC_DONE_CB;
+#ifdef TLS_STATIC_GAME
+    if (blocking) tls_trace::activity_note(tls_trace::BlockingRead);
+#endif
     if (blocking) g_disc_done = false;
     o_dvd_read(c);
     if (blocking && disc_fast)
@@ -1031,11 +1135,17 @@ void install() {
     o_unswizzle = ppc_hook("atnTex_Unswizzle", unswizzle);
     o_swap = ppc_hook("atnGfx_SwapFrame", swap_frame);
     o_strap = ppc_hook("StrapTask_Update", strap_update);
+    pokes = visual_settings();
+    const char* bloom = std::getenv("TLS_BLOOM");
+    bloom_percent = bloom && *bloom ? std::clamp(std::atoi(bloom), 0, 100) : 100;
     if (bloom_percent == 0) o_fx_queue = ppc_hook("PostFxManager_Queue", fx_queue);
     else if (bloom_percent < 100) o_bloom = ppc_hook("PostFxBloom_Draw", bloom_draw);
     o_d2a = ppc_hook("D2ATask_Update", every_other<&o_d2a>);
     // Event::MovieTask also draws the movie: it runs every frame (atn::VideoTHP, the decoder, keeps the 30)
     if (tasklog) o_movie_task = ppc_hook("EventMovieTask_Update", [](PPCContext& c) {
+#ifdef TLS_STATIC_GAME
+        tls_trace::activity_note(tls_trace::MovieUpdate);
+#endif
         static uint32_t calls = 0;
         if (calls++ % 60 == 0) std::fprintf(stderr, "task movie: call %u at frame %u\n", calls, g_update);
         o_movie_task(c);
@@ -1045,7 +1155,11 @@ void install() {
     o_thp_decode = ppc_hook("THPPlayer_DecodeNext", movie_decode);
     o_event = ppc_hook("EventManager_Update", every_other<&o_event>);
     o_title = ppc_hook("NewTitleTask_Update", every_other<&o_title>);
-    if (objlog) o_player = ppc_hook("PlayerTask_Update", player_update);
+    bool observe_player = objlog != nullptr;
+#ifdef TLS_STATIC_GAME
+    observe_player |= tls_bench::active;
+#endif
+    if (observe_player) o_player = ppc_hook("PlayerTask_Update", player_update);
     // Each position matrix the game loads through GXLoadPosMtxImm is named for the renderer's
     // halfway frames (an XF load to 0x1100 just before it, which wiikit's gx reads as the name):
     // the caller, the matrix's address and the caller's r28-r31 (the object it draws, mostly).
@@ -1062,12 +1176,33 @@ void install() {
         if (k != std::string::npos) std::sscanf(a.c_str() + k + 1, "%u:%u", &mtx_first, &mtx_n);
     }
     if (tag_kind || mtx_log)
-        o_shape = ppc_hook("Model_DrawShapeMtx", [](PPCContext& c) { g_shape = c.r[4]; o_shape(c); g_shape = 0; });
+        o_shape = ppc_hook("Model_DrawShapeMtx", [](PPCContext& c) {
+            const auto saved = g_shape;
+            g_shape = c.r[4];
+#ifdef TLS_PORTABLE
+            const auto prior = tls_model::current;
+            tls_model::current = {};
+            if (tls_refine_motion && (c.lr == 0x8009E11C || c.lr == 0x8009E184))
+                tls_model::current = tls_model::lookup(c.r[6], [](uint32_t p) { return ld32(p); });
+#endif
+            o_shape(c);
+#ifdef TLS_PORTABLE
+            tls_model::current = prior;
+#endif
+            g_shape = saved;
+        });
     o_d2a_init = ppc_hook("D2ATask_Init", d2a_init);
     o_d2a_draw = ppc_hook("D2ATask_Draw", d2a_draw);
     o_d2a_place = ppc_hook("D2ACommon_Placement", d2a_place);
     o_text = ppc_hook("Text_Draw", text_draw);
     wpad_set_classic_filter([](int chan, ClassicState& st) {
+#ifdef TLS_STATIC_GAME
+        if (tls_bench::active) {
+            const auto& p = tls_bench::route.pad;
+            st = chan == 0 ? ClassicState{true, p.buttons, p.lx, p.ly, p.rx} : ClassicState{};
+            return;
+        }
+#endif
         static const bool own = [] { const char* e = std::getenv("TLS_TRIGGERS"); return e && !std::strcmp(e, "own"); }();
         if (!own) trigger_buttons(chan, st);
         if (!crossbow_a) crossbow_buttons(chan, st);
@@ -1092,14 +1227,52 @@ void install() {
                 // Model_DrawShapeMtx's loads: one scratch matrix for every piece of a model drawn
                 // through it (a level's sections: 36 one frame, 45 the next), so the shape it draws
                 // tells them apart
-                if (c.lr == 0x8009BA28 || c.lr == 0x8009BA5C || c.lr == 0x8009BB30) k = k * 0x9E3779B97F4A7C15ull ^ g_shape;
+                bool shape = c.lr == 0x8009BA28 || c.lr == 0x8009BA5C || c.lr == 0x8009BB30;
+#ifdef TLS_PORTABLE
+                // Both palette paths share scratch matrices across shapes.
+                const bool palette = tls_refine_motion && (c.lr == 0x8009BACC || c.lr == 0x8009BB30);
+                shape |= palette;
+#endif
+                if (shape) k = k * 0x9E3779B97F4A7C15ull ^ g_shape;
                 if (tag_kind >= 2)
                     for (int r = 31; r >= 28; --r) k = k * 0x9E3779B97F4A7C15ull ^ c.r[r];
+#ifdef TLS_PORTABLE
+                const auto& model = tls_model::current;
+                const bool rigid = tls_refine_motion && c.lr == 0x8009BA28 && c.r[4] == 0;
+                const bool anchored = (palette || rigid) && model.owns(c.r[3]);
+                // A room and an actor can both own a palette. Preserve the
+                // original caller, shape, source and r28-r31 for rigid loads.
+                // Only indexed skin needs to match across different shapes.
+                if (palette && anchored) k = model.matrix_key(c.r[3]);
+#endif
                 uint64_t h = k * 0xFF51AFD7ED558CCDull;
                 tag = ((uint32_t)(h >> 32) & ~2u) | 1;          // (low bits 01: a position matrix)
-                st8(0xCC008000, 0x10);                         // XF load, one word, to 0x1100: the name
-                st32(0xCC008000, 0x1100);
-                st32(0xCC008000, tag);
+#ifdef TLS_PORTABLE
+                // 00 is indexed. 10 at row 0 denotes a rigid piece and at
+                // row 3 its companion lighting normal. Older motion mode
+                // uses the original 01 position names for every path.
+                if (palette && (tag & ~3u)) tag &= ~3u;
+                if (rigid || (!tls_classic_motion && c.lr == 0x8009BA5C && c.r[4] == 3))
+                    tag = (tag & ~3u) | 2u;
+#endif
+                st8(0xCC008000, 0x10);                         // XF name, optionally followed by the model origin
+#ifdef TLS_PORTABLE
+                if (anchored) {
+                    st32(0xCC008000, 4u << 16 | 0x1100);
+                    st32(0xCC008000, tag);
+                    // Include the buffer and skeleton in the pose key too.
+                    // A reused instance must never inherit the previous rig.
+                    uint64_t id = (uint64_t(model.model) << 32) | model.palette;
+                    id = (id * 0x9E3779B97F4A7C15ull ^ model.skeleton) * 0xFF51AFD7ED558CCDull;
+                    uint32_t owner = uint32_t(id >> 32);
+                    st32(0xCC008000, owner ? owner : 1u);
+                    for (const auto word : model.position) st32(0xCC008000, word);
+                } else
+#endif
+                {
+                    st32(0xCC008000, 0x1100);
+                    st32(0xCC008000, tag);
+                }
             }
             // TLS_VIEWSCAN=F1,F2 (debug): the loads of frames F1 and F2 in full, and the memory as of each
             if (static const char* vs = std::getenv("TLS_VIEWSCAN"); vs) {
@@ -1213,3 +1386,22 @@ void install() {
 RtGameLayer layer("The Last Story", install);
 
 }  // namespace
+
+#ifdef TLS_STATIC_GAME
+void tls_android_timing(bool native60) {
+    // The PC launcher supplies these through TLS_COUNTERS60. Keep the same
+    // small allowlist as config/counters60.txt for the pinned US translation.
+    // The other instrumented increments include audio and I/O bookkeeping.
+    constexpr uint32_t counters[] = {
+        13, 376, 379, 418, 419, 427, 715, 721, 733, 1418, 1421, 1468, 1504, 1912
+    };
+    static_assert(std::size(counters) == 14 && std::ranges::max(counters) < kSites);
+    std::memset(site_halved, 0, sizeof site_halved);
+    if (native60) for (const uint32_t site : counters) site_halved[site] = 1;
+    any_halved = native60;
+    native_halves = native60;
+    ticks_per_step = native60 ? 2 : 1;
+    want_fps = native60 ? 60u : 30u;
+    g_tls_speed = native60 ? 0.5 : 1.0;
+}
+#endif

@@ -1,0 +1,249 @@
+--- a/runtime/video.cpp
++++ b/runtime/video.cpp
+@@ -288,7 +288,10 @@
+ // than without (17 ms). The game itself runs exactly as before.
+ constexpr uint32_t XI_POS = 0x100, XI_NRM = 0x60, XI_PRJ = 7, XI_WORDS = XI_POS + XI_NRM + XI_PRJ;
+ // (vbo_seq: the quarter of the vertex ring its vertices went into, counted from 1 on; 0: not uploaded)
+-struct DrawRec { uint64_t key, loose; const uint8_t* vtx; size_t vtx_len; uint64_t vbo_seq; GLint base; uint32_t counts_at; uint32_t view; uint64_t rows; uint32_t owner{}, order{}, loose_order{}; };
++struct DrawRec { uint64_t key, loose; const uint8_t* vtx; size_t vtx_len; uint64_t vbo_seq; GLint base; uint32_t counts_at; uint32_t view; uint64_t rows; uint32_t owner{}, order{}, loose_order{};
++    uint8_t kind{}, primitive{};
++    uint64_t skin_key{};
++};
+ // A frame's commands: stretches of the game's own record buffers, held as long as the frame is
+ // (build 52; a copy of all of them, the vertices tens of megabytes a frame, before)
+ using Buf = std::shared_ptr<const std::vector<uint8_t>>;
+@@ -296,7 +299,7 @@
+ struct SegPos { size_t seg; const uint8_t* at; };
+ struct FrameRec { std::vector<Seg> segs; std::vector<DrawRec> draws; std::vector<uint32_t> xfs, counts; std::vector<SegPos> copies; };
+ FrameRec fr_prev, fr_cur;
+-TlsDrawMap<std::vector<uint32_t>> prev_by_key, prev_by_loose;
++TlsDrawMap<std::vector<uint32_t>> prev_by_key, prev_by_loose, prev_skin;
+ TlsDrawMap<uint32_t> cur_n_key, cur_n_loose;
+ std::unordered_map<uint32_t, int> tex_ups, tex_ups_cur;          // texture uploads in the frame, by id   // how many of each kind the current frame draws
+ struct TlsRoot {
+@@ -2704,59 +2707,127 @@
+     return owner;
+ }
+
++// Lights and material passes can change colour, normals, texture IDs and
++// coordinates without changing skinning. Hash just enough to find candidates.
++// Always verify the complete shape before using a different pose history.
++static uint64_t tls_skin_key(const DrawRec& d, uint32_t n, uint32_t npieces) {
++    uint64_t k = mix64(d.primitive, d.owner);
++    k = mix64(k, (uint64_t(n) << 32) | npieces);
++    k = mix64(k, d.rows);
++    uint32_t edges[6];
++    std::memcpy(edges, d.vtx + 4 + offsetof(GVtx, pos), 12);
++    std::memcpy(edges + 3, d.vtx + d.vtx_len - sizeof(GVtx) + offsetof(GVtx, pos), 12);
++    for (uint32_t w : edges) k = mix64(k, w);
++    return k;
++}
++
++static bool tls_same_skin(const DrawRec& a, const DrawRec& b) {
++    const uint8_t* p = a.vtx;
++    const uint8_t* q = b.vtx;
++    if (p == q) return true;
++    size_t left = a.vtx_len;   // lengths checked by caller
++    while (left) {
++        if (left < 4 || std::memcmp(p, q, 4)) return false;
++        uint32_t n;
++        std::memcpy(&n, p, 4);
++        p += 4; q += 4; left -= 4;
++        if (n > left / sizeof(GVtx)) return false;
++        left -= n * sizeof(GVtx);
++        for (uint32_t i = 0; i < n; ++i, p += sizeof(GVtx), q += sizeof(GVtx)) {
++            if (p[offsetof(GVtx, mtx)] != q[offsetof(GVtx, mtx)] ||
++                std::memcmp(p + offsetof(GVtx, pos), q + offsetof(GVtx, pos), 12)) return false;
++        }
++    }
++    return true;
++}
++
++// Bit per first row of each complete 3x4 matrix used in the draw.
++static uint64_t tls_skin_diff(uint64_t rows, const uint32_t* a, const uint32_t* b) {
++    uint64_t different = 0;
++    while (rows) {
++        const unsigned r = std::countr_zero(rows);
++        if (std::memcmp(a + 4*r, b + 4*r, 48)) different |= 1ull << r;
++        rows &= ~(7ull << r);
++    }
++    return different;
++}
++
+ static unsigned long long skin_repairs;
+ struct TlsSkinDraw {
+     struct Change { unsigned at; Mtx12 mid, prev; };
+     Change changed[64/3];
++    uint64_t masked = 0;
+     unsigned count = 0;
+
+     void check(const DrawRec& cur, const uint8_t* pieces) {
+         if (!cur.owner || cur.view != view_idx || cur.rows != draw_rows || cur.vtx != pieces ||
+             !(draw_rows & row_prev_ok) || mid_t != .5f) return;
+-        const auto list = prev_by_key.find(cur.key);
+-        if (!list || list->second.size() > 32) return;
++        const auto list = prev_skin.find(cur.skin_key);
++        if (!list || list->second.size() > 64) return;
++        // Repeated material passes often agree with every named bone.
++        // Avoid walking any vertex streams when all their matrices agree.
++        if (list->second.size() > 1) {
++            bool disagreement = false;
++            for (uint32_t i : list->second) {
++                if (tls_skin_diff(draw_rows, row_prev, fr_prev.xfs.data() + size_t(i)*XI_WORDS)) {
++                    disagreement = true;
++                    break;
++                }
++            }
++            if (!disagreement) return;
++        }
+         const uint32_t* prior = nullptr;
++        uint64_t unsupported = 0, conflicts = 0;
+         for (uint32_t i : list->second) {
+             const DrawRec& prev = fr_prev.draws[i];
+             if (prev.owner != cur.owner || prev.view != cur.view || prev.rows != cur.rows ||
+-                prev.vtx_len != cur.vtx_len) continue;
+-            const auto* m = fr_prev.xfs.data()+size_t(i)*XI_WORDS;
+-            if (m[XI_POS+XI_NRM+6]) continue;
+-            // A material may be drawn many times by the same actor.
+-            // Ambiguous histories keep the ordinary pose decisions.
+-            if (prior) return;
+-            prior = m;
++                prev.primitive != cur.primitive || prev.vtx_len != cur.vtx_len) continue;
++            const auto* m = fr_prev.xfs.data() + size_t(i)*XI_WORDS;
++            const uint64_t diff = tls_skin_diff(draw_rows, row_prev, m);
++            // The sole candidate agrees with the ordinary interpolation.
++            // Avoid walking the vertex stream in the common case.
++            if (!diff && list->second.size() == 1) return;
++            if (!tls_same_skin(prev, cur)) continue;
++            if (!prior) {
++                prior = m;
++                unsupported = diff;
++            } else {
++                // Keep a tag supported by any verified previous pass.
++                unsupported &= diff;
++                conflicts |= tls_skin_diff(draw_rows, prior, m);
++            }
++            if (!unsupported) return;
+         }
+         if (!prior) return;
+-        const TlsPose* pose = nullptr;
+-        for (uint64_t rows = draw_rows; rows;) {
+-            const unsigned row = std::countr_zero(rows), at = 4*row;
+-            rows &= ~(7ull << row);
+-            if (((row_prev_ok >> row)&7) != 7 || !std::memcmp(row_prev+at, prior+at, 48)) continue;
+-            if (!pose) {
+-                const auto it = tls_poses.find(tls_pose_key(cur.owner, view_idx));
+-                if (it == tls_poses.end() || !it->second.checked || it->second.snap ||
+-                    !it->second.indexed || !it->second.last_indexed) return;
+-                pose = &it->second;
+-                // The fast key is a sample. Confirm every vertex and matrix
+-                // index only on a disagreement, not on ordinary animation.
+-                const auto i = size_t(prior - fr_prev.xfs.data()) / XI_WORDS;
+-                const uint8_t* before = fr_prev.draws[i].vtx;
+-                if (before != pieces && std::memcmp(pieces, before, cur.vtx_len)) return;
+-            }
++        const auto it = tls_poses.find(tls_pose_key(cur.owner, view_idx));
++        if (it == tls_poses.end() || !it->second.checked || it->second.snap ||
++            !it->second.indexed || !it->second.last_indexed) return;
++        const TlsPose* pose = &it->second;
++        for (; unsupported; unsupported &= unsupported - 1) {
++            const unsigned row = std::countr_zero(unsupported), at = 4*row;
++            if (((row_prev_ok >> row)&7) != 7) continue;
+             if (!row_tag[row] || (row_tag[row]&3) || row_owner[row] != cur.owner) continue;
+             float a[12], b[12], old[12], now[12], halfway[12], eye[12];
+             for (int j=0; j<12; ++j) {
+                 a[j] = f32(prior[at+j]);
+                 b[j] = f32(xf_real[at+j]);
+             }
+-            aff_mul(view_inv_prev, a, old);
+             aff_mul(view_inv_cur, b, now);
+-            Mtx12 p, q, h;
+-            for (int j=0; j<12; ++j) { p[j]=u32(old[j]); q[j]=u32(now[j]); }
+-            const bool ok = mtx_halfway(p.data(), q.data(), h.data(), true, row_tag[row], pose->step);
+-            for (int j=0; j<12; ++j)
+-                halfway[j] = ok ? f32(h[j]) : between(old[j], now[j]);
++            const bool carry = (conflicts >> row) & 1;
++            if (carry) {
++                // No pass supports the tag, and different passes put this joint
++                // in different places. Keep its current local pose and take
++                // only the model and camera step, as for newly visible joints.
++                std::memcpy(halfway, now, sizeof halfway);
++                for (int r=0; r<3; ++r) halfway[4*r+3] -= .5f * pose->step[r];
++            } else {
++                aff_mul(view_inv_prev, a, old);
++                Mtx12 p, q, h;
++                for (int j=0; j<12; ++j) { p[j]=u32(old[j]); q[j]=u32(now[j]); }
++                const bool ok = mtx_halfway(p.data(), q.data(), h.data(), true, row_tag[row], pose->step);
++                for (int j=0; j<12; ++j)
++                    halfway[j] = ok ? f32(h[j]) : between(old[j], now[j]);
++            }
+             aff_mul(view_half, halfway, eye);
+             bool finite = true;
+             for (float v : eye) finite &= std::fabs(v) < 1.e30f;
+@@ -2765,12 +2836,16 @@
+             saved.at = at;
+             std::memcpy(saved.mid.data(), xf+at, 48);
+             std::memcpy(saved.prev.data(), row_prev+at, 48);
+-            std::memcpy(row_prev+at, prior+at, 48);
++            if (carry) {
++                masked |= 7ull << row;
++                row_prev_ok &= ~(7ull << row);
++            } else std::memcpy(row_prev+at, prior+at, 48);
+             for (int j=0; j<12; ++j) xf[at+j] = u32(eye[j]);
+             if (!mid_again) ++skin_repairs;
+         }
+     }
+     ~TlsSkinDraw() {
++        row_prev_ok |= masked;
+         for (unsigned k=0; k<count; ++k) {
+             const auto& s = changed[k];
+             std::memcpy(xf+s.at, s.mid.data(), 48);
+@@ -2848,7 +2923,17 @@
+         if (!mid_mode) {
+             fr_cur.draws.push_back({key, loose, pieces, len, 0, 0, 0, uint32_t(views_cur.size()), draw_rows});
+             own = &fr_cur.draws.back();
+-            if (xf[0x1026] == 0) own->owner = tls_skin_owner(draw_rows);
++            if (tls_refine_motion && n) {
++                // An unchanged draw count doesn't imply an unchanged pass order.
++                // Distinguish projections, tagged poses and colour/alpha masks.
++                own->kind = (bp[0x41] & 0x18) | (xf[0x1026] ? 1 : 0) |
++                    (tags_seen && draw_rows != ~0ull && !(draw_rows & ~row_named) ? 2 : 0);
++                if (xf[0x1026] == 0) own->owner = tls_skin_owner(draw_rows);
++                if (own->owner) {
++                    own->primitive = prim;
++                    own->skin_key = tls_skin_key(*own, n, npieces);
++                }
++            }
+             // The draw count owns the live range. Each slot is completely
+             // overwritten below. Reusing it avoids a 1436-byte zero fill per
+             // draw, even on a cut where the midpoint is suppressed.
+@@ -2884,6 +2969,7 @@
+                 a = &fr_prev.draws[it->second[ko]], full = true;
+             else if (auto jt = prev_by_loose.find(loose); jt != prev_by_loose.end() && lo < jt->second.size() && jt->second.size() == cur_n_loose[loose])
+                 a = &fr_prev.draws[jt->second[lo]];
++            if (a && own && a->kind != own->kind) { a = nullptr; full = false; }
+             // a match by order whose matrix lands far from where the camera
+             // would have taken it is another object of the same kind (the
+             // order shifted): halfway between the two would put it nowhere
+@@ -2929,7 +3015,7 @@
+                     float best = 1e30f, second = 1e30f;
+                     uint32_t at = UINT32_MAX;
+                     for (uint32_t idx : it->second) {
+-                        if (prev_used.count(idx)) continue;
++                        if (prev_used.count(idx) || (own && fr_prev.draws[idx].kind != own->kind)) continue;
+                         const uint32_t* xa = &fr_prev.xfs[(size_t)idx * XI_WORDS];
+                         float ta[3] = {f32(xa[row * 4 + 3]), f32(xa[row * 4 + 7]), f32(xa[row * 4 + 11])}, p[3];
+                         for (int r = 0; r < 3; ++r)
+@@ -5220,9 +5306,12 @@
+     fr_cur.draws.clear();
+     // Keep transform storage at its high-water mark for the next use.
+     fr_cur.copies.clear();
++    prev_skin.clear();
+     prev_by_key.clear();
+     prev_by_loose.clear();
+     for (uint32_t i = 0; i < fr_prev.draws.size(); ++i) {
++        const DrawRec& d = fr_prev.draws[i];
++        if (d.owner) prev_skin[d.skin_key].push_back(i);
+         prev_by_key[fr_prev.draws[i].key].push_back(i);
+         prev_by_loose[fr_prev.draws[i].loose].push_back(i);
+     }

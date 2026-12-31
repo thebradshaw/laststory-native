@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Weapon motion · TLS</title>
+<style>
+*{box-sizing:border-box}body{background:#0d1419;color:#e7eeee;font:16px system-ui;margin:0}
+main{max-width:990px;margin:auto;padding:clamp(14px,3vw,32px)}header,nav,footer{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+small,code,output{font-family:ui-monospace,monospace}small{text-transform:uppercase;letter-spacing:.14em;color:#a6c7c6}
+h1{font-size:clamp(23px,4vw,36px);font-weight:550;margin:0;letter-spacing:-.04em}header{justify-content:space-between;margin:8px 0 20px}
+section{position:relative;background:#030709;aspect-ratio:16/9;border-radius:8px;overflow:hidden}
+img,svg{position:absolute;width:100%;height:100%;top:0;left:0}svg{cursor:crosshair}
+nav{padding:15px 0;gap:8px}button,code{background:#22303b;color:inherit;border:1px solid #394c59;padding:9px 14px;border-radius:6px}
+button{cursor:pointer;font:inherit}button:hover,button:focus{border-color:#a1ebd9}input{flex:1;min-width:100px;accent-color:#9aecdb}
+p,footer{color:#9fb1bd;line-height:1.55}footer{border-top:1px solid #293c49;padding-top:14px}code{display:block;overflow-wrap:anywhere}
+#status{font-size:14px;letter-spacing:0}.blade{color:#64f7d4}.hilt{color:#ffba58}.alt{color:#fe8bb4}output{font-size:14px}
+</style>
+<main>
+<small>TLS / Private capture</small>
+<header><h1>Weapon motion</h1><output id="info"></output></header>
+<section><img id="scene" alt="Recorded game picture"><svg id="marks" viewBox="0 0 320 180" role="img" aria-label="Blade and hilt markers"></svg></section>
+<nav><button id="prev" aria-label="Previous picture">←</button><button id="play">Play ¼×</button><button id="next" aria-label="Next picture">→</button><input aria-label="Frame" id="slider" type="range" min="0" step="1"><button id="clear">Reset picks</button></nav>
+<footer><b class="blade">● Blade</b><b class="hilt">● Hilt</b><b class="alt">○ Candidate pose</b><span>× Before draw corrections</span></footer>
+<p id="status"></p>
+<p>Pause on an original picture. Click the tip of the blade, then the centre of the hilt. Use these arguments for the same recording and check both tracks from several angles. Missing or ambiguous matches leave gaps.</p>
+<code id="args">Choose an original picture to begin.</code>
+<p>Each step advances one available thumbnail. The playback speed is approximate. Rings show a candidate before draw corrections, only where the baseline matched. Screen distance alone cannot confirm identity.</p>
+</main>
+<script>
+const [film,tracks]=__DATA__;
+const $=id=>document.getElementById(id), slider=$('slider'), panel=$('marks');
+let i=Math.max(0,film.findIndex(t=>t[1]==='real')), picks=[], ref=-1, timer=0;
+const colors=['#64f7d4','#ffba58'];
+function marker(x,y,color,type){
+  if(x==null||y==null)return;
+  const el=document.createElementNS(panel.namespaceURI,type==='cross'?'path':'circle');
+  for(const [a,v] of Object.entries(type==='cross'?{d:'M'+(x-1.6)+' '+y+'h3.2M'+x+' '+(y-1.6)+'v3.2'}:{cx:x,cy:y,r:type==='ring'?2.8:1.6}))el.setAttribute(a,v);
+  el.setAttribute('stroke',type==='dot'?'#02080d':color);
+  el.setAttribute('stroke-width',.55);el.setAttribute('fill',type==='dot'?color:'none');panel.append(el);
+}
+function show(n){
+  i=Math.min(Math.max(0,n),film.length-1);slider.value=i;
+  const [tick,kind,gap,src]=film[i], real=kind==='real';
+  $('info').textContent='Update '+tick+'  ·  '+(real?'Original':'Interpolated')+'  ·  '+(gap==null?'—':gap.toFixed(2)+' ms');
+  $('scene').hidden=!src;if(src)$('scene').src='data:image/png;base64,'+src;
+  panel.replaceChildren();
+  const status=[];
+  tracks.filter(r=>r.frame===tick).forEach(r=>{
+    let k=r.landmark==='blade'?0:1;
+    if(!real){marker(r.pre_x,r.pre_y,'#fff','cross');marker(r.candidate_x,r.candidate_y,'#fe8bb4','ring')}
+    marker(real?r.xy_x:r.middle_x,real?r.xy_y:r.middle_y,colors[k],'dot');
+    status.push(r.landmark+' · '+(real?(r.xy_x==null?'unresolved':'draw '+r.draw):r.status+(r.pose_verified?' · pose verified':'')));
+  });
+  if(i===ref)picks.forEach(([x,y],k)=>marker(x,y,colors[k],'dot'));
+  $('status').textContent=(src?'':'No matching thumbnail. ')+(status.join('     /     ')||'Reference selection · 320 × 180 preview coordinates');
+}
+function stop(){clearInterval(timer);timer=0;$('play').textContent='Play ¼×'}
+function step(n){stop();show(i+n)}
+$('play').onclick=()=>{if(timer){stop();return}if(i===film.length-1)show(0);$('play').textContent='Pause';timer=setInterval(()=>{if(i===film.length-1)stop();else show(i+1)},1000/15)};
+slider.max=film.length-1;slider.oninput=()=>{stop();show(+slider.value)};
+$('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);
+$('clear').onclick=()=>{stop();picks=[];ref=-1;$('args').textContent='Choose the blade, then the hilt.';show(i)};
+document.onkeydown=e=>{if(e.target===slider)return;if(e.key==='ArrowLeft')step(-1);if(e.key==='ArrowRight')step(1)};
+panel.onclick=e=>{
+  stop();
+  if(film[i][1]!=='real'||!film[i][3]){$('args').textContent='Pick on an original thumbnail.';return}
+  if(picks.length===2||i!==ref){picks=[];ref=i}
+  const b=panel.getBoundingClientRect();
+  picks.push([320*(e.clientX-b.left)/b.width,180*(e.clientY-b.top)/b.height]);
+  $('args').textContent='--frame '+film[i][0]+' '+picks.map((p,k)=>(k?'--hilt ':'--blade ')+p.map(x=>x.toFixed(2)).join(' ')).join(' ');
+  show(i)
+};
+show(i);
+</script>
+</html>

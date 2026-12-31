@@ -1,0 +1,1983 @@
+diff --git a/runtime/audio.cpp b/runtime/audio.cpp
+index fc8702e..8a74799 100644
+--- a/runtime/audio.cpp
++++ b/runtime/audio.cpp
+@@ -134,7 +134,10 @@ void audio_play(const uint8_t* be_rl, uint32_t frames, uint32_t rate) {
+         if (++underruns <= 5 || underruns % 20 == 1) rt_log("audio: %llu underruns; %.0f ms are kept ready now", (unsigned long long)underruns, kTarget * 1000);
+     } else if (playing) cushion((double)queued / (rate * 4.0), (double)frames / rate, false);
+     if (queued > (int)((kTarget * 3 + 0.04) * rate * 4)) {
+-        if (++dropped % 100 == 1) rt_log("audio: %llu blocks dropped (the device is behind)", (unsigned long long)dropped);
++        // A paused Android device can drop many blocks. Preserve the first
++        // warning and cumulative counts without drowning out frame reports.
++        ++dropped;
++        if ((dropped & (dropped - 1)) == 0) rt_log("audio: %llu blocks dropped (the device is behind)", (unsigned long long)dropped);
+         return;
+     }
+     if (!playing && queued < (int)(frames * 4)) fade_in = kFade;    // (the first piece after a gap)
+diff --git a/runtime/core.cpp b/runtime/core.cpp
+index 28bc0d6..50024af 100644
+--- a/runtime/core.cpp
++++ b/runtime/core.cpp
+@@ -2,6 +2,12 @@
+ // address -> function dispatch, hooks, the address space above 0xC0000000,
+ // symbol names and crash reports.
+ #include "rt.h"
++#ifdef TLS_PORTABLE
++#include "portable.h"
++#endif
++#ifdef __ANDROID__
++#include <android/log.h>
++#endif
+ #include <algorithm>
+ #include <chrono>
+ #include <cstdlib>
+@@ -78,6 +84,9 @@ void count_icall(ICalls& ic, uint32_t addr) {
+ }  // namespace
+
+ void ppc_call_indirect(PPCContext& c, uint32_t addr) {
++#ifdef TLS_PORTABLE
++    if (tls_portable) return tls_call(c, addr);
++#endif
+     if (ICalls* ic = icalls()) count_icall(*ic, addr);
+     PPCFunc f = ppc_lookup(addr);
+     if (!f) {
+@@ -89,6 +98,9 @@ void ppc_call_indirect(PPCContext& c, uint32_t addr) {
+ }
+
+ PPCFunc ppc_hook(const char* name, PPCFunc fn) {
++#ifdef TLS_PORTABLE
++    if (tls_portable) return tls_hook(name, fn);
++#endif
+     for (const PPCHook* h = g_ppc_hooks; h->name; ++h)
+         if (!std::strcmp(h->name, name)) { *h->slot = fn; return h->orig; }
+     return nullptr;
+@@ -109,6 +121,9 @@ void rt_game_install() {
+ }
+
+ uint32_t ppc_symbol(const char* name) {
++#ifdef TLS_PORTABLE
++    if (tls_portable) return tls_symbol(name);
++#endif
+     for (const PPCSymbol* s = g_ppc_symbols; s->name; ++s)
+         if (!std::strcmp(s->name, name)) return s->addr;
+     return 0;
+@@ -242,6 +257,12 @@ std::string rt_name(uint32_t a) {
+ void rt_log(const char* fmt, ...) {
+     va_list ap;
+     va_start(ap, fmt);
++#ifdef __ANDROID__
++    va_list copy;
++    va_copy(copy, ap);
++    __android_log_vprint(ANDROID_LOG_INFO, "TLSRuntime", fmt, copy);
++    va_end(copy);
++#endif
+     std::vfprintf(stderr, fmt, ap);
+     va_end(ap);
+     std::fputc('\n', stderr);
+@@ -263,6 +284,12 @@ void rt_backtrace(const PPCContext& c, FILE* out, int max) {
+     va_list ap;
+     va_start(ap, fmt);
+     std::fprintf(stderr, "wiikit: ");
++#ifdef __ANDROID__
++    va_list copy;
++    va_copy(copy, ap);
++    __android_log_vprint(ANDROID_LOG_ERROR, "TLSRuntime", fmt, copy);
++    va_end(copy);
++#endif
+     std::vfprintf(stderr, fmt, ap);
+     va_end(ap);
+     std::fputc('\n', stderr);
+diff --git a/runtime/disc.cpp b/runtime/disc.cpp
+index 39c6d68..14ef5ba 100644
+--- a/runtime/disc.cpp
++++ b/runtime/disc.cpp
+@@ -130,7 +130,17 @@ void walk(const std::string& root) {
+     for (uint32_t i = 1; i < total; ++i) {
+         uint8_t* e = f + i * 12;
+         while (i >= stack.back().first) stack.pop_back();
+-        std::string name = names + (be32(e) & 0xFFFFFF);
++        // Match the importer's Latin-1 disc name to UTF-8 file name mapping.
++        const char* leaf = names + (be32(e) & 0xFFFFFF);
++        std::string name;
++        while (*leaf) {
++            auto ch = static_cast<unsigned char>(*leaf++);
++            if (ch < 128) name.push_back(char(ch));
++            else {
++                name.push_back(char(0xc0u | (ch >> 6)));
++                name.push_back(char(0x80u | (ch & 63)));
++            }
++        }
+         if (e[0]) {
+             stack.push_back({be32(e + 8), stack.back().second + name + "/"});
+             continue;
+diff --git a/runtime/gxshader.cpp b/runtime/gxshader.cpp
+index edd8bab..94dc1b2 100644
+--- a/runtime/gxshader.cpp
++++ b/runtime/gxshader.cpp
+@@ -211,6 +211,27 @@ ivec4 S(sampler2D s, int map, ivec2 c) {
+     return ivec4(round(texture(s, (vec2(c) + 0.5) * u_texdim[map].xy) * 255.0));
+ }
+ int idot(ivec3 a, ivec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
++// The dynamic selector is in the previously unused PS word u_alpha.w.
++// Retain signed D, intentional negative wrap, the alpha path and GX compare
++// modes. Only protect a positive overflow as it enters a byte-wide RGB input.
++ivec3 tlsByte(ivec3 v) {
++    return (u_alpha.w == 2 ? min(v, ivec3(255)) : v) & 255;
++}
++ivec3 tlsInput(ivec3 v, uint src) {
++    return src < 8u && (src & 1u) == 0u ? tlsByte(v) : (v & 255);
++}
++// Express the same fixed point interpolation without signed shifts or a
++// signed difference product. Every integer here fits exactly in a highp
++// binary32 significand. The rounding offset is applied before division.
++ivec3 tlsCombine(ivec3 a, ivec3 b, ivec3 c, ivec3 d, uint bias, uint op, uint scale) {
++    vec3 t = vec3(c) + floor(vec3(c) * (1.0 / 128.0));
++    float mul = scale == 1u ? 2.0 : scale == 2u ? 4.0 : 1.0;
++    vec3 sum = vec3(a) * (256.0 - t) + vec3(b) * t;
++    vec3 l = floor((sum * mul + (op != 0u ? 127.0 : 128.0)) * (1.0 / 256.0));
++    vec3 base = (vec3(d) + (bias == 1u ? 128.0 : bias == 2u ? -128.0 : 0.0)) * mul;
++    vec3 v = op != 0u ? base - l : base + l;
++    return ivec3(scale == 3u ? floor(v * 0.5) : v);
++}
+ void main() {
+     ivec4 prev = u_reg[0], c0 = u_reg[1], c1 = u_reg[2], c2 = u_reg[3];
+     ivec4 col0 = ivec4(round(v_col0 * 255.0)), col1 = ivec4(round(v_col1 * 255.0));
+@@ -260,6 +281,9 @@ void combiner(std::string& s, uint32_t env, bool alpha, const char* out) {
+         int sh = scale == 1 ? 1 : scale == 2 ? 2 : 0;
+         w(s, "        %s %s = (((td%s%s) << %d) %s ((((ta%s << 8) + (tb%s - ta%s) * (tc%s + (tc%s >> 7))) << %d) + %d >> 8))%s;\n",
+           T, out, c, bv[bias], sh, op ? "-" : "+", c, c, c, c, c, sh, op ? 127 : 128, scale == 3 ? " >> 1" : "");
++        if (!alpha)
++            w(s, "        if (u_alpha.w != 0) %s = tlsCombine(ta.rgb, tb.rgb, tc.rgb, td.rgb, %uu, %uu, %uu);\n",
++              out, bias, op, scale);
+     } else {
+         uint32_t mode = scale << 1 | op;
+         const char* cmp = (mode & 1) ? "==" : ">";
+@@ -387,15 +411,15 @@ std::string fragment_shader(const uint32_t* bp) {
+         }
+         uint32_t ks = bp[0xF6 + st / 2] >> (10 * (st & 1)), kc = ks >> 4 & 31, ka = ks >> 9 & 31;
+         w(s, "        konst = ivec4(%s, %s);\n", kcolor(kc).c_str(), kalpha(ka).c_str());
+-        w(s, "        ivec4 ta = ivec4(%s, %s) & 255;\n", CIN[cenv >> 12 & 15], AIN[aenv >> 13 & 7]);
+-        w(s, "        ivec4 tb = ivec4(%s, %s) & 255;\n", CIN[cenv >> 8 & 15], AIN[aenv >> 10 & 7]);
+-        w(s, "        ivec4 tc = ivec4(%s, %s) & 255;\n", CIN[cenv >> 4 & 15], AIN[aenv >> 7 & 7]);
++        w(s, "        ivec4 ta = ivec4(tlsInput(%s, %uu), %s & 255);\n", CIN[cenv >> 12 & 15], cenv >> 12 & 15, AIN[aenv >> 13 & 7]);
++        w(s, "        ivec4 tb = ivec4(tlsInput(%s, %uu), %s & 255);\n", CIN[cenv >> 8 & 15], cenv >> 8 & 15, AIN[aenv >> 10 & 7]);
++        w(s, "        ivec4 tc = ivec4(tlsInput(%s, %uu), %s & 255);\n", CIN[cenv >> 4 & 15], cenv >> 4 & 15, AIN[aenv >> 7 & 7]);
+         w(s, "        ivec4 td = ivec4(%s, %s);\n", CIN[cenv & 15], AIN[aenv >> 4 & 7]);
+         combiner(s, cenv, false, "rc");
+         combiner(s, aenv, true, "ra");
+         w(s, "        %s.rgb = rc;\n        %s.a = ra;\n    }\n", REG[cenv >> 22 & 3], REG[aenv >> 22 & 3]);
+     }
+-    s += "    ivec4 fin = prev & 255;\n";
++    s += "    ivec4 fin = ivec4(tlsByte(prev.rgb), prev.a & 255);\n";
+     uint32_t at = bp[0xF3], c0 = at >> 16 & 7, c1 = at >> 19 & 7, logic = at >> 22 & 3;
+     if (!(c0 == 7 && c1 == 7 && logic != 2)) {
+         char t0[64], t1[64];
+@@ -516,6 +540,7 @@ ivec4 comb(uint env, ivec4 a, ivec4 b, ivec4 c, ivec4 d) {
+         ivec4 base = (d + (bias == 1u ? 128 : bias == 2u ? -128 : 0)) << sh;
+         v = op != 0u ? base - l : base + l;
+         if (scale == 3u) v >>= 1;
++        if (u_alpha.w != 0) v.rgb = tlsCombine(a.rgb, b.rgb, c.rgb, d.rgb, bias, op, scale);
+     } else {
+         uint mode = scale << 1 | op;
+         if (mode < 6u) {
+@@ -584,16 +609,16 @@ void main() {
+         }
+         uint ks = BP(64u + (st >> 1)) >> (10u * (st & 1u));
+         konst = ivec4(kcolor(ks >> 4 & 31u), kalpha(ks >> 9 & 31u));
+-        ivec4 ta = ivec4(cin(cenv >> 12 & 15u), ain(aenv >> 13 & 7u)) & 255;
+-        ivec4 tb = ivec4(cin(cenv >> 8 & 15u), ain(aenv >> 10 & 7u)) & 255;
+-        ivec4 tc = ivec4(cin(cenv >> 4 & 15u), ain(aenv >> 7 & 7u)) & 255;
++        ivec4 ta = ivec4(tlsInput(cin(cenv >> 12 & 15u), cenv >> 12 & 15u), ain(aenv >> 13 & 7u) & 255);
++        ivec4 tb = ivec4(tlsInput(cin(cenv >> 8 & 15u), cenv >> 8 & 15u), ain(aenv >> 10 & 7u) & 255);
++        ivec4 tc = ivec4(tlsInput(cin(cenv >> 4 & 15u), cenv >> 4 & 15u), ain(aenv >> 7 & 7u) & 255);
+         ivec4 td = ivec4(cin(cenv & 15u), ain(aenv >> 4 & 7u));
+         ivec3 rc = comb(cenv, ta, tb, tc, td).rgb;
+         int ra = comb(aenv, ta, tb, tc, td).a;
+         r[cenv >> 22 & 3u].rgb = rc;
+         r[aenv >> 22 & 3u].a = ra;
+     }
+-    ivec4 fin = r[0] & 255;
++    ivec4 fin = ivec4(tlsByte(r[0].rgb), r[0].a & 255);
+     uint at = BP(2u), logic = at >> 22 & 3u;
+     bool p0 = acmp(at >> 16 & 7u, fin.a, u_alpha.x), p1 = acmp(at >> 19 & 7u, fin.a, u_alpha.y);
+     if (!(logic == 0u ? p0 && p1 : logic == 1u ? p0 || p1 : logic == 2u ? p0 != p1 : p0 == p1)) discard;
+diff --git a/runtime/mem.cpp b/runtime/mem.cpp
+index 3d88a57..424d706 100644
+--- a/runtime/mem.cpp
++++ b/runtime/mem.cpp
+@@ -22,6 +22,10 @@ static const Region kRegions[] = {
+
+ #ifndef _WIN32
+ constexpr size_t kLarge = size_t(2) << 20;
++#if defined(__ANDROID__)
++static bool large_pages() { return false; }
++size_t mem_large_code() { return 0; } // Keep Android's ELF mappings intact.
++#else
+ static bool large_pages() { const char* e = std::getenv("WIIKIT_LARGEPAGES"); return !(e && *e == '0'); }
+
+ // The program's own code on 2 MB pages (Linux). The recompiled game is tens of MB of it, and a frame runs through
+@@ -58,6 +62,7 @@ size_t mem_large_code() {
+     } else munmap(room, n + kLarge);
+     return done;
+ }
++#endif
+ #else
+ size_t mem_large_code() { return 0; }
+ #endif
+diff --git a/runtime/os.cpp b/runtime/os.cpp
+index b00630b..e06b3de 100644
+--- a/runtime/os.cpp
++++ b/runtime/os.cpp
+@@ -22,6 +22,9 @@
+ // point, unless the handler rescheduled first: then this host thread parks
+ // inside SelectThread like any other, still inside the delivery.
+ #include "video.h"
++#ifdef TLS_PORTABLE
++#include "vi_sync.h"
++#endif
+ #include "rt.h"
+ #include <algorithm>
+ #include <chrono>
+@@ -41,9 +44,11 @@
+ #endif
+ #else
+ #include <csignal>
++#ifndef __ANDROID__
+ #include <execinfo.h>
++#endif
+ #include <pthread.h>
+-#if defined(__SANITIZE_ADDRESS__)
++#if defined(__ANDROID__) || defined(__SANITIZE_ADDRESS__)
+ #define OWN_CRASH_LOG 0
+ #elif defined(__has_feature)
+ #define OWN_CRASH_LOG !__has_feature(address_sanitizer)          // (it says more than on_crash does)
+@@ -344,6 +349,9 @@ void clock_main() {
+             if (const uint64_t n = g_vi_flips.load(); n != flips) { flips = n; heard = now; }
+             if (!g_vi_external.load() || now - heard > std::chrono::milliseconds(100)) hw_vi_retrace();
+             vi_period = hw_vi_field_period();
++#ifdef TLS_PORTABLE
++            vi_period = tls_vi::period(vi_period);
++#endif
+             next_vi += vi_period;
+             if (next_vi <= now) next_vi = now + vi_period;
+         }
+@@ -411,7 +419,7 @@ LONG WINAPI on_crash(EXCEPTION_POINTERS* ep) {
+     if (r->ExceptionCode == EXCEPTION_STACK_OVERFLOW) rt_die("host stack overflow");
+     return EXCEPTION_CONTINUE_SEARCH;
+ }
+-#else
++#elif OWN_CRASH_LOG
+ extern "C" char __ehdr_start;                                    // the program's first byte in memory
+ void on_crash(int sig, siginfo_t* si, void*) {
+     // The same lines as on Windows: offsets into this program, for llvm-symbolizer. A second fault while saying so ends it.
+@@ -482,10 +490,12 @@ void ppc_idle(PPCContext& c) {
+     if (!g_ppc_pending.load(std::memory_order_relaxed) && (c.msr & MSR_EE)) {
+         g_idle_waiting.store(true, std::memory_order_seq_cst);
+         if (!g_ppc_pending.load(std::memory_order_seq_cst)) {
+-            if (g_vperf_on) {
++            if (video_time_waits()) {
+                 const auto t0 = Clock::now();
+                 idle_wait();
+-                { const uint64_t ns = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t0).count(); g_vperf.idle += ns; g_vperf.idle_all += ns; }
++                const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t0).count();
++                if (g_vperf_on) g_vperf.idle += ns;
++                g_vperf.idle_all.fetch_add(ns, std::memory_order_relaxed);
+             } else idle_wait();
+         }
+         g_idle_waiting.store(false, std::memory_order_relaxed);
+diff --git a/runtime/runtime.cmake b/runtime/runtime.cmake
+index 9ca9342..2219f23 100644
+--- a/runtime/runtime.cmake
++++ b/runtime/runtime.cmake
+@@ -12,12 +12,19 @@ add_library(wiikit_stub OBJECT ${_rt}/services_stub.cpp)
+ add_library(wiikit_hw OBJECT ${_rt}/os.cpp ${_rt}/hw.cpp ${_rt}/gx.cpp ${_rt}/ios.cpp ${_rt}/sysconf.cpp
+             ${_rt}/disc.cpp ${_rt}/boot.cpp ${_rt}/wpad.cpp ${_rt}/ax.cpp ${_rt}/audio.cpp
+             ${_rt}/video.cpp ${_rt}/gxshader.cpp ${_rt}/gxtex.cpp ${_rt}/hdtex.cpp)
+-find_package(SDL3 REQUIRED CONFIG)
++if(NOT TARGET SDL3::SDL3)
++  find_package(SDL3 REQUIRED CONFIG)
++endif()
+ target_link_libraries(wiikit_hw PUBLIC SDL3::SDL3)
+ foreach(t wiikit_core wiikit_stub wiikit_hw)
+   target_include_directories(${t} PUBLIC ${_rt})
+ endforeach()
+-add_executable(wiiboot ${_rt}/wiiboot.cpp)
++if(ANDROID)
++  add_library(wiiboot SHARED ${_rt}/wiiboot.cpp)
++  set_target_properties(wiiboot PROPERTIES OUTPUT_NAME main)
++else()
++  add_executable(wiiboot ${_rt}/wiiboot.cpp)
++endif()
+ target_link_libraries(wiiboot wiikit_core wiikit_hw recomp)
+ if(WIN32)
+   target_link_libraries(wiiboot winmm)
+diff --git a/runtime/video.cpp b/runtime/video.cpp
+index 7f75a01..97c3b49 100644
+--- a/runtime/video.cpp
++++ b/runtime/video.cpp
+@@ -21,7 +21,21 @@
+ #include "hdtex.h"
+ #include "edges.h"
+ #include "fsr1.h"
+-#include "gl.h"
++#include "gles.h"
++#include "shaders.h"
++#include "pixel_trace.h"
++#ifdef TLS_PORTABLE
++#include "touch.h"
++#include "perf.h"
++#include "gpu_queue.h"
++#include "frame_pacing.h"
++#include "presentation_time.h"
++#include "presentation_lifecycle.h"
++#include "shader_warmup.h"
++#endif
++#include "draw_index.h"
++#include "draw_match.h"
++#include <stdexcept>
+ #include "rt.h"
+ #include <SDL3/SDL.h>
+ #include <algorithm>
+@@ -101,15 +115,28 @@ ClassicState classic[4];
+ uint32_t bp[0x100], xf[0x1058];
+ // WIIKIT_PERF's breakdown of the renderer's own steps (build 40), real frame [0] and halfway [1]:
+ // ticks this second (prof_ticks; PR_COUNT: draws)
+-enum { PR_DRAW, PR_STATE, PR_GLDRAW, PR_XF, PR_COPY, PR_TEXUP, PR_EST, PR_UBO, PR_TEX, PR_VBO, PR_COUNT, PR_FLASH, PR_N };
++enum { PR_DRAW, PR_STATE, PR_GLDRAW, PR_XF, PR_COPY, PR_TEXUP, PR_EST, PR_UBO, PR_TEX, PR_VBO, PR_COUNT, PR_FLASH, PR_SHADER, PR_N };
+ uint64_t prof_ns[2][PR_N];
+ // (build 52: only while WIIKIT_PERF asks, and by the CPU's own counter where it has one: some
+ // 20,000 scopes a frame in the town, and the system's clock read twice for each was a tenth of
+ // the renderer's time)
+ uint32_t prof_draw = 0;                            // draws: one in 8 timed, for the 8 (build 76: the counter itself was 5% of the renderer)
++// The Android HUD needs the driver breakdown even when the developer's
++// verbose CPU profiler is off. ARM's prof_ticks() already reports ns.
++#if defined(TLS_PORTABLE) && defined(__aarch64__)
++constexpr bool tls_steps = true;
++#else
++constexpr bool tls_steps = false;
++#endif
+ struct ProfScope {
+     int k; uint32_t times; uint64_t t;                 // times: what this one stands for (0: not timed)
+-    explicit ProfScope(int k_, uint32_t times_ = 1) : k(k_), times(g_vperf_on ? times_ : 0), t(times ? prof_ticks() : 0) {}
++    // Preserve full shader, copy and upload timings. Sample draw stages
++    // together and skip the scopes only used by the verbose profiler.
++    static uint32_t weight(int k, uint32_t n) {
++        if (tls_steps && k != PR_XF && k != PR_DRAW && k != PR_EST && k != PR_FLASH) return n;
++        return g_vperf_on ? n : 0;
++    }
++    explicit ProfScope(int k_, uint32_t times_ = 1) : k(k_), times(weight(k_, times_)), t(times ? prof_ticks() : 0) {}
+     ~ProfScope();
+ };
+ uint32_t xf_lo = 0, xf_hi = 0x1058;                // XF words not yet uploaded
+@@ -121,6 +148,7 @@ struct PSUniforms {                                // gxshader.cpp's uniform blo
+     int32_t indscale[4][4], indmtx[6][4];
+     int32_t fogi[4];
+     float fogf[4], fogk[3][4];
++    float lodBias[2][4];  // ES samples with a per-map shader bias
+ };
+
+ // ---- GL objects -------------------------------------------------------------------------------
+@@ -131,7 +159,7 @@ int at_scale(int v) { return (int)std::lround((float)v * S); }
+ GLuint efb_fbo, efb_col, efb_dep, copy_fbo, vao, empty_vao, vbo, quad_ibo, samplers[8], own_sampler, hd_samplers[8];
+ GLuint copy_prog;
+ GLint copy_rect_loc, copy_mode_loc;
+-constexpr size_t VBO_CAP = 192u << 20;   // (build 42: 64 MB; at 2,000 draws a frame, in-between frames too, the CPU waited on the GPU at each quarter)
++constexpr size_t VBO_CAP = 64u << 20;   // (build 42: 64 MB; at 2,000 draws a frame, in-between frames too, the CPU waited on the GPU at each quarter)
+ size_t vbo_off = 0;
+ // The vertex buffer is a ring mapped once, persistently: draws copy their
+ // vertices straight into it. glBufferSubData into a buffer the GPU is still
+@@ -147,7 +175,7 @@ bool ps_valid = false;
+ // blocks written where the GPU is done and bound there (glBufferSubData
+ // into the one block the GPU still reads made the driver wait or copy at
+ // every draw: thousands a frame, twice over with in-between frames)
+-constexpr size_t UBO_CAP = 128u << 20, UBO_QUARTER = UBO_CAP / 4;   // (build 42: 32 MB: 7 MB a frame in the tavern, so the ring
++constexpr size_t UBO_CAP = 32u << 20, UBO_QUARTER = UBO_CAP / 4;   // (build 42: 32 MB: 7 MB a frame in the tavern, so the ring
+                                                                      // came round within two frames and the CPU waited on the GPU)
+ GLuint ubo_ring = 0;
+ uint8_t* ubo_ptr = nullptr;
+@@ -166,13 +194,15 @@ GLintptr ubo_put(const void* data, size_t n) {
+         q = (q + 1) % 4;
+         at = q * UBO_QUARTER;
+         if (ubo_fence[q]) {
+-            glClientWaitSync(ubo_fence[q], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
++            GLenum waited = glClientWaitSync(ubo_fence[q], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
++            if (waited == GL_TIMEOUT_EXPIRED || waited == GL_WAIT_FAILED) glFinish();
+             glDeleteSync(ubo_fence[q]);
+             ubo_fence[q] = nullptr;
+         }
+         ++ubo_epoch;
+     }
+     std::memcpy(ubo_ptr + at, data, n);
++    tls_gles_upload_fenced(ubo_ring, at, n);
+     ubo_off = at + n;
+     return (GLintptr)at;
+ }
+@@ -217,6 +247,26 @@ std::unordered_map<std::string, GLuint> programs;       // by the registers that
+ std::unordered_map<std::string, GLuint> programs_by_source;
+
+ struct Counters { uint64_t frames, presents, draws, programs, linked, cached; } cnt;
++#ifdef TLS_PORTABLE
++TlsGpuQueue phone_queue;
++TlsOutputStats phone_output;
++TlsGapClock phone_gap;
++TlsFramePacer cadence;
++TlsPresentationTime phone_display;
++TlsDisplayStats phone_scanout;
++TlsPresenter phone_presenter;
++// Render thread only. Sample across both passes, independent of the
++// one-second performance report (which clears its own counters).
++TlsTraceWork trace_work;
++uint64_t trace_shader_ns = 0;
++uint64_t trace_learned = 0, trace_fallback = 0;
++bool paced = false;
++Clock::duration between_passes{};
++bool phone_prepare = false;
++unsigned phone_links = 0;
++std::unordered_map<uint32_t, uint64_t> xfb_serial;
++uint64_t last_submitted = 0;
++#endif
+ bool dump_ps = false;                              // WIIKIT_SHADERDUMP: log the next uniforms
+
+ // ---- frame interpolation (--interpolate) ----------------------------------------------------------
+@@ -241,10 +291,10 @@ struct Seg { Buf own; const uint8_t *from, *to; };
+ struct SegPos { size_t seg; const uint8_t* at; };
+ struct FrameRec { std::vector<Seg> segs; std::vector<DrawRec> draws; std::vector<uint32_t> xfs, counts; std::vector<SegPos> copies; };
+ FrameRec fr_prev, fr_cur;
+-std::unordered_map<uint64_t, std::vector<uint32_t>> prev_by_key, prev_by_loose;
+-std::unordered_map<uint64_t, uint32_t> cur_n_key, cur_n_loose;
++TlsDrawMap<std::vector<uint32_t>> prev_by_key, prev_by_loose;
++TlsDrawMap<uint32_t> cur_n_key, cur_n_loose;
+ std::unordered_map<uint32_t, int> tex_ups, tex_ups_cur;          // texture uploads in the frame, by id   // how many of each kind the current frame draws
+-std::unordered_map<uint64_t, uint32_t> occ_key, occ_loose;
++TlsDrawMap<uint32_t> occ_key, occ_loose;
+ struct GXState { uint32_t bp[0x100], xf[0x1058]; int32_t reg[4][4], konst[4][4]; uint64_t maps[8]; };
+ GXState st_start, st_live;
+ // Ghosts: what the frame before drew and this one does not draw at all
+@@ -356,6 +406,22 @@ struct TagRec {
+     std::vector<uint32_t> gone;
+     size_t fresh = 0;                                      // how many of this frame's are new
+ };
++// A camera cut skips the midpoint, so mid_gen doesn't notice the break.
++// Keep the first pose as the new anchor. Motion and ordering belonged to
++// the old shot. Texture history independently identifies light sheets.
++static void advance_tag(TagRec& r, bool cut) {
++    if (cut) {
++        r.step[0] = r.step[1] = r.step[2] = -1.f;
++        r.queue = false;
++    }
++    r.prev.swap(r.cur);
++    r.cur.clear();
++    if (r.pcur.n || r.pprev.n || r.pprev2.n) {
++        r.pprev2.swap(r.pprev);
++        r.pprev.swap(r.pcur);
++        r.pcur.clear();
++    }
++}
+ std::unordered_map<uint32_t, TagRec> tags;
+ // Where a name was found last (build 76): thousands of loads a frame look theirs up, two or three times each. The
+ // records stay in place as others come and go; as any go, this is begun anew.
+@@ -374,7 +440,7 @@ uint32_t mid_gen = 1;
+ uint32_t xf_tag_next = 0;
+ // Build 74: kept display lists (video.h). Their vertices and triangles lie behind the ring's four quarters and
+ // behind the quads' indices, in the same two buffers: nothing is bound anew for them.
+-constexpr size_t KEPT_VTX = (96u << 20) / sizeof(GVtx), KEPT_IDX = (32u << 20) / 4;
++constexpr size_t KEPT_VTX = (32u << 20) / sizeof(GVtx), KEPT_IDX = (8u << 20) / 4;
+ constexpr size_t KEPT_VTX_AT = VBO_CAP / sizeof(GVtx) + 1, KEPT_IDX_AT = 0x10000 / 4 * 6;
+ struct Space {
+     std::map<size_t, size_t> open;                             // stretches free: from, how many
+@@ -414,6 +480,8 @@ void kept_upload(KeptMesh& m) {
+     }
+     std::memcpy(vbo_ptr + (KEPT_VTX_AT + (size_t)m.at) * sizeof(GVtx), m.verts.data(), m.verts.size() * sizeof(GVtx));
+     std::memcpy(ibo_ptr + KEPT_IDX_AT + m.first, m.index.data(), m.index.size() * 4);
++    tls_gles_upload(vbo, (KEPT_VTX_AT + m.at) * sizeof(GVtx), m.verts.size() * sizeof(GVtx));
++    tls_gles_upload(quad_ibo, (KEPT_IDX_AT + m.first) * 4, m.index.size() * 4);
+ }
+
+ void kept_bury(uint64_t frame) {
+@@ -530,7 +598,8 @@ bool gl_load() {
+     return ok;
+ }
+
+-GLuint compile(GLenum type, const std::string& src) {
++GLuint compile(GLenum type, const std::string& desktop) {
++    const std::string src = tls_gles_shader(desktop);
+     GLuint sh = glCreateShader(type);
+     const char* p = src.c_str();
+     glShaderSource(sh, 1, &p, nullptr);
+@@ -579,7 +648,12 @@ uint64_t source_hash(const std::string& source) {
+     static const std::string driver = std::string((const char*)glGetString(GL_RENDERER)) + '\0' +
+                                       (const char*)glGetString(GL_VERSION) + '\0';
+     uint64_t h = 0xCBF29CE484222325ull;                                  // FNV-1a
+-    for (const std::string* s : {&driver, &source})
++    // Cache what was given to the ES driver, including Android-only rewrites.
++    const size_t split = source.find('\0');
++    std::string es = tls_gles_shader(source.substr(0, split));
++    if (split != std::string::npos) es += '\0' + tls_gles_shader(source.substr(split + 1));
++    const std::string& translated = es;
++    for (const std::string* s : {&driver, &translated})
+         for (unsigned char ch : *s) h = (h ^ ch) * 0x100000001B3ull;
+     return h;
+ }
+@@ -679,9 +753,12 @@ void save_source(const std::string& source) {
+     std::snprintf(name, sizeof name, "/sources2/%016llx.src", (unsigned long long)plain_hash(source));
+     std::string path = opt.shader_cache + name;
+     if (std::filesystem::exists(path, ec)) return;
+-    if (FILE* f = std::fopen(path.c_str(), "wb")) {
+-        std::fwrite(source.data(), 1, source.size(), f);
+-        std::fclose(f);
++    // A killed process must never leave half a GLSL program for next launch.
++    const auto part = path + ".part";
++    if (FILE* f = std::fopen(part.c_str(), "wb")) {
++        const bool whole = std::fwrite(source.data(), 1, source.size(), f) == source.size();
++        if (std::fclose(f) == 0 && whole) std::filesystem::rename(part, path, ec);
++        else std::filesystem::remove(part, ec);
+     }
+ }
+
+@@ -793,7 +870,7 @@ int lum_verdict(int k) {
+     lum_release(k);
+     return v;
+ }
+-void APIENTRY gl_debug(GLenum, GLenum type, GLuint, GLenum severity, GLsizei, const GLchar* msg, const void*) {
++void GL_APIENTRY gl_debug(GLenum, GLenum type, GLuint, GLenum severity, GLsizei, const GLchar* msg, const void*) {
+     if (severity == GL_DEBUG_SEVERITY_NOTIFICATION) return;
+     rt_log("gl: %s%s", type == GL_DEBUG_TYPE_ERROR ? "error: " : "", msg);
+ }
+@@ -860,7 +937,6 @@ void flash_fix(const Tex& p, Tex& m, const Tex& r) {
+     glBindFramebuffer(GL_FRAMEBUFFER, fix_fbo);
+     glViewport(0, 0, m.w, m.h);
+     glDisable(GL_BLEND);
+-    glDisable(GL_COLOR_LOGIC_OP);
+     glDisable(GL_DEPTH_TEST);
+     glDisable(GL_CULL_FACE);
+     glColorMask(1, 1, 1, 1);
+@@ -957,6 +1033,7 @@ void efb_clear(int x, int y, int w, int h) {
+     glClearColor(r, g, b, has_alpha ? a : 1.0f);
+     glClearDepth((bp[0x51] & 0xFFFFFF) / 16777215.0);
+     glClear((cu || au ? GL_COLOR_BUFFER_BIT : 0) | (zu ? GL_DEPTH_BUFFER_BIT : 0));
++    if (!mid_mode && (cu || au)) tls_trace_clear(efb_col);
+ }
+
+ // WIIKIT_EFBDUMP=N: the EFB as PNGs during frame N (counted in XFB copies):
+@@ -967,20 +1044,50 @@ bool efb_dumping() { return (long)cnt.frames == efb_dump_frame; }
+ void efb_dump(const char* tag) {
+     ds_valid = false;
+     static int k = 0;
+-    std::vector<uint8_t> px((size_t)EFB_W * (size_t)S_most * EFB_H * (size_t)S_most * 4);   // top row first, as the EFB is kept
++    const int dump_w = int(EFB_W * S_most), dump_h = int(EFB_H * S_most);
++    std::vector<uint8_t> px((size_t)dump_w * dump_h * 4);   // top row first, as the EFB is kept
+     glGetTextureImage(efb_col, 0, GL_RGBA, GL_UNSIGNED_BYTE, (GLsizei)px.size(), px.data());
+     char name[160];
+     std::snprintf(name, sizeof name, "efb_%ld_%04d_%s.png", efb_dump_frame, k++, tag);
+-    write_png(name, EFB_W * (int)S_most, EFB_H * (int)S_most, px.data());
++    write_png(name, dump_w, dump_h, px.data());
+ }
+
+ // Build 71: the EFB as a frame begins. The copy that ended the frame before cleared the picture's lines (448 of 528):
+ // those are cleared again where they are needed, and only the rest copied, not all of its color and depth.
+ struct { bool on = false; int h = 0; float c[4] = {}; double z = 1; } start_clean, xfb_clean;
++#ifdef TLS_PORTABLE
++// Smooth 60 normally consumes a frame-start image exactly once. Make that
++// image a complete render target, then hand it to the replay by name.
++static bool reuse_start;
++static bool fast_scene;
++#endif
+ void start_keep() {
+     const int w = at_scale(EFB_W), h = at_scale(EFB_H), from = xfb_clean.on ? at_scale(xfb_clean.h) : 0;
+     start_clean = xfb_clean;
+     glDisable(GL_SCISSOR_TEST);
++#ifdef TLS_PORTABLE
++    reuse_start = fast_scene && !opt.hfr && g_snap_frame.load() < 0;
++    if (reuse_start) {
++        // The real frame has just ended. Match start_back's clear before
++        // restoring any untouched lower rows from the live buffer. No
++        // clear is required if the copy already spans the whole image.
++        ds_valid = false;
++        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, start_fbo);
++        if (from > 0) {
++            glColorMask(1, 1, 1, 1);
++            glDepthMask(GL_TRUE);
++            glClearColor(start_clean.c[0], start_clean.c[1], start_clean.c[2], start_clean.c[3]);
++            glClearDepth(start_clean.z);
++            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
++        }
++        if (from < h) {
++            glBindFramebuffer(GL_READ_FRAMEBUFFER, efb_fbo);
++            glBlitFramebuffer(0, from, w, h, 0, from, w, h, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT, GL_NEAREST);
++        }
++        glBindFramebuffer(GL_FRAMEBUFFER, efb_fbo);
++        return;
++    }
++#endif
+     if (from < h) glBlitNamedFramebuffer(efb_fbo, start_fbo, 0, from, w, h, 0, from, w, h, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+ }
+ void start_back() {                                  // into efb_fbo
+@@ -998,6 +1105,23 @@ void start_back() {                                  // into efb_fbo
+     if (from < h) glBlitNamedFramebuffer(start_fbo, efb_fbo, 0, from, w, h, 0, from, w, h, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+ }
+
++#ifdef TLS_PORTABLE
++static void restore_replay_start(bool single) {
++    // The standard live/mid swap has already placed the live frame in
++    // mid_fbo. Rotate only the two private images and all their attachments.
++    if (single && reuse_start && g_snap_frame.load() < 0) {
++        ds_valid = false;
++        glDisable(GL_SCISSOR_TEST);
++        std::swap(efb_fbo, start_fbo);
++        std::swap(efb_col, start_col);
++        std::swap(efb_dep, start_dep);
++        reuse_start = false;
++    } else {
++        start_back();
++    }
++}
++#endif
++
+ void ghost_pass();
+ void efb_copy(uint32_t v) {
+     ProfScope prof_(PR_COPY);
+@@ -1008,6 +1132,16 @@ void efb_copy(uint32_t v) {
+         ++mid_pass;
+         mid_pass_solid = false;
+     }
++#ifdef TLS_PORTABLE
++    // The recorded pass ends at the XFB copy. It only reads colour, and
++    // the next replay restores every depth sample before the next replay.
++    // Discard while the replay target is still bound so a tile renderer
++    // can omit its depth store. Leave real and intermediate copies intact.
++    if (mid_mode && (v & (1u << 14)) && ds_valid && ds.fbo == efb_fbo) {
++        constexpr GLenum depth = GL_DEPTH_ATTACHMENT;
++        glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &depth);
++    }
++#endif
+     ds_valid = false;
+     int x = (int)(bp[0x49] & 0x3FF), y = (int)(bp[0x49] >> 10 & 0x3FF);
+     int w = (int)(bp[0x4A] & 0x3FF) + 1, h = (int)(bp[0x4A] >> 10 & 0x3FF) + 1;
+@@ -1024,10 +1158,22 @@ void efb_copy(uint32_t v) {
+         glNamedFramebufferTexture(copy_fbo, GL_COLOR_ATTACHMENT0, t.name, 0);
+         glBlitNamedFramebuffer(efb_fbo, copy_fbo, at_scale(x), at_scale(y), at_scale(x) + at_scale(w), at_scale(y) + at_scale(h), 0, 0, at_scale(w), at_scale(h),
+                                GL_COLOR_BUFFER_BIT, GL_NEAREST);
+-        if (mid_mode) mid_xfb_made = true;
++        if (mid_mode) {
++            mid_xfb_made = true;
++#ifdef TLS_PORTABLE
++            // rec_keep ends the recorded frame at this XFB copy. No later
++            // command reads the replay EFB and the next replay initializes both
++            // attachments next time. Keep all real and in-frame clears.
++            return;
++#endif
++        }
+         else {
+             last_xfb = dest;
++            tls_trace_frame(efb_col, at_scale(x), at_scale(y), at_scale(w), at_scale(h));
+             ++cnt.frames;
++#ifdef TLS_PORTABLE
++            if (!opt.interpolate) xfb_serial[dest] = cnt.frames;
++#endif
+             frame_ended = true;
+             xfb_clean.on = false;                                // (efb_clear, below, may say otherwise)
+         }
+@@ -1048,11 +1194,23 @@ void efb_copy(uint32_t v) {
+             std::swap(efb_copies[dest], start_copies[dest]);    // the old one kept, its texture reused
+         Tex& t = mid_mode ? mid_copies[dest] : efb_copies[dest];
+         ensure_copy_tex(t, at_scale(tw), at_scale(th));
+-        glNamedFramebufferTexture(copy_fbo, GL_COLOR_ATTACHMENT0, t.name, 0);
+-        glBindFramebuffer(GL_FRAMEBUFFER, copy_fbo);
++#ifdef TLS_PORTABLE
++        if (fast_scene) {
++            // The unscissored copy shader below overwrites all four
++            // channels of this exact-size texture. Its previous contents
++            // are dead. Never discard the source or saved history.
++            glBindFramebuffer(GL_FRAMEBUFFER, copy_fbo);
++            glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.name, 0);
++            constexpr GLenum color = GL_COLOR_ATTACHMENT0;
++            glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &color);
++        } else
++#endif
++        {
++            glNamedFramebufferTexture(copy_fbo, GL_COLOR_ATTACHMENT0, t.name, 0);
++            glBindFramebuffer(GL_FRAMEBUFFER, copy_fbo);
++        }
+         glViewport(0, 0, at_scale(tw), at_scale(th));
+         glDisable(GL_BLEND);
+-        glDisable(GL_COLOR_LOGIC_OP);
+         glDisable(GL_DEPTH_TEST);
+         glDisable(GL_CULL_FACE);
+         glColorMask(1, 1, 1, 1);
+@@ -1099,7 +1257,7 @@ void preload_programs() {
+     if (ec) return;
+     auto t0 = std::chrono::steady_clock::now();
+     unsigned n = 0, linked = 0, ahead = 0;
+-    for (; it != end; it.increment(ec)) {
++    for (; !ec && it != end; it.increment(ec)) {
+         if (it->path().extension() != ".src") continue;
+         FILE* f = std::fopen(it->path().string().c_str(), "rb");
+         if (!f) continue;
+@@ -1108,6 +1266,22 @@ void preload_programs() {
+         for (size_t k; (k = std::fread(buf, 1, sizeof buf, f)) > 0;) source.append(buf, k);
+         std::fclose(f);
+         size_t cut = source.find('\0');
++#ifdef TLS_PORTABLE
++        // 0.10 wrote sources directly. Ignore an interrupted or damaged
++        // write, and let the next encounter regenerate that cache entry.
++        char expected[32];
++        std::snprintf(expected, sizeof expected, "%016llx.src", (unsigned long long)plain_hash(source));
++        if (!cut || cut == std::string::npos || cut + 1 >= source.size() ||
++            it->path().filename() != expected) {
++            std::error_code ignored;
++            std::filesystem::remove(it->path(), ignored);
++            continue;
++        }
++#if defined(__ANDROID__)
++        if (phone_prepare && (n % 8 == 0))
++            tls_shader_progress(n, false);
++#endif
++#endif
+         if (cut == std::string::npos || programs_by_source.count(source)) continue;
+         uint64_t hash = source_hash(source);
+         GLuint p = load_program(hash);
+@@ -1123,6 +1297,9 @@ void preload_programs() {
+     rt_log("video: %u programs ready before play (%u linked now) in %.2f s, cache %s", n, linked,
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), opt.shader_cache.c_str());
+     if (ahead) rt_log("video: %u more are being built by the helpers meanwhile", ahead);
++#ifdef TLS_PORTABLE
++    phone_links = linked;
++#endif
+     warm_start();
+ }
+
+@@ -1465,6 +1642,7 @@ void standin_start() {
+ }
+
+ GLuint program_for(uint8_t vflags) {
++    ProfScope prof_program(PR_SHADER);
+     if (standin && (standin_mode == 2 || g_ghost_kind == 6)) return standin;
+     // the ready ones by the key's words where they were found last (build 76: making and hashing a string for each
+     // draw was a tenth of the renderer's time in the town)
+@@ -1501,8 +1679,15 @@ GLuint program_for(uint8_t vflags) {
+         programs.emplace(std::move(key), same->second);
+         return same->second;
+     }
+-    uint64_t hash = source_hash(source);
+-    GLuint p = load_program(hash);
++    // The warm-up already loaded all known sources. On a new material
++    // skip ES translation and an attempted driver-binary read in play.
++#ifdef TLS_PORTABLE
++    const bool learn = phone_prepare && standin && !lj_on;
++#else
++    constexpr bool learn = false;
++#endif
++    uint64_t hash = learn ? 0 : source_hash(source);
++    GLuint p = learn ? 0 : load_program(hash);
+     if (p) ++cnt.cached;
+     else if (lj_on) {
+         if (lj_pending.emplace(key, hash).second) {
+@@ -1516,6 +1701,15 @@ GLuint program_for(uint8_t vflags) {
+         ++(standin ? standin_draws : lj_skipped);
+         return standin;
+     }
++#ifdef TLS_PORTABLE
++    // The general GX shader receives the same registers at draw time.
++    // Store the new source once, then specialize it during the next preload.
++    // Only this process's in-memory maps may associate it with the stand-in.
++    else if (learn) {
++        p = standin;
++        ++phone_output.learned; ++trace_learned;
++    }
++#endif
+     else if ((p = link(vs, fs))) { ++cnt.linked; save_program(p, hash); }
+     if (p) save_source(source);
+     programs_by_source.emplace(std::move(source), p);
+@@ -1550,8 +1744,11 @@ void set_ps_uniforms() {
+     u.alpha[0] = (int32_t)(bp[0xF3] & 255);
+     u.alpha[1] = (int32_t)(bp[0xF3] >> 8 & 255);
+     u.alpha[2] = (int32_t)(bp[0x42] & 255);
++    u.alpha[3] = tls_color_flags(bp, xf);
+     for (int m = 0; m < 8; ++m) {
+-        uint32_t img0 = bp[0x88 + (m & 3) + (m >= 4 ? 0x20 : 0)];
++        const int off = (m & 3) + (m >= 4 ? 0x20 : 0);
++        u.lodBias[m / 4][m % 4] = (float)(int8_t)(bp[0x80 + off] >> 9 & 0xFF) / 32.0f;
++        uint32_t img0 = bp[0x88 + off];
+         u.texdim[m][0] = 1.0f / (float)(((img0 & 0x3FF) + 1) * 128);
+         u.texdim[m][1] = 1.0f / (float)(((img0 >> 10 & 0x3FF) + 1) * 128);
+         u.texdim[m][2] = (float)(((bp[0x30 + 2 * m] & 0xFFFF) + 1) * 128);
+@@ -1603,7 +1800,7 @@ void set_ps_uniforms() {
+     }
+     if (ps_valid && ps_epoch == ubo_epoch && !std::memcmp(&u, &ps_last, sizeof u)) return;
+     ps_epoch = ubo_epoch;
+-    glBindBufferRange(GL_UNIFORM_BUFFER, 1, ubo_ring, ubo_put(&u, sizeof u), sizeof u);
++    tls_gles_bind_uniform(1, ubo_ring, ubo_put(&u, sizeof u), sizeof u);
+     ps_last = u;
+     ps_valid = true;
+ }
+@@ -1654,7 +1851,6 @@ void bind_textures() {
+             glSamplerParameteri(s, GL_TEXTURE_WRAP_T, wrap[m0 >> 2 & 3]);
+             glSamplerParameteri(s, GL_TEXTURE_MAG_FILTER, (m0 >> 4 & 1) ? GL_LINEAR : GL_NEAREST);
+             glSamplerParameteri(s, GL_TEXTURE_MIN_FILTER, minf[m0 >> 5 & 7]);
+-            glSamplerParameterf(s, GL_TEXTURE_LOD_BIAS, (float)(int8_t)(m0 >> 9 & 0xFF) / 32.0f);
+             glSamplerParameterf(s, GL_TEXTURE_MIN_LOD, (float)(m1 & 0xFF) / 16.0f);
+             glSamplerParameterf(s, GL_TEXTURE_MAX_LOD, (float)(m1 >> 8 & 0xFF) / 16.0f);
+             if (!hd_names.empty()) {               // the same for its HD picture, which has all its smaller levels
+@@ -1663,7 +1859,6 @@ void bind_textures() {
+                 glSamplerParameteri(s, GL_TEXTURE_WRAP_T, wrap[m0 >> 2 & 3]);
+                 glSamplerParameteri(s, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                 glSamplerParameteri(s, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+-                glSamplerParameterf(s, GL_TEXTURE_LOD_BIAS, (float)(int8_t)(m0 >> 9 & 0xFF) / 32.0f);
+             }
+             sampler_mode[m][0] = m0;
+             sampler_mode[m][1] = m1;
+@@ -1873,9 +2068,14 @@ void estimate_camera() {
+     ProfScope prof_(PR_EST);
+     cam_ok = false;
+     cam_cut = false;
+-    std::vector<std::array<float, 12>> d;
+-    std::vector<float> dists;
+-    std::unordered_map<uint64_t, uint32_t> occ;
++    // Only the render thread estimates the camera. Retain the bounded
++    // scratch space across frames, including cuts and missing scenery.
++    static std::vector<std::array<float, 12>> d;
++    static std::vector<float> dists, col;
++    d.clear();
++    dists.clear();
++    static TlsDrawMap<uint32_t> occ;
++    occ.clear();
+     for (size_t i = 0; i < fr_cur.draws.size() && d.size() < 512; ++i) {
+         const DrawRec& b = fr_cur.draws[i];
+         uint32_t k = occ[b.key]++;
+@@ -1920,7 +2120,7 @@ void estimate_camera() {
+         if (!said && d.size() >= 8) { said = true; rt_log("video: the camera's move taken from named matrices (%zu this frame)", d.size()); }
+     }
+     if (d.size() < 8) return;
+-    std::vector<float> col(d.size());
++    col.resize(d.size());
+     for (int j = 0; j < 12; ++j) {
+         for (size_t i = 0; i < d.size(); ++i) col[i] = d[i][j];
+         std::nth_element(col.begin(), col.begin() + col.size() / 2, col.end());
+@@ -2015,13 +2215,8 @@ const uint32_t* mid_camera(uint32_t* out) {
+ // The halfway frame's vertices: positions, normals, texture coordinates and
+ // colours halfway, where the
+ // draw's vertices moved on the CPU and not too far for its size.
+-bool mid_vertices(const uint8_t* a, const uint8_t* b, uint32_t npieces, std::vector<uint8_t>& out) {
++bool mid_vertices(const uint8_t* a, const uint8_t* b, uint32_t npieces, size_t len, std::vector<uint8_t>& out) {
+     if (a == b) return false;                                    // one kept list
+-    size_t len = 0;
+-    for (uint32_t i = 0, k; i < npieces; ++i) {
+-        std::memcpy(&k, b + len, 4);
+-        len += 4 + (size_t)k * sizeof(GVtx);
+-    }
+     if (!std::memcmp(a, b, len)) return false;                   // nothing moved
+     float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f}, d = 0;
+     for (size_t off = 0, i = 0; i < npieces; ++i) {
+@@ -2091,11 +2286,9 @@ void apply_state(const DrawState& d) {
+     if (all || d.cmask != ds.cmask) glColorMask(d.cmask & 1, d.cmask & 1, d.cmask & 1, d.cmask >> 1 & 1);
+     if (all || d.mode != ds.mode) {
+         if (d.mode == 1) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+-        if (d.mode == 2) glEnable(GL_COLOR_LOGIC_OP); else glDisable(GL_COLOR_LOGIC_OP);
+     }
+     if (d.mode == 1 && (all || ds.mode != 1 || d.eq != ds.eq)) glBlendEquation(d.eq);
+     if (d.mode == 1 && (all || ds.mode != 1 || d.sf != ds.sf || d.df != ds.df)) glBlendFuncSeparate(d.sf, d.df, d.sf, d.df);
+-    if (d.mode == 2 && (all || ds.mode != 2 || d.eq != ds.eq)) glLogicOp(d.eq);
+     if (all || (d.cull != 0) != (ds.cull != 0)) { if (d.cull) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE); }
+     if (d.cull && (all || d.cull != ds.cull)) glCullFace(d.cull);
+     ds = d;
+@@ -2120,8 +2313,11 @@ bool view_pair(size_t k, float* c0, float* c1, float* vh) {
+ // half of this function's own time, every step a wait for memory).
+ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces, uint32_t n) {
+     static uint32_t drawn = 0;
+-    prof_draw = ++drawn % 8 ? 0 : 8;
+-    ProfScope prof_(PR_DRAW, prof_draw);
++    // Rotate the sampled position in each group of eight. Fixed offsets
++    // can miss expensive materials in a recurring command sequence.
++    const uint32_t slot = ((drawn >> 3) * 0x9E3779B9u) >> 29;
++    const uint32_t weight = (drawn++ & 7) == slot ? 8 : 0;
++    ProfScope prof_(PR_DRAW, weight);
+     const uint8_t* vtx = pieces + 4;                           // the first vertex
+     const uint32_t* lerp_xf = nullptr;                         // the halfway frame: its matrices
+     // the ghosts go in after the pass's solid scenery, before what is laid
+@@ -2131,6 +2327,7 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
+         if (solid) mid_pass_solid = true;
+         else if (mid_pass_solid) ghost_pass();
+     }
++    prof_draw = weight; // A nested ghost pass may have sampled a different draw.
+     // the real frame's record of this very draw
+     camera_draws += xf[0x1026] == 0;
+     DrawRec* own = mid_mode && !ghost_mode && mid_draw < fr_cur.draws.size() ? &fr_cur.draws[mid_draw++] : nullptr;
+@@ -2180,8 +2377,11 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
+         if (!mid_mode) {
+             fr_cur.draws.push_back({key, loose, pieces, len, 0, 0, 0});
+             own = &fr_cur.draws.back();
+-            size_t at = fr_cur.xfs.size();
+-            fr_cur.xfs.resize(at + XI_WORDS);
++            // The draw count owns the live range. Each slot is completely
++            // overwritten below. Reusing it avoids a 1436-byte zero fill per
++            // draw, even on a cut where the midpoint is suppressed.
++            const size_t at = (fr_cur.draws.size() - 1) * XI_WORDS;
++            if (fr_cur.xfs.size() < at + XI_WORDS) fr_cur.xfs.resize(at + XI_WORDS);
+             std::memcpy(&fr_cur.xfs[at], &xf[0], XI_POS * 4);
+             std::memcpy(&fr_cur.xfs[at + XI_POS], &xf[0x400], XI_NRM * 4);
+             std::memcpy(&fr_cur.xfs[at + XI_POS + XI_NRM], &xf[0x1020], XI_PRJ * 4);
+@@ -2218,18 +2418,8 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
+             // origin, times its matrix's scale (a pairing is judged against
+             // the object's own size, not its distance: far off, a few
+             // percent of the distance is a whole wall section)
+-            auto draw_size = [&](uint32_t row) {
+-                float r2 = 0;
+-                const uint8_t* q = pieces;
+-                for (uint32_t i = 0, k, seen = 0; i < npieces && seen < 512; ++i) {
+-                    std::memcpy(&k, q, 4);
+-                    const GVtx* v = reinterpret_cast<const GVtx*>(q + 4);
+-                    for (uint32_t j = 0; j < k && seen < 512; ++j, ++seen)
+-                        r2 = std::max(r2, v[j].pos[0] * v[j].pos[0] + v[j].pos[1] * v[j].pos[1] + v[j].pos[2] * v[j].pos[2]);
+-                    q += 4 + (size_t)k * sizeof(GVtx);
+-                }
+-                float sc = std::sqrt(fx(row * 4) * fx(row * 4) + fx(row * 4 + 4) * fx(row * 4 + 4) + fx(row * 4 + 8) * fx(row * 4 + 8));
+-                return std::sqrt(r2) * sc;
++            auto draw_scale = [&](uint32_t row) {
++                return std::sqrt(fx(row * 4) * fx(row * 4) + fx(row * 4 + 4) * fx(row * 4 + 4) + fx(row * 4 + 8) * fx(row * 4 + 8));
+             };
+             if (a && n && xf[0x1026] == 0) {
+                 uint32_t row = reinterpret_cast<const GVtx*>(vtx)->mtx[0];
+@@ -2243,14 +2433,15 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
+                         d2 += (p - tb[r]) * (p - tb[r]);
+                         f2 += tb[r] * tb[r];
+                     }
+-                    float size = draw_size(row);
+-                    float lim = 0.5f * size + 0.01f * std::sqrt(f2);
++                    const float distance = std::sqrt(f2);
++                    const float size = tls_motion_extent<GVtx>(pieces, npieces, draw_scale(row), distance, d2, cam_ok);
++                    float lim = 0.5f * size + 0.01f * distance;
+                     if (d2 > lim * lim && d2 > 1e-6f) { a = nullptr; full = false; ++ist.refused; }
+                     // where the camera alone took it (scenery, props at rest): moved
+                     // by the one camera move every piece of scenery gets, not lerped
+                     // matrix by matrix (pieces lerped on their own drift apart a
+                     // little when the view turns: seams, wobble far off)
+-                    float st = 0.02f * size + 0.002f * std::sqrt(f2);
++                    float st = 0.02f * size + 0.002f * distance;
+                     if (a && cam_ok && d2 <= st * st) static_draw = true;
+                 }
+             }
+@@ -2276,7 +2467,8 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
+                         else if (d < second) second = d;
+                     }
+                     float dist = std::sqrt(tb[0] * tb[0] + tb[1] * tb[1] + tb[2] * tb[2]);
+-                    if (at != UINT32_MAX && best <= 0.25f * draw_size(row) + 0.005f * dist && best < 0.5f * second) {
++                    if (at != UINT32_MAX && best < 0.5f * second &&
++                        tls_place_match<GVtx>(pieces, npieces, draw_scale(row), dist, best)) {
+                         prev_used.insert(at);
+                         a = &fr_prev.draws[at];
+                         full = true;
+@@ -2298,7 +2490,7 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
+                 // kind: often another particle of the same effect, whose
+                 // halfway shape and colour came out dimmer than both frames
+                 bool additive = (bp[0x41] & 1) && !(bp[0x41] >> 11 & 1) && (bp[0x41] >> 5 & 7) == 1;
+-                if (!additive && a->vtx_len == len && mid_vertices(a->vtx, pieces, npieces, moved)) {
++                if (!additive && a->vtx_len == len && mid_vertices(a->vtx, pieces, npieces, len, moved)) {
+                     ++ist.vtx;
+                     pieces = moved.data();
+                     vtx = pieces + 4;
+@@ -2346,6 +2538,9 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
+     if (tri && cull == 3) return;
+     GLuint prog = program_for(vflags);
+     if (!prog) return;
++#ifdef TLS_PORTABLE
++    if (prog == standin) { ++phone_output.fallback; ++trace_fallback; }
++#endif
+     ++cnt.draws;
+     int offx = s10(bp[0x59]) * 2, offy = s10(bp[0x59] >> 10) * 2;
+     float wd = std::fabs(fx(0x101A)), ht = std::fabs(fx(0x101B));
+@@ -2387,11 +2582,8 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
+             d.df = dst[cm >> 5 & 7];
+         }
+     } else if (cm >> 1 & 1) {
+-        static const GLenum lo[16] = {GL_CLEAR, GL_AND, GL_AND_REVERSE, GL_COPY, GL_AND_INVERTED, GL_NOOP,
+-                                      GL_XOR, GL_OR, GL_NOR, GL_EQUIV, GL_INVERT, GL_OR_REVERSE,
+-                                      GL_COPY_INVERTED, GL_OR_INVERTED, GL_NAND, GL_SET};
+-        d.mode = 2;
+-        d.eq = lo[cm >> 12 & 15];
++        // ES has no colour logic op. Preserve NOOP and use COPY for the rest.
++        if ((cm >> 12 & 15) == 5) d.cmask = 0;
+     }
+     // GX's front faces are clockwise on screen: counter-clockwise for GL,
+     // whose y runs the other way over the same rows
+@@ -2651,14 +2843,14 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
+                 xa_epoch = ubo_epoch;
+                 std::memcpy(xa_last, pos, XI_POS * 4);
+                 std::memcpy(xa_last + XI_POS, nrm, XI_NRM * 4);
+-                glBindBufferRange(GL_UNIFORM_BUFFER, 0, ubo_ring, ubo_put(xa_last, sizeof xa_last), sizeof xa_last);
++                tls_gles_bind_uniform(0, ubo_ring, ubo_put(xa_last, sizeof xa_last), sizeof xa_last);
+             }
+             const uint32_t *b0 = mid_mode ? xb : &xf[0x500], *b1 = mid_mode ? xb + 0x180 : &xf[0x1000];
+             if (xb_epoch != ubo_epoch || std::memcmp(b0, xb_last, 0x180 * 4) || std::memcmp(b1, xb_last + 0x180, 0x58 * 4)) {
+                 xb_epoch = ubo_epoch;
+                 std::memcpy(xb_last, b0, 0x180 * 4);
+                 std::memcpy(xb_last + 0x180, b1, 0x58 * 4);
+-                glBindBufferRange(GL_UNIFORM_BUFFER, 2, ubo_ring, ubo_put(xb_last, sizeof xb_last), sizeof xb_last);
++                tls_gles_bind_uniform(2, ubo_ring, ubo_put(xb_last, sizeof xb_last), sizeof xb_last);
+             }
+             set_ps_uniforms();
+             if (prog == standin && standin) {
+@@ -2668,7 +2860,7 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
+                 if (ub_epoch != ubo_epoch || std::memcmp(ub, ub_last, sizeof ub)) {
+                     GLintptr at = ubo_put(ub, sizeof ub);
+                     ub_epoch = ubo_epoch;
+-                    glBindBufferRange(GL_UNIFORM_BUFFER, 3, ubo_ring, at, sizeof ub);
++                    tls_gles_bind_uniform(3, ubo_ring, at, sizeof ub);
+                     std::memcpy(ub_last, ub, sizeof ub);
+                 }
+             }
+@@ -2717,6 +2909,7 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
+             glDrawElementsBaseVertex(GL_TRIANGLES, (GLsizei)kept_part->index_n, GL_UNSIGNED_INT,
+                                      reinterpret_cast<const void*>((KEPT_IDX_AT + (size_t)kept_mesh->first + kept_part->index_at) * 4),
+                                      (GLint)(KEPT_VTX_AT + (size_t)kept_mesh->at));
++        if (!mid_mode && !no_draw) tls_trace_draw(efb_col, bp, xf, vflags, prog);
+         return;
+     }
+     ProfScope prof_v_(PR_VBO, prof_draw);
+@@ -2742,11 +2935,14 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
+         q = (q + 1) % 4;
+         vbo_off = (q * VBO_QUARTER + sizeof(GVtx) - 1) / sizeof(GVtx) * sizeof(GVtx);
+         if (vbo_fence[q]) {
+-            glClientWaitSync(vbo_fence[q], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
++            GLenum waited = glClientWaitSync(vbo_fence[q], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
++            if (waited == GL_TIMEOUT_EXPIRED || waited == GL_WAIT_FAILED) glFinish();
+             glDeleteSync(vbo_fence[q]);
+             vbo_fence[q] = nullptr;
+         }
+     }
++    if (!again && vbo_off + bytes > (q + 1) * VBO_QUARTER)
++        rt_die("video: a draw exceeds the ES vertex ring quarter");
+     GLint base = again ? own->base : (GLint)(vbo_off / sizeof(GVtx));
+     static std::vector<GLint> firsts;
+     static std::vector<GLsizei> counts;
+@@ -2768,7 +2964,10 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
+         pieces += 4 + (size_t)k * sizeof(GVtx);
+         at += k;
+     }
+-    if (!again) vbo_off += bytes;
++    if (!again) {
++        tls_gles_upload_fenced(vbo, vbo_off, bytes);
++        vbo_off += bytes;
++    }
+     if (own && !mid_mode) {
+         own->vbo_seq = seq;
+         own->base = base;
+@@ -2796,6 +2995,7 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
+     }
+     if (mode && npieces == 1) glDrawArrays(mode, base, counts[0]);
+     else if (mode) glMultiDrawArrays(mode, firsts.data(), counts.data(), (GLsizei)npieces);
++    if (!mid_mode) tls_trace_draw(efb_col, bp, xf, vflags, prog);
+     if (efb_dump_every && efb_dumping()) {
+         static long k = 0;
+         if (++k % efb_dump_every == 0) {
+@@ -2818,7 +3018,7 @@ void efb_readback() {
+     glBindFramebuffer(GL_READ_FRAMEBUFFER, efb_fbo);
+     glPixelStorei(GL_PACK_ALIGNMENT, 1);
+     glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+-    glReadPixels(0, 0, W, H, GL_DEPTH_COMPONENT, GL_FLOAT, dz.data());
++    if (!tls_gles_read_depth(efb_dep, W, H, dz.data())) rt_die("video: ES depth readback failed");
+     std::lock_guard<std::mutex> lk(rb_mx);
+     rb_argb->resize((size_t)EFB_W * EFB_H);
+     rb_z->resize((size_t)EFB_W * EFB_H);
+@@ -2904,7 +3104,15 @@ void copy_readback() {
+ }
+
+ ProfScope::~ProfScope() {
+-    if (times) prof_ns[mid_mode ? 1 : 0][k] += (prof_ticks() - t) * times;
++    if (!times) return;
++    const uint64_t elapsed = prof_ticks() - t;
++    prof_ns[mid_mode ? 1 : 0][k] += elapsed * times;
++#ifdef TLS_PORTABLE
++    if (tls_steps && k == PR_SHADER) {
++        phone_output.shader_ns = std::max(phone_output.shader_ns, elapsed);
++        trace_shader_ns = std::max(trace_shader_ns, elapsed);
++    }
++#endif
+ }
+ void interp_frame_end();
+ void rec_keep(const uint8_t* p);
+@@ -2929,7 +3137,7 @@ void exec_bytes(const uint8_t* p, size_t size) {
+                 ghost_view_ok = true;
+                 break;
+             }
+-            if (!mid_mode) { views_cur.push_back(v); break; }
++            if (!mid_mode) { if (opt.interpolate) views_cur.push_back(v); break; }
+             uint32_t k = view_idx++;
+             view_ok = false;
+             float c0[12], c1[12];
+@@ -2957,7 +3165,7 @@ void exec_bytes(const uint8_t* p, size_t size) {
+                 if (xf[0x1026] == 0) {
+                     if (ghost_mode) prj_pair(ghost_prj_idx++);
+                     else if (mid_mode) prj_pair(prj_idx++);
+-                    else { prjs_cur.emplace_back(); std::memcpy(prjs_cur.back().data(), &xf[0x1020], 28); }
++                    else if (opt.interpolate) { prjs_cur.emplace_back(); std::memcpy(prjs_cur.back().data(), &xf[0x1020], 28); }
+                 }
+             }
+             if (a < 0x100) std::memcpy(&xf_real[a], p, 4u * std::min<uint32_t>(n, 0x100 - a));
+@@ -3048,8 +3256,7 @@ void exec_bytes(const uint8_t* p, size_t size) {
+                                     }
+                                     for (int j = 0; j < 12; ++j) P[j] = f32(pv[i][j]);
+                                     aff_mul(view_inv_prev, P, W0c);
+-                                    for (int j = 0; j < 12; ++j) if (std::fabs(W0c[j] - W1c[j]) > 1e-4f * mag) return false;
+-                                    return true;
++                                    return tls_world_still(W0c, W1c, mag);
+                                 };
+                                 if (occ < pv.size() && !used[occ] && same_w(occ)) at_w = occ;
+                                 else if (pv.size() <= 16) for (size_t i = 0; i < pv.size(); ++i) if (!used[i] && same_w(i)) { at_w = i; break; }
+@@ -3136,7 +3343,8 @@ void exec_bytes(const uint8_t* p, size_t size) {
+                             const bool known = rec->step[0] >= 0 && rec->step[2] >= 0;
+                             // (leapt: the load before was one; the rest of its figure goes with it)
+                             const bool one = rec->cur.size() == 1 && rec->prev.size() == 1;
+-                            const bool leap = known && last <= still ? d > 0.6f + still || t > 0.6f
++                            const bool leap = known && last <= still ? d > 0.6f + still ||
++                                              (t > 0.6f && !(one && d <= still && tls_rigid_turn(W0, W1c)))
+                                             : d > 3.0f + 4 * std::max(last, 0.0f) || (rec->cur.size() != rec->prev.size() && t > 0.9f) ||
+                                               (leapt && one && last <= still && d > 0.3f);
+                             leapt = leap;
+@@ -3198,15 +3406,18 @@ void exec_bytes(const uint8_t* p, size_t size) {
+                             float P[12];
+                             for (int j = 0; j < 12; ++j) P[j] = f32(prev[j]);
+                             aff_mul(view_inv_prev, P, W0);
+-                            float d = 0, mag = 1;
+-                            for (int j = 0; j < 12; ++j) { d = std::max(d, std::fabs(W0[j] - W1[j])); mag = std::max(mag, std::fabs(W1[j])); }
+-                            if (d <= 1e-4f * mag) { std::memcpy(Wh, W1, 48); ++ist.view_static; }
++                            float mag = 1;
++                            for (float v : W1) mag = std::max(mag, std::fabs(v));
++                            if (tls_world_still(W0, W1, mag)) { std::memcpy(Wh, W1, 48); ++ist.view_static; }
+                             else {
+                                 uint32_t w0[12], w1[12], wh[12];
+                                 for (int j = 0; j < 12; ++j) { w0[j] = u32(W0[j]); w1[j] = u32(W1[j]); }
+                                 ok = mtx_halfway(w0, w1, wh, same);
+-                                for (int j = 0; j < 12; ++j) Wh[j] = f32(wh[j]);
+-                                if (ok) ++ist.view_moving;
++                                // A rejected interpolation leaves the output unwritten.
++                                if (ok) {
++                                    for (int j = 0; j < 12; ++j) Wh[j] = f32(wh[j]);
++                                    ++ist.view_moving;
++                                }
+                             }
+                             }
+                             if (ok) {
+@@ -3370,6 +3581,9 @@ void exec_bytes(const uint8_t* p, size_t size) {
+             levels &= 0x3F;
+             if (job) {
+                 auto* j = (TexJobShare*)(uintptr_t)rd<uint64_t>(p);
++#ifdef TLS_PORTABLE
++                tls_trace::TextureTimer timer(tls_trace::textures.wait_ns);
++#endif
+                 px = gxtex_job_pixels(j);
+                 if (!mid_mode && !ghost_mode) tex_jobs.push_back({frames_done, j});
+             }
+@@ -3406,10 +3620,15 @@ void exec_bytes(const uint8_t* p, size_t size) {
+         case VC_DRAWDONE: if (!mid_mode && !ghost_mode) gx_draw_done_reached(); break;
+         default: rt_die("video: bad record byte %02X", p[-1]);
+         }
+-        if (opt.interpolate && !mid_mode && frame_ended) {
++        if (!mid_mode && frame_ended) {
+             frame_ended = false;
+-            rec_keep(p);
+-            interp_frame_end();
++            if (opt.interpolate) {
++                rec_keep(p);
++                interp_frame_end();
++            }
++#ifdef TLS_PORTABLE
++            if (!phone_presenter.active()) phone_queue.completed_frame();
++#endif
+         }
+     }
+ }
+@@ -3488,6 +3707,12 @@ struct GpuLoad {
+     double busy = 0, lag = 0;                        // smoothed, ms
+     int over = 0, seen = 0, calm = 0, wait = 150, since = 1 << 20, rest = 60;
+     bool begun = false;
++#if defined(GL_ES_VERSION_3_2)
++    // No core GL_TIMESTAMP on ES. Keep a fixed internal scale.
++    void begin() {}
++    void end() {}
++    float read() { return 0; }
++#else
+     void begin() {
+         if (begun || head - tail >= 8) return;
+         Frame& f = ring[head % 8];
+@@ -3545,6 +3770,7 @@ struct GpuLoad {
+         }
+         return step;
+     }
++#endif
+ } gpu_load;
+
+ void exec(const Buf& buf) {
+@@ -3584,19 +3810,63 @@ void state_load(const GXState& s) {
+
+ // A frame complete (its XFB copy just made): its halfway frame drawn from
+ // its record, then the record kept as the frame before.
+-int show_put(const Tex& t, bool mid = false, int hold = 1) {
++int show_put(Tex& t, bool mid = false, int hold = 1) {
+     ds_valid = false;
+     int k = show_next;
+-    show_next = (show_next + 1) % (opt.hfr ? SHOW_RING : 8);
++#ifdef TLS_PORTABLE
++    // A backlog may drop slots out of order. Never reuse a queued image
++    // or the most recent picture still needed for a window redraw.
++    if (phone_presenter.active()) {
++        k = phone_presenter.acquire();
++    } else if (opt.interpolate && !pres_on && !opt.hfr) {
++        while (k == showing || std::find(showq.begin(), showq.end(), k) != showq.end())
++            k = (k + 1) % 8;  // at most four queued plus one showing
++    }
++#endif
++    show_next = (k + 1) % (opt.hfr ? SHOW_RING : 8);
+     Tex& d = show_ring[k];
+-    ensure_tex(d, t.w, t.h, 1);
+-    static GLuint show_fbo = 0;
+-    if (!show_fbo) glCreateFramebuffers(1, &show_fbo);
+-    glNamedFramebufferTexture(copy_fbo, GL_COLOR_ATTACHMENT0, t.name, 0);
+-    glNamedFramebufferTexture(show_fbo, GL_COLOR_ATTACHMENT0, d.name, 0);
+-    glDisable(GL_SCISSOR_TEST);
+-    glBlitNamedFramebuffer(copy_fbo, show_fbo, 0, 0, t.w, t.h, 0, 0, t.w, t.h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
++#ifdef TLS_PORTABLE
++    // The next XFB copy replaces all texels. Give the queue this image
++    // and recycle its old storage for that copy. Keep the original XFB
++    // when debug capture or temporal flash correction needs to reread it.
++    static const bool retain = std::getenv("WIIKIT_FLASHFIX") || std::getenv("WIIKIT_INTERPDUMP") ||
++                               std::getenv("TLS_LEGACY_PACING");
++    if (opt.interpolate && !pres_on && !opt.hfr && !retain && g_snap_frame.load() < 0) {
++        std::swap(t, d);
++    } else
++#endif
++    {
++        ensure_tex(d, t.w, t.h, 1);
++        static GLuint show_fbo = 0;
++        if (!show_fbo) glCreateFramebuffers(1, &show_fbo);
++        glNamedFramebufferTexture(copy_fbo, GL_COLOR_ATTACHMENT0, t.name, 0);
++        glNamedFramebufferTexture(show_fbo, GL_COLOR_ATTACHMENT0, d.name, 0);
++        glDisable(GL_SCISSOR_TEST);
++        glBlitNamedFramebuffer(copy_fbo, show_fbo, 0, 0, t.w, t.h, 0, 0, t.w, t.h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
++    }
+     show_mid[k] = mid;
++#ifdef TLS_PORTABLE
++    if (phone_presenter.active()) {
++        // Include the real-frame marker in the producer flush. The
++        // worker's swap cannot flush commands from the renderer.
++        if (!mid) phone_queue.completed_frame();
++        if (tls_trace::active()) {
++            trace_work.frame = cnt.frames;
++            trace_work.draws = tls_gles_draw_stats();
++            trace_work.steps = {
++                cnt.draws, cnt.linked, trace_learned, trace_fallback, ist.cuts, ist.busy,
++                ist.matched, ist.refused, ist.by_place, ist.loose, ist.ghosts, ist.pair_leap,
++                ist.tag_far, ist.tag_new, g_vperf.wait_all.load(std::memory_order_relaxed) / 1000,
++                g_vperf.idle_all.load(std::memory_order_relaxed) / 1000
++            };
++            trace_work.shader_us = trace_shader_ns / 1000;
++            trace_shader_ns = 0;
++        }
++        phone_presenter.enqueue(k, d.name, d.w, d.h, mid, opt.widescreen, vi_lines.load(), trace_work);
++        trace_work.mid_us = 0;
++        return k;
++    }
++#endif
+     if (pres_on) {
+         GLsync f = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+         glFlush();                                               // so the presenter's wait on it can end
+@@ -3616,6 +3886,9 @@ int show_put(const Tex& t, bool mid = false, int hold = 1) {
+         return k;
+     }
+     showq.push_back(k);
++#ifdef TLS_PORTABLE
++    phone_output.peak_queue = std::max(phone_output.peak_queue, unsigned(showq.size()));
++#endif
+     // too many waiting (the renderer caught up after a stall): a halfway
+     // frame goes first, the oldest one; a real frame only when none is
+     // (a skipped halfway frame is a 30 fps moment, a skipped real one a jump)
+@@ -3748,7 +4021,32 @@ void change_scale(float to) {
+     ps_valid = false;
+ }
+
++#ifdef TLS_PORTABLE
++void present();
++// A complete pair can straddle the deadline for an older picture. Swap
++// before replay while outside each pass, never while holding qmx.
++void present_between_passes() {
++    if (!paced || showq.empty() || g_dd_pending.load() > 0 ||
++        !cadence.due(Clock::now(), true, false, false)) return;
++    {
++        std::lock_guard<std::mutex> lk(qmx);
++        if (std::any_of(q.begin(), q.end(), [](const Chunk& c) { return c.readback; })) return;
++    }
++    const auto start = Clock::now();
++    cadence.started(start, true, showq.size());
++    present();
++    between_passes += Clock::now() - start;
++}
++#endif
++
+ void interp_frame_end() {
++#ifdef TLS_PORTABLE
++    if (tls_trace::active()) {
++        trace_work.render_us = uint64_t(work_ms * 1e3 +
++            std::chrono::duration<double, std::micro>(Clock::now() - work_from).count());
++        trace_work.mid_us = 0;
++    }
++#endif
+     uint32_t shown = last_xfb;
+     if (static int was = -1; was != g_script_level) {           // testing: "*3" draws nothing, to get somewhere quickly
+         if (g_script_level == 3) glEnable(0x8C89); else if (was == 3) glDisable(0x8C89);
+@@ -3793,21 +4091,60 @@ void interp_frame_end() {
+         }
+         gpu.push_back(glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0));
+     }
+-    bool cut = false;
+-    if (!behind && st_start_ok && !fr_prev.draws.empty() && !fr_cur.draws.empty()) {
++    // A backlog can coincide with a cut. Preserve jump rejection on a
++    // stationary camera, but never carry those motion limits across shots.
++    // Only the strict draw counts are needed to estimate the camera.
++    bool cut = false, reset_motion = false;
++    if ((!behind || !tags.empty()) && st_start_ok && !fr_prev.draws.empty() && !fr_cur.draws.empty()) {
+         cur_n_key.clear();
+-        cur_n_loose.clear();
+-        for (const DrawRec& d : fr_cur.draws) { ++cur_n_key[d.key]; ++cur_n_loose[d.loose]; }
++        if (behind) {
++            for (const DrawRec& d : fr_cur.draws) ++cur_n_key[d.key];
++        } else {
++            cur_n_loose.clear();
++            for (const DrawRec& d : fr_cur.draws) { ++cur_n_key[d.key]; ++cur_n_loose[d.loose]; }
++        }
+         estimate_camera();
+         static const bool keep_cuts = std::getenv("WIIKIT_INTERP_CUTS") != nullptr;
+-        cut = cam_cut && !keep_cuts;
+-        if (cam_ok) ++ist.cam_known;
++        reset_motion = cam_cut && !keep_cuts;
++        // A busy frame is already accounted for. Never delay its swap.
++        cut = !behind && reset_motion;
++        if (!behind && cam_ok) ++ist.cam_known;
+         if (cut) ++ist.cuts;
+     }
+     // (the presenter's turns come 120 times a second on a fast screen: four a game frame, shared out)
+     const int hold = opt.hfr ? 4 / (mids + 1) : 1;
+-    const bool had_mids = !behind && !cut && st_start_ok && !fr_prev.draws.empty() && !fr_cur.draws.empty();
++    bool had_mids = !behind && !cut && st_start_ok && !fr_prev.draws.empty() && !fr_cur.draws.empty();
++#ifdef TLS_PORTABLE
++    trace_work.cut = cut;
++    trace_work.gpu_flags = 0;
++    if (phone_presenter.gpu_pacing()) {
++        trace_work.gpu_flags = tls_trace::GpuPacing;
++        if (had_mids && phone_queue.two_pending()) {
++            trace_work.gpu_flags |= tls_trace::GpuDebt;
++            // If two prior GPU frames are still in flight AND a new
++            // pair would overflow the current queue, preserve the real
++            // image and save one full replay. Recheck on every frame.
++            if (phone_presenter.pair_would_overflow()) {
++                had_mids = false;
++                ++ist.busy;
++                ++phone_output.pressure_skips;
++                trace_work.gpu_flags |= tls_trace::PressureSkip;
++            }
++        }
++        if (had_mids) {
++            // The real XFB is complete. Give the driver that work now,
++            // while the CPU sets up and replays the midpoint. No wait.
++            // Both output textures still keep their hand-off fences.
++            glFlush();
++            ++phone_output.early_flushes;
++            trace_work.gpu_flags |= tls_trace::RealFlush;
++        }
++    }
++#endif
+     if (had_mids) {
++#ifdef TLS_PORTABLE
++        present_between_passes();
++#endif
+         tex_ups.swap(tex_ups_cur);
+         for (int pass = 0; pass < mids; ++pass) {
+             mid_at((float)(pass + 1) / (float)(mids + 1));
+@@ -3817,7 +4154,11 @@ void interp_frame_end() {
+             std::swap(efb_fbo, mid_fbo);
+             std::swap(efb_col, mid_col);
+             std::swap(efb_dep, mid_dep);
++#ifdef TLS_PORTABLE
++            restore_replay_start(mids == 1);
++#else
+             start_back();
++#endif
+             occ_key.clear();
+             prev_used.clear();
+             occ_loose.clear();
+@@ -3835,6 +4176,9 @@ void interp_frame_end() {
+             exec_again();
+             const double pass_ms = std::chrono::duration<double, std::milli>(Clock::now() - tm).count();
+             if (g_vperf_on) g_vperf.mid += (uint64_t)(pass_ms * 1e6);
++#ifdef TLS_PORTABLE
++            trace_work.mid_us = uint32_t(pass_ms * 1e3);
++#endif
+             mid_ms_avg += (pass_ms - mid_ms_avg) * 0.1;
+             mid_mode = false;
+             ghosts_on = false;
+@@ -4003,13 +4347,7 @@ void interp_frame_end() {
+     bool gone = false;
+     for (auto it = tags.begin(); it != tags.end();) {
+         auto& r = it->second;
+-        r.prev.swap(r.cur);
+-        r.cur.clear();
+-        if (r.pcur.n || r.pprev.n || r.pprev2.n) {
+-            r.pprev2.swap(r.pprev);
+-            r.pprev.swap(r.pcur);
+-            r.pcur.clear();
+-        }
++        advance_tag(r, reset_motion);
+         if (r.prev.empty()) { it = tags.erase(it); gone = true; } else ++it;
+     }
+     if (gone) std::fill(tag_slots.begin(), tag_slots.end(), TagSlot{});
+@@ -4028,7 +4366,7 @@ void interp_frame_end() {
+     fr_cur.segs.clear();
+     fr_cur.counts.clear();
+     fr_cur.draws.clear();
+-    fr_cur.xfs.clear();
++    // Keep transform storage at its high-water mark for the next use.
+     fr_cur.copies.clear();
+     prev_by_key.clear();
+     prev_by_loose.clear();
+@@ -4898,6 +5236,10 @@ void present() {
+     glClearColor(0, 0, 0, 1);
+     glClear(GL_COLOR_BUFFER_BIT);
+     const Tex* shown = nullptr;
++#ifdef TLS_PORTABLE
++    uint64_t serial = 0;
++    const bool fresh_slot = opt.interpolate && !showq.empty();
++#endif
+     if (opt.interpolate) {                                       // the frames in their own order, one a retrace
+         if (!showq.empty()) {
+             showing = showq.front();
+@@ -4909,7 +5251,12 @@ void present() {
+     if (!shown) {
+         auto it = xfbs.find(xfb_addr.load());
+         if (it == xfbs.end()) it = xfbs.find(last_xfb);
+-        if (it != xfbs.end()) shown = &it->second;
++        if (it != xfbs.end()) {
++            shown = &it->second;
++#ifdef TLS_PORTABLE
++            if (!opt.interpolate) serial = xfb_serial[it->first];
++#endif
++        }
+     }
+     if (shown && shown->name && ww > 0 && wh > 0) {
+         const Tex& t = *shown;
+@@ -4937,7 +5284,32 @@ void present() {
+         write_png(std::string(opt.dump_dir) + name, ww, wh, flip.data());
+     }
+     tell_when_bright(ww, wh);
+-    SDL_GL_SwapWindow(win);
++#ifdef TLS_PORTABLE
++    if (paced && fresh_slot && shown && shown->name && ww > 0 && wh > 0 &&
++        phone_display.submit(cadence.desired())) ++phone_output.scheduled;
++    if (paced && fresh_slot) phone_scanout.before_swap();
++    const auto swap_begin = Clock::now();
++#endif
++    const bool swapped = SDL_GL_SwapWindow(win);
++#ifdef TLS_PORTABLE
++    const auto swap_end = Clock::now();
++    if (paced && fresh_slot) phone_scanout.after_swap(swapped);
++    const auto before = phone_output.frames;
++    // Count a newly submitted picture once. A completed swap is not proof
++    // of scanout. Do not count the window keep-alive or repeated VI blits.
++    if (swapped && shown && shown->name && ww > 0 && wh > 0) {
++        if (fresh_slot) {
++            ++phone_output.frames;
++            if (show_mid[showing]) ++phone_output.middle;
++        } else if (!opt.interpolate && serial > last_submitted) {
++            last_submitted = serial;
++            ++phone_output.frames;
++        }
++    }
++    phone_gap.observe(phone_output, swap_begin, swap_end, before != phone_output.frames, opt.interpolate);
++#else
++    (void)swapped;
++#endif
+ }
+
+ void setup() {
+@@ -4958,7 +5330,7 @@ void setup() {
+     glNamedFramebufferTexture(efb_fbo, GL_COLOR_ATTACHMENT0, efb_col, 0);
+     glNamedFramebufferTexture(efb_fbo, GL_DEPTH_ATTACHMENT, efb_dep, 0);
+     if (glCheckNamedFramebufferStatus(efb_fbo, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+-        rt_die("video: the EFB framebuffer is incomplete");
++        throw std::runtime_error("video: the EFB framebuffer is incomplete");
+     if (opt.interpolate) {
+         for (auto [fbo, col, dep] : {std::tuple<GLuint*, GLuint*, GLuint*>{&mid_fbo, &mid_col, &mid_dep},
+                                      {&start_fbo, &start_col, &start_dep}}) {
+@@ -4987,7 +5359,7 @@ void setup() {
+     const size_t vbo_all = (KEPT_VTX_AT + KEPT_VTX) * sizeof(GVtx);
+     glNamedBufferStorage(vbo, (GLsizeiptr)vbo_all, nullptr, map);
+     vbo_ptr = static_cast<uint8_t*>(glMapNamedBufferRange(vbo, 0, (GLsizeiptr)vbo_all, map));
+-    if (!vbo_ptr) rt_die("video: the vertex buffer cannot be mapped");
++    if (!vbo_ptr) throw std::runtime_error("video: the vertex buffer cannot be mapped");
+     std::vector<uint32_t> qi;
+     for (uint32_t k = 0; k < 0x10000 / 4; ++k)
+         for (uint32_t d : {0u, 1u, 2u, 0u, 2u, 3u}) qi.push_back(4 * k + d);
+@@ -4995,8 +5367,9 @@ void setup() {
+     const size_t ibo_all = (KEPT_IDX_AT + KEPT_IDX) * 4;
+     glNamedBufferStorage(quad_ibo, (GLsizeiptr)ibo_all, nullptr, map);
+     ibo_ptr = static_cast<uint32_t*>(glMapNamedBufferRange(quad_ibo, 0, (GLsizeiptr)ibo_all, map));
+-    if (!ibo_ptr) rt_die("video: the index buffer cannot be mapped");
++    if (!ibo_ptr) throw std::runtime_error("video: the index buffer cannot be mapped");
+     std::memcpy(ibo_ptr, qi.data(), qi.size() * 4);
++    tls_gles_upload(quad_ibo, 0, qi.size() * 4);
+     glCreateVertexArrays(1, &vao);
+     glCreateVertexArrays(1, &empty_vao);
+     glVertexArrayVertexBuffer(vao, 0, vbo, 0, sizeof(GVtx));
+@@ -5026,7 +5399,7 @@ void setup() {
+     glCreateBuffers(1, &ubo_ring);
+     glNamedBufferStorage(ubo_ring, UBO_CAP, nullptr, map);
+     ubo_ptr = static_cast<uint8_t*>(glMapNamedBufferRange(ubo_ring, 0, UBO_CAP, map));
+-    if (!ubo_ptr) rt_die("video: the uniform buffer cannot be mapped");
++    if (!ubo_ptr) throw std::runtime_error("video: the uniform buffer cannot be mapped");
+     GLint ua = 256;
+     glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &ua);
+     ubo_align = (size_t)std::max(ua, 16);
+@@ -5053,16 +5426,46 @@ void setup() {
+     glSamplerParameteri(own_sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+
+     copy_prog = link(FULLSCREEN_VS, COPY_FS);
+-    if (!copy_prog) rt_die("video: the EFB copy program does not build");
++    if (!copy_prog) throw std::runtime_error("video: the EFB copy program does not build");
+     copy_rect_loc = glGetUniformLocation(copy_prog, "u_rect");
+     copy_mode_loc = glGetUniformLocation(copy_prog, "u_mode");
+     if (std::getenv("WIIKIT_NORASTER")) glEnable(0x8C89);         // debugging: GL_RASTERIZER_DISCARD, to time the renderer's own work without a graphics card
++#ifdef TLS_PORTABLE
++    fast_scene = !std::getenv("TLS_021_UPLOADS") && !std::getenv("WIIKIT_INTERPDUMP") &&
++                 !std::getenv("WIIKIT_NORASTER") && !std::getenv("WIIKIT_FLASHFIX");
++    tls_gles_restart_start(vao, quad_ibo);
++    tls_gles_unpack_start();
++    const auto shader_begin = Clock::now();
++    phone_prepare = !opt.shader_cache.empty() && !std::getenv("TLS_SYNC_SHADERS");
++    phone_links = 0;
++#ifdef __ANDROID__
++    if (phone_prepare) tls_shader_progress(0, false);
++#endif
++#endif
+     standin_start();
+     preload_programs();
++#ifdef TLS_PORTABLE
++    const auto count = unsigned(programs_by_source.size());
++#ifdef __ANDROID__
++    if (phone_prepare) tls_shader_progress(count, true);
++#endif
++    const unsigned warmed = phone_prepare ? tls_warm_shaders(standin, programs_by_source) : 0;
++    const unsigned milliseconds = unsigned(std::chrono::duration_cast<std::chrono::milliseconds>(
++                                           Clock::now() - shader_begin).count());
++    rt_log("shaders: ready %u, linked %u, warmed %u, %u ms, mode %s", count, phone_links, warmed, milliseconds,
++           !phone_prepare ? "synchronous" : standin ? "prepare and learn" : "synchronous fallback");
++#ifdef __ANDROID__
++    if (phone_prepare) tls_shader_progress(-1, false);
++#endif
++#endif
+ }
+
+ }  // namespace
+
++#ifdef TLS_PROBE
++#include "probe_video.inc"
++#endif
++
+ // ---- the game's side ------------------------------------------------------------------------------
+ bool video_enabled() { return opt.enabled; }
+ void video_configure(const VideoOptions& o) { opt = o; S = std::clamp(std::round(o.scale * 4) / 4, 1.0f, 8.0f); }
+@@ -5080,7 +5483,11 @@ bool video_submit(std::vector<uint8_t>& rec, int frames, int wait_ms) {
+     bool ok = true;
+     if (wait_ms < 0) q_space.wait(lk, room);
+     else ok = q_space.wait_for(lk, std::chrono::milliseconds(wait_ms), room);
+-    if (g_vperf_on) { const uint64_t ns = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t0).count(); g_vperf.wait += ns; g_vperf.wait_all += ns; }
++    if (video_time_waits()) {
++        const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t0).count();
++        if (g_vperf_on) g_vperf.wait += ns;
++        g_vperf.wait_all.fetch_add(ns, std::memory_order_relaxed);
++    }
+     if (!ok) return false;
+     q.push_back(Chunk{std::move(rec), frames});
+     q_frames += frames;
+@@ -5150,6 +5557,10 @@ bool video_copy_read(std::vector<CopyRead>& reads) {
+
+ void video_set_xfb(uint32_t a) { xfb_addr.store(a); }
+ void video_set_lines(uint32_t n) { vi_lines.store(n); }
++void tls_trace_picture(float x, float y) {
++    const auto active = std::clamp(vi_lines.load(), 1u, 480u);
++    tls_trace_request(x, (y - 0.5f) * 480.0f / float(active) + 0.5f);
++}
+ std::atomic<bool> want_relative{false};
+ std::mutex motion_mx;
+ float motion_x = 0, motion_y = 0;
+@@ -5164,9 +5575,28 @@ PadState video_pad() {
+     std::lock_guard<std::mutex> lk(pad_mx);
+     return pad;
+ }
+-ClassicState video_classic(int chan) {
+-    std::lock_guard<std::mutex> lk(pad_mx);
+-    return chan >= 0 && chan < 4 ? classic[chan] : ClassicState{};
++#ifdef TLS_PORTABLE
++ClassicState tls_player_one(ClassicState physical, bool kpad_read) {
++    // Android passes --input pad. Remap after the pause filter, while
++    // held buttons still have their original identities in the filter.
++    physical.buttons = tls_controller_buttons(physical.buttons);
++    merge(physical, tls_touch_state(kpad_read));
++    return physical;
++}
++#endif
++ClassicState video_classic(int chan, bool kpad_read) {
++    if (chan < 0 || chan >= 4) return {};
++    ClassicState state;
++    {
++        std::lock_guard<std::mutex> lk(pad_mx);
++        state = classic[chan];
++    }
++#ifdef TLS_PORTABLE
++    // Sample independently of the renderer. Probes and camera queries
++    // must not consume presses meant for the next KPADRead.
++    if (chan == 0) return tls_player_one(state, kpad_read);
++#endif
++    return state;
+ }
+ void video_set_rumble(int chan, bool on) {
+     if (chan >= 0 && chan < 4) rumble_want[chan] = on;
+@@ -5188,9 +5615,9 @@ int video_link_helper() {
+     if (nice(5) == -1) {}
+ #endif
+     if (!SDL_Init(SDL_INIT_VIDEO)) return 1;
+-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 5);
+-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
++    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
++    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
++    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+     SDL_Window* w = SDL_CreateWindow("shaders", 1, 1, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+     if (!w || !SDL_GL_CreateContext(w) || !gl_load()) return 1;
+     auto put = [](const void* p, size_t n) { return std::fwrite(p, 1, n, stdout) == n; };
+@@ -5227,9 +5654,9 @@ int video_prepare_shaders(const char* cache, int part, int parts) {
+     namespace fs = std::filesystem;
+     opt.shader_cache = cache;
+     if (!SDL_Init(SDL_INIT_VIDEO)) return 1;
+-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 5);
+-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
++    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
++    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
++    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+     SDL_Window* w = SDL_CreateWindow("shaders", 1, 1, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+     if (!w || !SDL_GL_CreateContext(w) || !gl_load()) return 1;
+     if (part == 0) {
+@@ -5272,9 +5699,9 @@ int video_prepare_shaders(const char* cache, int part, int parts) {
+ // ---- the window --------------------------------------------------------------------------------
+ void video_run(const char* title) {
+     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) rt_die("video: SDL_Init: %s", SDL_GetError());
+-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 5);
+-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
++    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
++    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
++    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+     bool debug = std::getenv("WIIKIT_GLDEBUG") != nullptr;
+     if (debug) SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_DEBUG_FLAG);
+@@ -5291,13 +5718,12 @@ void video_run(const char* title) {
+     if (const char* e = std::getenv("WIIKIT_ICON"))         // a .bmp: the window's icon (Windows takes the program's own)
+         if (SDL_Surface* s = SDL_LoadBMP(e)) { SDL_SetWindowIcon(win, s); SDL_DestroySurface(s); }
+     SDL_GLContext ctx = SDL_GL_CreateContext(win);
+-    if (!ctx) rt_die("video: no OpenGL 4.5 context: %s", SDL_GetError());
++    if (!ctx) rt_die("video: no OpenGL ES 3.2 context: %s", SDL_GetError());
+     SDL_GL_MakeCurrent(win, ctx);
+-    link_start(win, ctx);
++    // The optional Android presenter takes ownership of the window after setup.
+     // VI paces the presents; --vsync also holds each to the screen's refresh (no tearing)
+     if (!opt.vsync || (!SDL_GL_SetSwapInterval(-1) && !SDL_GL_SetSwapInterval(1))) SDL_GL_SetSwapInterval(0);
+     if (!gl_load()) rt_die("video: OpenGL functions missing");
+-    if (lj_on) helpers_start();
+     rt_log("video: %s, %s", (const char*)glGetString(GL_RENDERER), (const char*)glGetString(GL_VERSION));
+     if (debug) {
+         glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
+@@ -5326,6 +5752,7 @@ void video_run(const char* title) {
+     rt_log("video: internal resolution x%.2f (EFB %d x %d), %s", S, at_scale(EFB_W), at_scale(EFB_H),
+            S_most > S_least ? "adjusted to the graphics chip's load" : "fixed");
+     setup();
++#if !defined(__ANDROID__)
+     if (opt.interpolate && !std::getenv("WIIKIT_OLD_PRESENT")) {
+         SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
+         SDL_GLContext pctx = SDL_GL_CreateContext(win);
+@@ -5344,6 +5771,44 @@ void video_run(const char* title) {
+         }
+     }
+
++#endif
++#ifdef TLS_PORTABLE
++    TlsFramePerf frame_perf;
++    cadence = {};
++    paced = opt.interpolate && !pres_on && !std::getenv("TLS_LEGACY_PACING");
++    TlsPresentationLifecycle lifecycle(phone_presenter);
++#ifdef __ANDROID__
++    const bool dedicated = paced && !opt.hfr && !opt.dump_dir && !std::getenv("TLS_NO_PRESENTER");
++#else
++    constexpr bool dedicated = false;
++#endif
++    bool fallback = dedicated && !lifecycle.installed();
++    bool display_synced = false;
++    auto begin_display = [&] {
++        cadence = {};
++        phone_gap = {};
++        phone_scanout = {};
++        if (dedicated && !fallback) {
++            if (phone_presenter.start()) {
++                display_synced = phone_presenter.synced();
++                rt_log("pacing: dedicated + %s (%s)", display_synced ? "display clock" : "timer",
++                       phone_presenter.adaptive() ? "adaptive" : "0.13");
++                return;
++            }
++            rt_log("video: dedicated presentation unavailable (%s)", phone_presenter.error());
++            if (!phone_presenter.restored()) rt_die("video: cannot restore the EGL window");
++            fallback = true;
++        }
++        if (paced) {
++            phone_display.refresh();
++            phone_scanout.init(eglGetCurrentDisplay(), eglGetCurrentSurface(EGL_DRAW));
++        }
++        rt_log("pacing: %s%s", paced ? (phone_display.available() ? "even 60 + EGL timestamps" : "even 60 + timer")
++                                     : opt.interpolate ? "original 60" : "game retraces",
++               fallback ? " (fallback)" : "");
++    };
++    begin_display();
++#endif
+     auto t0 = Clock::now(), t_title = t0;
+     double slowest_ms = 0;                             // the renderer's slowest step this second (perf log)
+     uint64_t frames_then = 0;
+@@ -5354,7 +5819,9 @@ void video_run(const char* title) {
+         SDL_Event e;
+         bool quit = false;
+         while (SDL_PollEvent(&e)) {
+-            if (e.type == SDL_EVENT_QUIT) quit = true;
++            if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_TERMINATING) quit = true;
++            if (e.type == SDL_EVENT_RENDER_DEVICE_RESET)
++                rt_die("video: Android lost its GL context, restart the app");
+             if (e.type == SDL_EVENT_GAMEPAD_ADDED) pad_added(e.gdevice.which);
+             if (e.type == SDL_EVENT_GAMEPAD_REMOVED) pad_removed(e.gdevice.which);
+             // F11 or Alt+Enter: fullscreen and back
+@@ -5379,7 +5846,7 @@ void video_run(const char* title) {
+             // Esc: the port's menu in place of the Wii's Home Button menu.
+             // While it is open the renderer stops, and the game with it as
+             // soon as its FIFO record queue is full.
+-            if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_ESCAPE && !e.key.repeat) {
++            if (e.type == SDL_EVENT_KEY_DOWN && (e.key.scancode == SDL_SCANCODE_ESCAPE || e.key.scancode == SDL_SCANCODE_AC_BACK) && !e.key.repeat) {
+                 const SDL_MessageBoxButtonData buttons[] = {
+                     {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Resume"},
+                     {0, 1, "Quit"}};
+@@ -5406,7 +5873,22 @@ void video_run(const char* title) {
+         }
+         auto now = Clock::now();
+         if (opt.quit_after > 0 && std::chrono::duration<double>(now - t0).count() > opt.quit_after) quit = true;
++#ifdef TLS_PORTABLE
++        // The last pump before SDL blocks on pause may already have
++        // released the renderer context. Never draw on that iteration.
++        if (!quit && lifecycle.suspended()) continue;
++        if (!quit && lifecycle.resumed()) begin_display();
++        if (!quit && phone_presenter.failed()) {
++            rt_log("video: presentation stopped (%s)", phone_presenter.error());
++            if (!phone_presenter.stop()) rt_die("video: cannot restore the EGL window");
++            fallback = true;
++            begin_display();
++        }
++#endif
+         if (quit) {
++#ifdef TLS_PORTABLE
++            lifecycle.close();
++#endif
+             if (standin) rt_log("video: %llu draws made with the stand-in program", (unsigned long long)standin_draws);
+             if (lj_on) rt_log("video: %llu draws left out while their shaders were linked aside", (unsigned long long)lj_skipped);
+             rt_log("video: %llu frames, %llu presents, %llu draws, %llu programs (%llu linked, %llu from the shader cache)",
+@@ -5429,6 +5911,13 @@ void video_run(const char* title) {
+                        (unsigned long long)ist.post_named, (unsigned long long)ist.post_moving, (unsigned long long)ist.post_used, (unsigned long long)ist.post_norow, (unsigned long long)ist.post_copy,
+                        (unsigned long long)ist.view_frames, (unsigned long long)ist.view_static, (unsigned long long)ist.view_moving, (unsigned long long)ist.view_new, (unsigned long long)ist.view_repaired, (unsigned long long)pres_flashes.load(), (unsigned long long)ist.scene_tc, (unsigned long long)ist.ghost_still, (unsigned long long)ist.ghost_noview, (unsigned long long)ist.pair_near, (unsigned long long)ist.pair_newcomer, (unsigned long long)ist.pair_leap);
+                 if (ist.post_still) rt_log("video: of the post matrices %llu stood still, %llu were another piece's; %llu draws of bodies by the camera, %llu reflections", (unsigned long long)ist.post_still, (unsigned long long)ist.post_other, (unsigned long long)ist.post_camera, (unsigned long long)ist.mirrors);
++#ifdef TLS_PORTABLE
++            if (!lifecycle.suspended()) {
++                phone_queue.shutdown();
++                tls_gles_restart_stop();
++                tls_gles_unpack_stop();
++            }
++#endif
+             gx_report();
+             std::fflush(stdout);
+             std::_Exit(0);
+@@ -5446,6 +5935,37 @@ void video_run(const char* title) {
+         }
+         if (now - t_title >= std::chrono::seconds(1)) {
+             double s = std::chrono::duration<double>(now - t_title).count();
++#ifdef TLS_PORTABLE
++            if (tls_steps && !g_vperf_on) {
++                auto* ns = prof_ns[0];
++                for (int k = 0; k < PR_N; ++k) ns[k] += prof_ns[1][k];
++                // PR_VBO includes its nested driver submissions.
++                frame_perf.steps = {ns[PR_SHADER], ns[PR_STATE], ns[PR_UBO], ns[PR_TEX],
++                    ns[PR_VBO] - std::min(ns[PR_VBO], ns[PR_GLDRAW]), ns[PR_GLDRAW],
++                    ns[PR_COPY], ns[PR_TEXUP]};
++                std::memset(prof_ns, 0, sizeof prof_ns);
++            }
++            static uint64_t dropped = 0, behind = 0, cuts = 0;
++            if (phone_presenter.active() && display_synced != phone_presenter.synced()) {
++                display_synced = phone_presenter.synced();
++                rt_log("pacing: dedicated + %s (%s)", display_synced ? "display clock" : "timer",
++                       phone_presenter.adaptive() ? "adaptive" : "0.13");
++            }
++            const auto swaps = phone_presenter.take();
++            swaps.merge(phone_output, frame_perf);
++            ist.shown += swaps.output.frames;
++            cnt.presents += swaps.output.frames;
++            ist.dropped += swaps.output.dropped;
++            if (paced && !phone_presenter.active()) phone_output.scanout = phone_scanout.take();
++            phone_output.scale = S;
++            phone_output.interpolate = opt.interpolate;
++            phone_output.dropped = ist.dropped - dropped;
++            phone_output.behind = ist.busy - behind;
++            phone_output.cuts = ist.cuts - cuts;
++            dropped = ist.dropped; behind = ist.busy; cuts = ist.cuts;
++            frame_perf.report(s, cnt.frames - frames_then, cnt.draws, cnt.linked, phone_output, phone_queue.take());
++            phone_output = {};
++#endif
+             char buf[256];
+             static uint64_t shown_then = 0;
+             uint64_t shown_was = shown_then;
+@@ -5510,11 +6030,24 @@ void video_run(const char* title) {
+             {
+                 std::lock_guard<std::mutex> lk(qmx);
+                 if (q.empty()) break;
++#ifdef TLS_PORTABLE
++                // Show a due picture before starting more render work.
++                // Keep synchronous readbacks and draw-done waits ahead of it.
++                if (paced && !showq.empty() && !q.front().readback && g_dd_pending.load() <= 0 &&
++                    cadence.due(Clock::now(), true, false, false)) break;
++#endif
+                 c = std::move(q.front());
+                 q.pop_front();
+             }
+-            if (c.readback) { if (c.copy) copy_readback(); else efb_readback(); busy = true; continue; }
+             auto te = Clock::now();
++            if (c.readback) {
++                if (c.copy) copy_readback(); else efb_readback();
++#ifdef TLS_PORTABLE
++                frame_perf.readback += Clock::now() - te;
++#endif
++                busy = true;
++                continue;
++            }
+             uint64_t linked0 = cnt.linked, draws0 = cnt.draws;
+             hc = {};
+             exec_frames = c.frames;
+@@ -5535,6 +6068,11 @@ void video_run(const char* title) {
+             exec(buf);
+             buf.reset();
+             exec_frames = 0;
++#ifdef TLS_PORTABLE
++            frame_perf.render += Clock::now() - te - between_passes;
++            frame_perf.present += between_passes;
++            between_passes = {};
++#endif
+             if (g_vperf_on) {
+                 uint64_t ns = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - te).count();
+                 g_vperf.draw += ns;
+@@ -5567,6 +6105,13 @@ void video_run(const char* title) {
+         // was thrown away (Chris's log: 3792 of 30506, the shaking)
+         static Clock::time_point last_shown;
+         bool due = r != seen && !pres_on;
++#ifdef TLS_PORTABLE
++        if (phone_presenter.active()) {
++            seen = r;
++            due = false; // Only the presentation context owns the window.
++        } else if (paced) due = cadence.due(Clock::now(), !showq.empty(), r != seen, g_dd_pending.load() > 0);
++        else
++#endif
+         if (opt.interpolate && !pres_on) {
+             double since = std::chrono::duration<double, std::milli>(Clock::now() - last_shown).count();
+             due = !showq.empty() && (since >= 16.6 || showq.size() >= 3);
+@@ -5577,13 +6122,32 @@ void video_run(const char* title) {
+             seen = r;
+             auto tp = Clock::now();
+             last_shown = tp;
++#ifdef TLS_PORTABLE
++            if (paced) cadence.started(tp, !showq.empty(), showq.size());
++#endif
+             present();
++#ifdef TLS_PORTABLE
++            frame_perf.present += Clock::now() - tp;
++#endif
+             if (g_vperf_on) g_vperf.present += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - tp).count();
+             busy = true;
+         }
+         if (!busy) {
+             if (opt.interpolate && !pres_on && !showq.empty()) {           // the next frame's time, to the microsecond
+                 double left = 16.6 - std::chrono::duration<double, std::milli>(Clock::now() - last_shown).count();
++#ifdef TLS_PORTABLE
++                if (paced) {
++                    left = cadence.wait_ms(Clock::now());
++                    // Wake immediately for new GX work or readbacks. Use a
++                    // precise wait only for the fractional end of a slot.
++                    const int ms = cadence.coarse_wait_ms(left);
++                    if (ms > 0) {
++                        SDL_WaitSemaphoreTimeout(wake, ms);
++                        continue;
++                    }
++                    if (left <= 0 && g_dd_pending.load() > 0) SDL_WaitSemaphoreTimeout(wake, 1);
++                }
++#endif
+                 if (left > 0) SDL_DelayPrecise((Uint64)(std::min(left, 4.0) * 1e6));
+             } else SDL_WaitSemaphoreTimeout(wake, 5);
+         }
+diff --git a/runtime/video.h b/runtime/video.h
+index b306489..d8455c7 100644
+--- a/runtime/video.h
++++ b/runtime/video.h
+@@ -121,7 +121,7 @@ PadState video_pad();
+ // pad: buttons OR'd, each stick from whichever source is deflected more.
+ // Buttons are KPAD's Classic bits; sticks -1..1, y up; triggers 0..1.
+ struct ClassicState { bool connected = false; uint32_t buttons = 0; float lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0; };
+-ClassicState video_classic(int chan);
++ClassicState video_classic(int chan, bool kpad_read = false);
+ // The Remote's motor on a channel: its pad rumbles (the Remote's own on
+ // channel 1 when a pad is there).
+ void video_set_rumble(int chan, bool on);
+@@ -145,6 +145,15 @@ struct VideoPerf {
+ };
+ extern VideoPerf g_vperf;
+ extern bool g_vperf_on;
++// The portable FPS log needs only the two low-frequency wait counters.
++// Keep the detailed per-draw and per-vertex profiling paths opt-in.
++inline bool video_time_waits() {
++#ifdef TLS_PORTABLE
++    return true;
++#else
++    return g_vperf_on;
++#endif
++}
+ // (the CPU's own counter where it has one: cheap enough to read for every draw. vtx and tex are in these ticks)
+ #if defined(__x86_64__)
+ inline uint64_t prof_ticks() { return __rdtsc(); }
+diff --git a/runtime/wiiboot.cpp b/runtime/wiiboot.cpp
+index e027b3e..34a2168 100644
+--- a/runtime/wiiboot.cpp
++++ b/runtime/wiiboot.cpp
+@@ -39,7 +39,7 @@
+ #include <string>
+ #include <thread>
+
+-int main(int argc, char** argv) {
++int wiikit_main(int argc, char** argv) {
+     if (argc < 2) {
+         std::fprintf(stderr, "usage: wiiboot EXTRACT_DIR [--nand DIR] [--fonts DIR] [--symbols symbols.tsv] "
+                              "[--mmio-log] [--watch SECONDS]\n"
+diff --git a/runtime/wpad.cpp b/runtime/wpad.cpp
+index 7e95621..bdd3f88 100644
+--- a/runtime/wpad.cpp
++++ b/runtime/wpad.cpp
+@@ -204,7 +204,7 @@ void hle_KPADRead(PPCContext& c) {
+         stf(s + 0x74, 1.0f);                          // acc_value; acc_speed 0
+     }
+     if (classic_game) {                               // ex_status.cl
+-        ClassicState k = video_classic((int)chan);
++        ClassicState k = video_classic((int)chan, true);
+         if (classic_filter) classic_filter((int)chan, k);
+         st32(s + 0x60, k.buttons);                    // hold, trig, release
+         st32(s + 0x64, k.buttons & ~pv.cl_hold);

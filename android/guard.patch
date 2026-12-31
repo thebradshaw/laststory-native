@@ -1,0 +1,73 @@
+--- a/runtime/video.cpp
++++ b/runtime/video.cpp
+@@ -37,6 +37,7 @@
+ #include "draw_index.h"
+ #include "draw_match.h"
+ #include "motion.h"
++#include "motion_guard.h"
+ #include <stdexcept>
+ #include "rt.h"
+ #include <SDL3/SDL.h>
+@@ -290,7 +291,8 @@
+ // (vbo_seq: the quarter of the vertex ring its vertices went into, counted from 1 on; 0: not uploaded)
+ struct DrawRec { uint64_t key, loose; const uint8_t* vtx; size_t vtx_len; uint64_t vbo_seq; GLint base; uint32_t counts_at; uint32_t view; uint64_t rows; uint32_t owner{}, order{}, loose_order{};
+     uint8_t kind{}, primitive{};
+-    uint64_t skin_key{};
++    uint64_t skin_key{}, spatial{};
++    uint32_t actor{};
+ };
+ // A frame's commands: stretches of the game's own record buffers, held as long as the frame is
+ // (build 52; a copy of all of them, the vertices tens of megabytes a frame, before)
+@@ -2854,6 +2856,8 @@
+     }
+ };
+
++#include "motion_draw.inc"
++
+ // A VC_DRAW's pieces (each n, then n vertices), drawn with one call.
+ // n: the vertices of all of them (counted by gx.cpp: a walk through the pieces to add them up was
+ // half of this function's own time, every step a wait for memory).
+@@ -2929,6 +2933,7 @@
+                 own->kind = (bp[0x41] & 0x18) | (xf[0x1026] ? 1 : 0) |
+                     (tags_seen && draw_rows != ~0ull && !(draw_rows & ~row_named) ? 2 : 0);
+                 if (xf[0x1026] == 0) own->owner = tls_skin_owner(draw_rows);
++                spatial_index(*own, prim, n, npieces);
+                 if (own->owner) {
+                     own->primitive = prim;
+                     own->skin_key = tls_skin_key(*own, n, npieces);
+@@ -3185,6 +3190,12 @@
+             else placement.check(*own, pieces);
+         }
+         const uint32_t* pos = lerp_xf ? lerp_xf : &xf[0];
++        TlsSpatialGuard guard;
++        if (tls_refine_motion && mid_mode && !ghost_mode && own && own->spatial &&
++            pieces == own->vtx && xf[0x1026] == 0) {
++            const uint32_t* lens = prj_ok ? prj_half : lerp_xf ? lerp_xf + XI_POS + XI_NRM : xf+0x1020;
++            guard.check(*own, const_cast<uint32_t*>(pos), n, d, lens);
++        }
+         const uint32_t* nrm = lerp_xf ? lerp_xf + XI_POS : &xf[0x400];
+         uint32_t palette[XI_NRM];
+         if (tls_refine_motion && mid_mode && !ghost_mode && !lerp_xf && xf[0x1026] == 0)
+@@ -5306,11 +5317,13 @@
+     fr_cur.draws.clear();
+     // Keep transform storage at its high-water mark for the next use.
+     fr_cur.copies.clear();
++    spatial_previous.clear();
+     prev_skin.clear();
+     prev_by_key.clear();
+     prev_by_loose.clear();
+     for (uint32_t i = 0; i < fr_prev.draws.size(); ++i) {
+         const DrawRec& d = fr_prev.draws[i];
++        if (d.spatial) spatial_previous[d.spatial].push_back(i);
+         if (d.owner) prev_skin[d.skin_key].push_back(i);
+         prev_by_key[fr_prev.draws[i].key].push_back(i);
+         prev_by_loose[fr_prev.draws[i].loose].push_back(i);
+@@ -6923,6 +6936,8 @@
+             if (tls_refine_motion)
+                 rt_log("placement: %llu rigid loads, %llu stationary draws protected",
+                        scenery_counts.rigid, scenery_counts.held);
++            if (tls_refine_motion && guard_flagged)
++                rt_log("motion: %llu unusual draws, %llu carried with the model", guard_flagged, guard_carried);
+             if (tls_refine_motion && skin_repairs)
+                 rt_log("skin: %llu joints corrected from previous mesh", skin_repairs);
+             static unsigned reported = 0;

@@ -1,0 +1,84 @@
+--- a/runtime/video.cpp
++++ b/runtime/video.cpp
+@@ -38,6 +38,7 @@
+ #include "draw_match.h"
+ #include "motion.h"
+ #include "motion_guard.h"
++#include "weapon_record.h"
+ #include "motion_shared.h"
+ #include <stdexcept>
+ #include "rt.h"
+@@ -1332,6 +1333,10 @@
+         }
+         else {
+             last_xfb = dest;
++            if (auto* wpn=tls_weapon::writer) {
++                float crop[]={float(at_scale(x)),float(at_scale(y)),float(at_scale(w)),float(at_scale(h))};
++                std::memcpy(wpn->frame.crop,crop,16);
++            }
+             tls_trace_frame(efb_col, at_scale(x), at_scale(y), at_scale(w), at_scale(h));
+             ++cnt.frames;
+ #ifdef TLS_PORTABLE
+@@ -2889,6 +2894,7 @@
+     }
+ };
+
++#include "weapon_draw.inc"
+ #include "motion_draw.inc"
+
+ // A VC_DRAW's pieces (each n, then n vertices), drawn with one call.
+@@ -3215,6 +3221,12 @@
+     {
+         ProfScope prof_u_(PR_UBO, prof_draw);
+         uint32_t xb[XB_WORDS];
++        const bool tracking=tls_weapon::writer && !ghost_mode && own && xf[0x1026]==0 &&
++            (!mid_mode || (!mid_again && mid_t==.5f && own->vtx==pieces));
++        if (tracking) {
++            if (!mid_mode) weapon_parts(*own,n,prim,d);
++            else weapon_mid(*own,nullptr,nullptr);
++        }
+         TlsStationaryDraw placement;
+         TlsSkinDraw skin;
+         if (tls_refine_motion && mid_mode && !ghost_mode && !lerp_xf && own && n &&
+@@ -3229,6 +3241,8 @@
+             const uint32_t* lens = prj_ok ? prj_half : lerp_xf ? lerp_xf + XI_POS + XI_NRM : xf+0x1020;
+             guard.check(*own, const_cast<uint32_t*>(pos), n, d, lens);
+         }
++        if (tracking && mid_mode)
++            weapon_mid(*own,pos,prj_ok ? prj_half : lerp_xf ? lerp_xf+XI_POS+XI_NRM : xf+0x1020);
+         const uint32_t* nrm = lerp_xf ? lerp_xf + XI_POS : &xf[0x400];
+         uint32_t palette[XI_NRM];
+         if (tls_refine_motion && mid_mode && !ghost_mode && !lerp_xf && xf[0x1026] == 0)
+@@ -3943,6 +3957,8 @@
+                 ghost_view_ok = true;
+                 break;
+             }
++            if (!mid_mode && tls_weapon::writer)
++                tls_weapon::writer->matrix(0,0,0,nullptr,v.data());
+             if (!mid_mode) { if (opt.interpolate) views_cur.push_back(v); break; }
+             moving_rows = 0;
+             uint32_t k = view_idx++;
+@@ -3987,6 +4003,8 @@
+                 bool tex = (tag & 3) == 3;
+                 const bool rigid = tls_refine_motion && a == 0 && (tag & 3) == 2;
+                 if (!ghost_mode) moving_rows &= ~rows;
++                if (!mid_mode && !ghost_mode && tls_weapon::writer)
++                    tls_weapon::writer->load(tag,a,n,xf[0x1026]==0,xf_root_next.model,xf_root_next.xyz,xf+a);
+                 const uint32_t owner = tag && (rigid || !(tag & 3)) && n == 12 && !(a % 4) ? xf_root_next.model : 0;
+                 for (uint32_t r = a / 4; r < std::min<uint32_t>(0x40, (a + n + 3) / 4); ++r) {
+                     row_tag[r] = tag;
+@@ -5332,6 +5350,14 @@
+     work_from = Clock::now();
+     tex_ups_cur.clear();
+     std::swap(fr_prev, fr_cur);
++    if (tls_weapon::writer) {
++        bool mark=false;
++#ifdef TLS_PORTABLE
++        mark=tls_trace::clip_limit!=0;
++#endif
++        if (tls_weapon::writer->publish(cnt.frames,had_mids,reset_motion,mark))
++            tls_weapon::writer=nullptr;
++    }
+     tls_poses_advance();
+     bool gone = false;
+     for (auto it = tags.begin(); it != tags.end();) {
