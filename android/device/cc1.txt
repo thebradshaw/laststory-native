@@ -1,0 +1,17 @@
+-cc1
+-triple aarch64-none-linux-android28
+-emit-obj -disable-free -clear-ast-before-backend -disable-llvm-verifier -discard-value-names
+-mrelocation-model pic -pic-level 2 -fhalf-no-semantic-interposition
+-mframe-pointer=non-leaf -ffp-contract=off -fno-rounding-math -mconstructor-aliases -funwind-tables=2
+-target-cpu generic -target-feature +v8a -target-feature +fp-armv8 -target-feature +neon
+-target-feature +fix-cortex-a53-835769 -target-abi aapcs
+-ffunction-sections -fdata-sections -DANDROID -D_FORTIFY_SOURCE=2 -DNDEBUG
+-I include
+-internal-isystem ndk/sysroot/usr/include/c++/v1
+-internal-isystem ndk/lib/clang/19/include
+-internal-externc-isystem ndk/sysroot/usr/include/aarch64-linux-android
+-internal-externc-isystem ndk/sysroot/usr/include
+-O1 -Wformat -Werror=format-security -Wno-unused-label -Wno-unused-variable
+-std=gnu++20 -fdeprecated-macro -ferror-limit 19 -femulated-tls -stack-protector 2
+-fno-signed-char -fgnuc-version=4.2.1 -fno-implicit-modules -fcxx-exceptions -fexceptions
+-target-feature +outline-atomics -D__GCC_HAVE_DWARF2_CFI_ASM=1 -x c++

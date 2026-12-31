@@ -1,0 +1,137 @@
+diff --git a/runtime/video.cpp b/runtime/video.cpp
+index fb7c9c2..d28e08a 100644
+--- a/runtime/video.cpp
++++ b/runtime/video.cpp
+@@ -167,7 +167,7 @@ SDL_Window* win = nullptr;
+ float S = 1;                                       // EFB scale; between the whole ones it goes by quarters
+ float S_most = 1, S_least = 1;                     // what it may be (build 71: it follows the graphics chip's load); equal: it stays
+ int at_scale(int v) { return (int)std::lround((float)v * S); }
+-GLuint efb_fbo, efb_col, efb_dep, copy_fbo, vao, empty_vao, vbo, quad_ibo, own_sampler;
++GLuint efb_fbo, efb_col, efb_dep, copy_fbo, vao, empty_vao, vbo, quad_ibo, own_sampler, samplers[8], hd_samplers[8];
+ GLuint copy_prog;
+ GLint copy_rect_loc, copy_mode_loc;
+ constexpr size_t VBO_CAP = 64u << 20;   // (build 42: 64 MB; at 2,000 draws a frame, in-between frames too, the CPU waited on the GPU at each quarter)
+@@ -2342,56 +2342,7 @@ uint32_t used_maps() {
+     return used;
+ }
+ 
+-// The materials and the ways to read a texture, kept and used again (after materials.inc in JS-linger's Android port,
+-// github.com/JS-linger/last_story_android_port, GPLv3): draws take turns with the same few, and the in-between frame has
+-// those of the real one, so most are on the graphics card already.
+-constexpr auto kOver128 = [] {
+-    std::array<float, 1024> t{};
+-    for (int i = 0; i < 1024; ++i) t[(size_t)i] = 1.0f / (float)((i + 1) * 128);
+-    return t;
+-}();
+-struct MaterialBlock { PSUniforms value; GLintptr at; uint32_t epoch; };
+-MaterialBlock material_blocks[256];
+-const MaterialBlock& material_block(const PSUniforms& u) {
+-    // (a place to look only: the whole block must be the same)
+-    const uint32_t key = bp[0x88] ^ (bp[0x30] << 6) ^ bp[0x80] ^ bp[0xF3] ^ (uint32_t)u.reg[0][0] ^ ((uint32_t)u.konst[0][0] << 3);
+-    MaterialBlock& b = material_blocks[(key * 0x9E3779B9u) >> 24];
+-    ++prof_puts[0];
+-    if (b.epoch != ubo_epoch || std::memcmp(&u, &b.value, sizeof u)) {
+-        ++prof_puts[1];
+-        b.at = ubo_put(&u, sizeof u);
+-        b.epoch = ubo_epoch;                         // (after it: the put may have gone on to the next quarter)
+-        b.value = u;
+-    }
+-    return b;
+-}
+-// A sampler for each way the game has its textures read, never changed once made (one per unit was set anew at every
+-// change, seven calls each).
+-GLuint sampler_for(int m, bool hd, uint32_t m0, uint32_t m1) {
+-    static const GLint wrap[4] = {GL_CLAMP_TO_EDGE, GL_REPEAT, GL_MIRRORED_REPEAT, GL_REPEAT};
+-    static const GLint minf[8] = {GL_NEAREST, GL_NEAREST_MIPMAP_NEAREST, GL_NEAREST_MIPMAP_LINEAR, GL_NEAREST,
+-                                  GL_LINEAR, GL_LINEAR_MIPMAP_NEAREST, GL_LINEAR_MIPMAP_LINEAR, GL_LINEAR};
+-    static std::unordered_map<uint64_t, GLuint> made;
+-    static struct { uint64_t key = ~0ull; GLuint name = 0; } last[2][8];
+-    // (the HD picture has all its smaller levels: only the wrapping and the bias of the game's)
+-    const uint64_t key = hd ? 1ull << 40 | (m0 & 0x1FE0F) : (uint64_t)(m1 & 0xFFFF) << 17 | (m0 & 0x1FFFF);
+-    auto& l = last[hd][m];
+-    if (l.key == key) return l.name;
+-    GLuint& s = made[key];
+-    if (!s) {
+-        glCreateSamplers(1, &s);
+-        glSamplerParameteri(s, GL_TEXTURE_WRAP_S, wrap[m0 & 3]);
+-        glSamplerParameteri(s, GL_TEXTURE_WRAP_T, wrap[m0 >> 2 & 3]);
+-        glSamplerParameteri(s, GL_TEXTURE_MAG_FILTER, hd || (m0 >> 4 & 1) ? GL_LINEAR : GL_NEAREST);
+-        glSamplerParameteri(s, GL_TEXTURE_MIN_FILTER, hd ? GL_LINEAR_MIPMAP_LINEAR : minf[m0 >> 5 & 7]);
+-        if (!hd) {
+-            glSamplerParameterf(s, GL_TEXTURE_MIN_LOD, (float)(m1 & 0xFF) / 16.0f);
+-            glSamplerParameterf(s, GL_TEXTURE_MAX_LOD, (float)(m1 >> 8 & 0xFF) / 16.0f);
+-        }
+-    }
+-    l = {key, s};
+-    return s;
+-}
++#include "materials.inc"
+ 
+ void set_ps_uniforms() {
+     PSUniforms u{};
+@@ -2405,8 +2356,8 @@ void set_ps_uniforms() {
+         const int off = (m & 3) + (m >= 4 ? 0x20 : 0);
+         u.lodBias[m / 4][m % 4] = (float)(int8_t)(bp[0x80 + off] >> 9 & 0xFF) / 32.0f;
+         uint32_t img0 = bp[0x88 + off];
+-        u.texdim[m][0] = kOver128[img0 & 0x3FF];
+-        u.texdim[m][1] = kOver128[img0 >> 10 & 0x3FF];
++        u.texdim[m][0] = ps_reciprocal[img0 & 0x3FF];
++        u.texdim[m][1] = ps_reciprocal[img0 >> 10 & 0x3FF];
+         u.texdim[m][2] = (float)(((bp[0x30 + 2 * m] & 0xFFFF) + 1) * 128);
+         u.texdim[m][3] = (float)(((bp[0x31 + 2 * m] & 0xFFFF) + 1) * 128);
+     }
+@@ -2455,10 +2406,10 @@ void set_ps_uniforms() {
+         rt_log("%s", t.c_str());
+     }
+     if (ps_valid && ps_epoch == ubo_epoch && !std::memcmp(&u, ps_last, sizeof u)) return;
+-    const MaterialBlock& b = material_block(u);
+-    glBindBufferRange(GL_UNIFORM_BUFFER, 1, ubo_ring, b.at, sizeof u);
++    const auto& slot = material_block(u);
++    tls_gles_bind_uniform(1, ubo_ring, slot.offset, sizeof u);
++    ps_last = &slot.value;
+     ps_epoch = ubo_epoch;
+-    ps_last = &b.value;
+     ps_valid = true;
+ }
+ 
+@@ -2507,7 +2458,7 @@ void bind_textures() {
+         }
+         int off = (m & 3) + (m >= 4 ? 0x20 : 0);
+         uint32_t m0 = bp[0x80 + off], m1 = bp[0x84 + off];
+-        bind_unit(m, name, own ? own_sampler : sampler_for(m, hd, m0, m1));
++        bind_unit(m, name, own ? own_sampler : material_sampler(m, hd, m0, m1));
+     }
+ }
+ 
+@@ -2564,6 +2515,7 @@ bool moves_on(TagRec& rec, const float* a, const float* b, float d, float depth)
+ 
+ bool mtx_halfway(const uint32_t* a, const uint32_t* b, uint32_t* o, bool same = false,
+                  uint32_t world_tag = 0, const float* root_step = nullptr) {
++    constexpr int straight = 0;                                 // (Android: JS-linger's motion, not the PC's straight bones)
+     float A[12], B[12];
+     for (int i = 0; i < 12; ++i) { std::memcpy(&A[i], &a[i], 4); std::memcpy(&B[i], &b[i], 4); }
+     for (float v : A) if (!(v == v) || std::fabs(v) > 1e30f) return false;
+@@ -5717,7 +5669,12 @@ int show_put(Tex& t, bool mid = false, int hold = 1) {
+     if (pres_on) {
+         static Look look;                                        // (see contexts_try)
+         if (const int v = look.take(); v >= 0) look_game = v;
+-        if (look.due()) look.start(show_fbo, 0, 0, d.w, d.h);
++        if (look.due()) {
++            static GLuint look_fbo = 0;
++            if (!look_fbo) glCreateFramebuffers(1, &look_fbo);
++            glNamedFramebufferTexture(look_fbo, GL_COLOR_ATTACHMENT0, d.name, 0);
++            look.start(look_fbo, 0, 0, d.w, d.h);
++        }
+         GLsync f = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+         glFlush();                                               // so the presenter's wait on it can end
+         std::lock_guard<std::mutex> lk(pres_mx);
+@@ -7675,6 +7632,9 @@ void setup() {
+     glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &ua);
+     ubo_align = (size_t)std::max(ua, 16);
+     glCreateSamplers(1, &own_sampler);
++    glCreateSamplers(8, samplers);
++    glCreateSamplers(8, hd_samplers);
++    material_setup();
+     if (hdtex_count()) {
+         hd_names.assign((size_t)hdtex_count(), 0);
+         hd_last.assign(hd_names.size(), 0);

@@ -1,0 +1,54 @@
+diff --git a/runtime/audio.cpp b/runtime/audio.cpp
+index 6cd1aff..9f9b5b1 100644
+--- a/runtime/audio.cpp
++++ b/runtime/audio.cpp
+@@ -16,6 +16,9 @@
+ // WIIKIT_AUDIODUMP=file.wav writes everything played, for checking the mix
+ // without ears.
+ #include "rt.h"
++#ifdef TLS_DEVICE_WIIKIT
++#include "audio_output.h"
++#endif
+ #include <SDL3/SDL.h>
+ #include <algorithm>
+ #include <atomic>
+@@ -100,10 +103,14 @@ void audio_init(bool enabled) {
+         if (dump) { wav_header(dump, 32000, 0); std::atexit(close_dump); }
+     }
+     if (!enabled) return;
++#ifdef TLS_DEVICE_WIIKIT
++    stream = tls_audio::open();
++#else
+     SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "256");   // a small device buffer: ~5 ms
+     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) { rt_log("audio: %s", SDL_GetError()); return; }
+     SDL_AudioSpec spec = {SDL_AUDIO_S16, 2, 32000};
+     stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
++#endif
+     if (!stream) { rt_log("audio: no device: %s", SDL_GetError()); return; }
+     SDL_SetAudioStreamGetCallback(stream, device_takes, nullptr);
+     stream_rate = 32000;                             // paused until kTarget is queued
+@@ -142,7 +149,23 @@ void audio_play(const uint8_t* be_rl, uint32_t frames, uint32_t rate) {
+         cushion(0, 0, true);
+         if (++underruns <= 5 || underruns % 20 == 1) rt_log("audio: %llu underruns; %.0f ms are kept ready now", (unsigned long long)underruns, kTarget * 1000);
+     } else if (playing) cushion((double)queued / (rate * 4.0), (double)frames / rate, false);
+-    if (queued > (int)((kTarget * 3 + 0.04) * rate * 4)) {
++    const bool full = queued > (int)((kTarget * 3 + 0.04) * rate * 4);
++#ifdef TLS_DEVICE_WIIKIT
++    // Producer thread only. Report the source queue separately from the
++    // physical device buffer, including sessions where output stops draining.
++    static uint64_t since_report = 0;
++    static uint64_t last_underruns = 0;
++    since_report += frames;
++    if (since_report >= 5ull * rate || (full && (dropped & (dropped + 1)) == 0)
++        || (underruns != last_underruns && underruns <= 5)) {
++        rt_log("audio: health queue %d ms underruns %llu dropped %llu",
++               (int)(1000.0 * std::max(0, queued) / (rate * 4.0)),
++               (unsigned long long)underruns, (unsigned long long)(dropped + full));
++        since_report = 0;
++        last_underruns = underruns;
++    }
++#endif
++    if (full) {
+         // A paused Android device can drop many blocks. Preserve the first
+         // warning and cumulative counts without drowning out frame reports.
+         ++dropped;

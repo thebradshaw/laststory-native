@@ -1,0 +1,151 @@
+diff --git a/runtime/video.cpp b/runtime/video.cpp
+index db49c7d..0acb4bc 100644
+--- a/runtime/video.cpp
++++ b/runtime/video.cpp
+@@ -39,6 +39,7 @@
+ #include "draw_match.h"
+ #include "motion.h"
+ #include "motion_guard.h"
++#include "motion_shared.h"
+ #include <stdexcept>
+ #include "rt.h"
+ #include "state.h"
+@@ -310,7 +311,7 @@ constexpr uint32_t XI_POS = 0x100, XI_NRM = 0x60, XI_PRJ = 7, XI_WORDS = XI_POS
+ struct DrawRec { uint64_t key, loose; const uint8_t* vtx; size_t vtx_len; uint64_t vbo_seq; GLint base; uint32_t counts_at; uint32_t view; uint64_t rows; uint32_t owner{}, order{}, loose_order{};
+     uint8_t kind{}, primitive{};
+     uint64_t skin_key{}, spatial{};
+-    uint32_t actor{};
++    uint32_t actor{}, tag_start{}, vertices{};
+ };
+ // A frame's commands: stretches of the game's own record buffers, held as long as the frame is
+ // (build 52; a copy of all of them, the vertices tens of megabytes a frame, before)
+@@ -443,6 +444,7 @@ struct TlsPose {
+         bool paired = false, seen = false, conflict = false;
+     };
+     std::unordered_map<uint32_t, Bone> bones;
++    Bone single_rigid{};  // consensus of position loads, never normal loads
+     TlsRoot last{}, now{};
+     float step[3]{};
+     bool seen = false, conflict = false, checked = false, snap = false;
+@@ -454,6 +456,11 @@ struct TlsPose {
+         if (!seen) { now = root; seen = true; }
+         if (now != root) conflict = true;
+         indexed |= (tag & 3u) == 0;
++        if ((tag & 3u) == 2) {
++            auto& r=single_rigid;
++            if (!r.seen) { std::memcpy(r.now.data(),m,48); r.seen=true; }
++            else if (std::memcmp(r.now.data(),m,48)) r.conflict=true;
++        }
+         auto& b = bones[tag];
+         if (!b.seen) {
+             std::memcpy(b.now.data(), m, 48);
+@@ -465,6 +472,9 @@ struct TlsPose {
+ 
+     void advance() {
+         last = conflict ? TlsRoot{} : now;
++        single_rigid.paired=single_rigid.seen && !single_rigid.conflict;
++        single_rigid.last=single_rigid.now;
++        single_rigid.seen=single_rigid.conflict=false;
+         last_indexed = indexed;
+         indexed = false;
+         for (auto it = bones.begin(); it != bones.end();) {
+@@ -477,6 +487,29 @@ struct TlsPose {
+         }
+         seen = checked = conflict = false;
+     }
++    // An independent attachment can have a rigid palette with no indexed
++    // skin of its own. Only admit an unambiguous, moving instance whose
++    // matrix origin actually tracks its translation at both endpoints.
++    bool follows_root(const Bone& b, const float* v0, const float* v1) const {
++        if (!last.model || !seen || conflict || !b.paired || !b.seen || b.conflict) return false;
++        float ma[12], mb[12];
++        std::memcpy(ma,b.last.data(),48);
++        std::memcpy(mb,b.now.data(),48);
++        if(!tls_rigid_turn(ma,mb)) return false;
++        float travel2=0, residual2=0, radius2=0;
++        for (int r=0; r<3; ++r) {
++            auto origin=[r](const float* v, const float* x) {
++                return v[4*r]*x[0]+v[4*r+1]*x[1]+v[4*r+2]*x[2]+v[4*r+3];
++            };
++            const float a=origin(v0,last.xyz), c=origin(v1,now.xyz);
++            const float u=ma[4*r+3]-a, w=mb[4*r+3]-c;
++            const float step=now.xyz[r]-last.xyz[r];
++            travel2+=step*step;
++            residual2+=(u-w)*(u-w);
++            radius2+=std::max(u*u,w*w);
++        }
++        return travel2>1.e-6f && radius2<=.04f && residual2<=.0025f;
++    }
+     void decide(const float* v0, const float* v1) {
+         auto depth = [](const float* v, const float* x) {
+             return -(v[8]*x[0]+v[9]*x[1]+v[10]*x[2]+v[11]);
+@@ -3236,7 +3269,7 @@ static uint32_t tls_skin_owner(uint64_t rows) {
+     if (!owner) return 0;
+     while (rows) {
+         const unsigned r = std::countr_zero(rows);
+-        if (r > 61 || ((rows >> r) & 7) != 7 || row_owner[r] != owner ||
++        if (r > 61 || ((rows >> r) & 7) != 7 || (row_tag[r] & 3) || row_owner[r] != owner ||
+             row_owner[r+1] != owner || row_owner[r+2] != owner) return 0;
+         rows &= ~(7ull << r);
+     }
+@@ -4548,7 +4581,7 @@ void exec_bytes(const uint8_t* p, size_t size) {
+                 const bool bone = (tag & 7) == 5 && !bones_old;  // (a figure's bone: the game layer says so)
+                 const bool rigid = tls_refine_motion && a == 0 && (tag & 3) == 2;
+                 if (!ghost_mode) moving_rows &= ~rows;
+-                const uint32_t owner = tag && !(tag & 3) && n == 12 && !(a % 4) ? xf_root_next.model : 0;
++                const uint32_t owner = tag && (rigid || !(tag & 3)) && n == 12 && !(a % 4) ? xf_root_next.model : 0;
+                 for (uint32_t r = a / 4; r < std::min<uint32_t>(0x40, (a + n + 3) / 4); ++r) {
+                     row_tag[r] = tag;
+                     row_owner[r] = owner;
+@@ -4600,9 +4633,18 @@ void exec_bytes(const uint8_t* p, size_t size) {
+                             if (it != tls_poses.end()) {
+                                 auto& g = it->second;
+                                 const auto found = g.bones.find(tag);
+-                                if ((!rigid || (g.indexed && g.last_indexed)) &&
+-                                    g.last.model && g.seen && !g.conflict && g.now == xf_root_next &&
+-                                    found != g.bones.end() && found->second.seen) {
++                                // The shape-specific name can alternate between
++                                // submeshes. Only a single rigid basis shared by
++                                // every material on both ticks may cross names.
++                                const bool unique=rigid && !g.indexed && !g.last_indexed &&
++                                    found!=g.bones.end() && !found->second.paired &&
++                                    g.follows_root(g.single_rigid,views_prev[view_idx-1].data(),
++                                                   views_cur[view_idx-1].data());
++                                if (g.last.model && g.seen && !g.conflict && g.now == xf_root_next &&
++                                    found != g.bones.end() && found->second.seen &&
++                                    (!rigid || unique || (g.indexed && g.last_indexed) ||
++                                     g.follows_root(found->second, views_prev[view_idx-1].data(),
++                                                    views_cur[view_idx-1].data()))) {
+                                     if (!g.checked) {
+                                         g.decide(views_prev[view_idx-1].data(), views_cur[view_idx-1].data());
+                                         if (!mid_again) {
+@@ -4611,7 +4653,7 @@ void exec_bytes(const uint8_t* p, size_t size) {
+                                         }
+                                     }
+                                     pose = &g;
+-                                    const auto& b = found->second;
++                                    const auto& b = unique ? g.single_rigid : found->second;
+                                     if (b.paired && !b.conflict) {
+                                         prev = b.last.data();
+                                         same = true;
+@@ -4619,9 +4661,7 @@ void exec_bytes(const uint8_t* p, size_t size) {
+                                 }
+                             }
+                         }
+-                        // A rigid part may follow its character only when
+-                        // the same instance supplied indexed skin in both
+-                        // views. Otherwise keep 0.23's independent checks.
++                        // Unverified room sections retain the independent checks.
+                         if (rigid && !pose) {
+                             // Changing owner or an ambiguous pass must not
+                             // inherit a row just because its slot survived.
+@@ -5947,6 +5987,9 @@ void interp_frame_end() {
+     fr_cur.segs.clear();
+     fr_cur.counts.clear();
+     fr_cur.draws.clear();
++    spatial_tags.clear();
++    spatial_meshes.clear();
++    spatial_shared.clear();
+     // Keep transform storage at its high-water mark for the next use.
+     fr_cur.copies.clear();
+     spatial_previous.clear();

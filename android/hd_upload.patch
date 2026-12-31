@@ -1,0 +1,58 @@
+diff --git a/runtime/video.cpp b/runtime/video.cpp
+index 9c6e544..4d9a2e3 100644
+--- a/runtime/video.cpp
++++ b/runtime/video.cpp
+@@ -2472,7 +2472,15 @@ void bind_textures() {
+             auto it = texs.find((uint32_t)map_src[m]);
+             if (it != texs.end()) { name = it->second.name; own = it->second.own; 
+                 if (const int i = it->second.hd; i >= 0) {
+-                    if (hd_names[(size_t)i]) { name = hd_names[(size_t)i]; hd = true; }
++                    if (hd_names[(size_t)i]) {
++                        name = hd_names[(size_t)i];
++                        hd = true;
++#ifdef TLS_PORTABLE
++                        static bool reported = false;
++                        if (!reported) rt_log("hd textures: first replacement drawn");
++                        reported = true;
++#endif
++                    }
+                     else if (hd_last[(size_t)i] != (uint32_t)cnt.frames) hdtex_want(i);    // (taken off the card meanwhile: once a frame)
+                     hd_last[(size_t)i] = (uint32_t)cnt.frames;
+                 }
+@@ -5325,6 +5333,9 @@ void rec_keep(const uint8_t* p) {
+     rec_from = p;
+ }
+ 
++#ifdef TLS_PORTABLE
++#include "hd_upload.inc"
++#else
+ // The HD packs' pictures onto the graphics card as they are made ready, a large one in slices: about
+ // 4 MB for each piece of record, so that no frame waits for them. Over the budget, those not drawn
+ // for the longest time make room.
+@@ -5381,6 +5392,7 @@ void hd_upload() {
+     static const bool log = std::getenv("WIIKIT_HDTEX_LOG") != nullptr;
+     if (gone && log) rt_log("video: %zu HD pictures made room, %llu MB of %llu in use", gone, (unsigned long long)(hd_used >> 20), (unsigned long long)(hd_budget >> 20));
+ }
++#endif
+ 
+ // Build 71: how long the graphics chip takes for a game frame (its in-between frame too), and how long after the
+ // last command it is done, by its own clock; read back frames later, so nothing waits for it. Chris's ROG Ally: the
+@@ -7523,6 +7535,10 @@ void setup() {
+         hd_names.assign((size_t)hdtex_count(), 0);
+         hd_last.assign(hd_names.size(), 0);
+         hd_size.assign(hd_names.size(), 0);
++#ifdef TLS_PORTABLE
++        // On Android the GPU shares RAM with the game and the decoder.
++        hd_budget = 256ull << 20;
++#else
+         // over half of what the card has free (AMD's and NVIDIA's own way of telling, in KB); 2 GB where neither does
+         GLint free_kb[4] = {};
+         while (glGetError()) {}
+@@ -7531,6 +7547,7 @@ void setup() {
+         if (glGetError()) free_kb[0] = 0;
+         hd_budget = free_kb[0] > 0 ? std::clamp<uint64_t>((uint64_t)free_kb[0] * 1024 / 100 * 55, 768ull << 20, 8ull << 30) : 2ull << 30;
+         if (const char* e = std::getenv("WIIKIT_HDTEX_MB")) hd_budget = (uint64_t)std::atoll(e) << 20;
++#endif
+         hdtex_start(hd_budget, opt.shader_cache.empty() ? std::string() : opt.shader_cache + "/hdtextures-seen.txt");
+     }
+     glSamplerParameteri(own_sampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);

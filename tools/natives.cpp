@@ -9,9 +9,15 @@
 #include <vector>
 #if defined(__SSE2__) || defined(__x86_64__)
 #include <emmintrin.h>
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
 #endif
 #include "ppc.h"
 #include "rt.h"
+#ifdef TLS_PORTABLE
+#include "motion.h"
+#include "model_motion.h"
+#endif
 
 namespace {
 PPCFunc o_fill, o_copy, o_strlen, o_strchr, o_unpack, o_run, o_concat, o_multvec, o_block[2];
@@ -109,10 +115,14 @@ void run_find(PPCContext& c) {
     c.r[3] = 0;
 }
 
-#if defined(__SSE2__) || defined(__x86_64__)
+#if defined(__SSE2__) || defined(__x86_64__) || (defined(__aarch64__) && defined(__ARM_NEON))
 // The matrix library's two most called (PSMTXConcat: r3 x r4 to r5; PSMTXMultVec: r3 x r4 to r5): two numbers at a
 // time as the console has them, each step worked out in doubles and rounded to a float as the recompiled code does.
-__m128d two(const uint8_t* p) {
+// Inputs and results are big-endian float pairs. Use unaligned loads and
+// stores. All input lanes must be read before an aliased output is written.
+#if defined(__SSE2__) || defined(__x86_64__)
+using Pair = __m128d;
+Pair two(const uint8_t* p) {
     uint32_t u[2];
     std::memcpy(u, p, 8);
     return _mm_cvtps_pd(_mm_castsi128_ps(_mm_set_epi32(0, 0, (int)__builtin_bswap32(u[1]), (int)__builtin_bswap32(u[0]))));
@@ -127,33 +137,60 @@ void put_two(uint8_t* p, __m128d v) {
 }
 __m128d first(__m128d v) { return _mm_unpacklo_pd(v, v); }
 __m128d second(__m128d v) { return _mm_unpackhi_pd(v, v); }
+Pair pair_of(double lo, double hi) { return _mm_set_pd(hi, lo); }
+Pair mul(Pair a, Pair b) { return _mm_mul_pd(a, b); }
+Pair add(Pair a, Pair b) { return _mm_add_pd(a, b); }
+double sum(Pair v) { return _mm_cvtsd_f64(v) + _mm_cvtsd_f64(second(v)); }
+#else
+using Pair = float64x2_t;
+Pair two(const uint8_t* p) {
+    return vcvt_f64_f32(vreinterpret_f32_u8(vrev32_u8(vld1_u8(p))));
+}
+Pair rounded(Pair v) { return vcvt_f64_f32(vcvt_f32_f64(v)); }
+void put_two(uint8_t* p, Pair v) {
+    vst1_u8(p, vrev32_u8(vreinterpret_u8_f32(vcvt_f32_f64(v))));
+}
+Pair first(Pair v) { return vdupq_laneq_f64(v, 0); }
+Pair second(Pair v) { return vdupq_laneq_f64(v, 1); }
+Pair pair_of(double lo, double hi) { return {lo, hi}; }
+Pair mul(Pair a, Pair b) { return vmulq_f64(a, b); }
+Pair add(Pair a, Pair b) { return vaddq_f64(a, b); }
+double sum(Pair v) { return vaddvq_f64(v); }
+#endif
+
 void concat(PPCContext& c) {
     if (!plain(c.r[3], 48) || !plain(c.r[4], 48) || !plain(c.r[5], 48)) { o_concat(c); return; }
     const uint8_t *a = g_mem + c.r[3], *b = g_mem + c.r[4];
     uint8_t* d = g_mem + c.r[5];
-    __m128d l[3], r[3], al[3], ar[3];
+    Pair l[3], r[3], al[3], ar[3];
     for (int i = 0; i < 3; ++i) { l[i] = two(b + 16 * i); r[i] = two(b + 16 * i + 8); al[i] = two(a + 16 * i); ar[i] = two(a + 16 * i + 8); }
-    const __m128d unit = _mm_set_pd(1.0, 0.0);
+    const Pair unit = pair_of(0.0, 1.0);
     for (int i = 0; i < 3; ++i) {
-        __m128d x = first(al[i]), y = second(al[i]), z = first(ar[i]), w = second(ar[i]);
-        __m128d left = rounded(_mm_mul_pd(l[0], x)), right = rounded(_mm_mul_pd(r[0], x));
-        left = rounded(_mm_add_pd(_mm_mul_pd(l[1], y), left));
-        right = rounded(_mm_add_pd(_mm_mul_pd(r[1], y), right));
-        left = rounded(_mm_add_pd(_mm_mul_pd(l[2], z), left));
-        right = rounded(_mm_add_pd(_mm_mul_pd(r[2], z), right));
-        right = _mm_add_pd(_mm_mul_pd(unit, w), right);
+        Pair x = first(al[i]), y = second(al[i]), z = first(ar[i]), w = second(ar[i]);
+        Pair left = rounded(mul(l[0], x)), right = rounded(mul(r[0], x));
+        left = rounded(add(mul(l[1], y), left));
+        right = rounded(add(mul(r[1], y), right));
+        left = rounded(add(mul(l[2], z), left));
+        right = rounded(add(mul(r[2], z), right));
+        right = add(mul(unit, w), right);
         put_two(d + 16 * i, left);
         put_two(d + 16 * i + 8, right);
     }
 }
 void mult_vec(PPCContext& c) {
+#ifdef TLS_PORTABLE
+    // During culling r26 identifies the instance. The input to MultVec
+    // can be a bounding volume on a bone, so don't take its translation.
+    if (c.lr == 0x8008EC7C && tls_refine_motion)
+        tls_model::remember(c.r[26], c.r[30], [](uint32_t p) { return ld32(p); });
+#endif
     if (!plain(c.r[3], 48) || !plain(c.r[4], 12) || !plain(c.r[5], 12)) { o_multvec(c); return; }
     const uint8_t *m = g_mem + c.r[3], *v = g_mem + c.r[4];
-    const __m128d xy = two(v), z1 = _mm_set_pd(1.0, std::bit_cast<float>(ld32(c.r[4] + 8)));
+    const Pair xy = two(v), z1 = pair_of(std::bit_cast<float>(ld32(c.r[4] + 8)), 1.0);
     uint32_t out[3];
     for (int i = 0; i < 3; ++i) {
-        const __m128d s = rounded(_mm_add_pd(_mm_mul_pd(two(m + 16 * i + 8), z1), rounded(_mm_mul_pd(two(m + 16 * i), xy))));
-        out[i] = std::bit_cast<uint32_t>((float)(_mm_cvtsd_f64(s) + _mm_cvtsd_f64(second(s))));
+        const Pair s = rounded(add(mul(two(m + 16 * i + 8), z1), rounded(mul(two(m + 16 * i), xy))));
+        out[i] = std::bit_cast<uint32_t>((float)sum(s));
     }
     for (int i = 0; i < 3; ++i) st32(c.r[5] + 4 * i, out[i]);
 }

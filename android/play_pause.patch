@@ -1,0 +1,120 @@
+diff --git a/runtime/video.cpp b/runtime/video.cpp
+index bb518fb..9c6e544 100644
+--- a/runtime/video.cpp
++++ b/runtime/video.cpp
+@@ -27,6 +27,9 @@
+ #include "pixel_trace.h"
+ #ifdef TLS_PORTABLE
+ #include "touch.h"
++#ifdef TLS_DEVICE_WIIKIT
++#include "play_pause.h"
++#endif
+ #include "perf.h"
+ #include "gpu_queue.h"
+ #include "frame_pacing.h"
+@@ -6502,7 +6505,12 @@ ClassicState classic_from_pad(SDL_Gamepad* g) {
+     // both sticks pressed in: F9's pictures at once (build 76: a handheld has no F9, and the Classic no such buttons)
+     static bool clicked = false;
+     const bool click = SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_LEFT_STICK) && SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_RIGHT_STICK);
++#ifdef TLS_DEVICE_WIIKIT
++    // L3 + R3 remains available when Android reserves the Guide key.
++    if (click && !clicked) g_home_req = true;
++#else
+     if (click && !clicked) g_snap_frame = (long)cnt.frames + 1;
++#endif
+     clicked = click;
+     stick(g, SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, s.lx, s.ly);
+     stick(g, SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY, s.rx, s.ry);
+@@ -6528,6 +6536,9 @@ void update_rumble() {
+     auto now = Clock::now();
+     for (int i = 0; i < 4; ++i) {
+         bool want = rumble_want[i].load() && chan_pad[i];
++#ifdef TLS_DEVICE_WIIKIT
++        if (tls_play::requested.load()) want = false;
++#endif
+         if (want && (!on[i] || now - renewed[i] > std::chrono::milliseconds(500))) {
+             SDL_RumbleGamepad(chan_pad[i], 0x6000, 0xA000, 1000);
+             renewed[i] = now;
+@@ -6781,6 +6792,17 @@ void update_pad() {
+     }
+     if (g_menu_painter) menu_steer(c, p, mx, my, mb);
+     std::lock_guard<std::mutex> lk(pad_mx);
++#ifdef TLS_DEVICE_WIIKIT
++    // SDL still sees releases and stick motion under the overlay. Do not
++    // deliver held controls to the guest until each returns to neutral.
++    const bool paused = tls_play::requested.load();
++    static uint32_t remote_held = 0;
++    if (paused) remote_held = p.buttons;
++    remote_held &= p.buttons;
++    p.buttons &= ~remote_held;
++    static tls_play::ReleaseFilter held[4];
++    for (int i = 0; i < 4; ++i) held[i].apply(c[i], paused);
++#endif
+     pad = p;
+     for (int i = 0; i < 4; ++i) classic[i] = c[i];
+ }
+@@ -7941,6 +7963,10 @@ void video_run(const char* title) {
+     begin_display();
+ #endif
+     auto t0 = Clock::now(), t_title = t0;
++#ifdef TLS_DEVICE_WIIKIT
++    Clock::time_point parked_since{};
++    unsigned resume_id = tls_play::resumes.load();
++#endif
+     double slowest_ms = 0;                             // the renderer's slowest step this second (perf log)
+     uint64_t frames_then = 0;
+     uint32_t seen = retraces.load();
+@@ -7989,6 +8015,13 @@ void video_run(const char* title) {
+             // F12: the next frame's GX commands to a file (debugging, as WIIKIT_GXTRACE)
+             if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F12 && !e.key.repeat)
+                 gx_trace_next_frame();
++#ifdef TLS_DEVICE_WIIKIT
++            if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat &&
++                (e.key.scancode == SDL_SCANCODE_ESCAPE || e.key.scancode == SDL_SCANCODE_AC_BACK))
++                g_home_req = true;
++        }
++        if (!quit && g_home_req.exchange(false)) tls_play::open_menu();
++#else
+             // Esc: the port's menu in place of the Wii's Home Button menu: the exit menu where the port paints
+             // one (opened, or closed again), else the system's pause box. While either is open the renderer
+             // stops, and the game with it as soon as its FIFO record queue is full.
+@@ -8023,6 +8056,7 @@ void video_run(const char* title) {
+                 if (SDL_ShowMessageBox(&box, &choice) && choice == 1) quit = true;
+             }
+         }
++#endif
+         if (g_menu_leave.load()) quit = true;
+         auto now = Clock::now();
+         if (opt.quit_after > 0 && std::chrono::duration<double>(now - t0).count() > opt.quit_after) quit = true;
+@@ -8080,6 +8114,31 @@ void video_run(const char* title) {
+             std::_Exit(0);
+         }
+         update_pad();
++#ifdef TLS_DEVICE_WIIKIT
++        if (tls_play::parked.load()) {
++            if (parked_since == Clock::time_point{}) parked_since = now;
++            bool drained;
++            {
++                std::lock_guard<std::mutex> lk(qmx);
++                drained = q.empty() && showq.empty();
++            }
++            if (drained) {
++                // Keep the last picture, and keep servicing lifecycle and
++                // shutdown on this thread. No artificial retraces or copies.
++                SDL_WaitSemaphoreTimeout(wake, 10);
++                continue;
++            }
++        } else if (parked_since != Clock::time_point{}) {
++            t_title += now - parked_since;
++            parked_since = {};
++        }
++        if (auto current = tls_play::resumes.load(); current != resume_id) {
++            resume_id = current;
++            cadence = {};
++            phone_gap = {};
++            phone_scanout.break_sequence();
++        }
++#endif
+         {
+             bool rel = want_relative && g_menu < 0 && (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS);
+             if (rel != SDL_GetWindowRelativeMouseMode(win)) SDL_SetWindowRelativeMouseMode(win, rel);

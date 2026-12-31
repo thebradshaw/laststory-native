@@ -1,0 +1,24 @@
+The Last Story Native for Android • compiler dependencies
+Android packaging changes dated 29 December 2026
+
+The Android port uses LLVM, Clang, LLD, libc++, libffi, libxml2, zlib and Zstandard
+from Termux ARM64 packages. The project renames the Clang and LLD launchers and
+adapts shared library names and run paths for the Android app directory. Zstandard
+is used under its BSD licence. These packages came from packages.termux.dev.
+Termux packaging recipes are at https://github.com/termux/termux-packages.
+
+The app uses CPython 3.14.5 from python.org, with a subset of the standard
+library and renamed extension modules. The Python source distribution is at
+https://www.python.org/ftp/python/3.14.5/Python-3.14.5.tar.xz.
+
+The app uses the GNU libiconv 1.19.1 shared library, copyright 1999–2026
+Free Software Foundation, Inc., under GNU LGPL version 2.1 or later.
+The accompanying source distribution includes the complete unmodified GNU
+archive in android/device/toolchain/vendor/ and the build and relinking
+instructions in android/device/toolchain/README.md. The shared library may
+be modified and replaced. Reverse engineering for debugging modifications
+to this library is permitted. The command line iconv utility is not shipped.
+
+Third-party software notices and original copyrights follow. The software
+is provided under the licences reproduced below. Zstandard includes xxHash,
+copyright (c) Yann Collet - Meta Platforms, Inc.
