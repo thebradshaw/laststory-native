@@ -48,7 +48,6 @@ public class MainActivity extends Activity {
                pads = button("List pads");
         row1.addView(heat); row1.addView(pads);
         row2.addView(share); row2.addView(copy);
-        root.addView(row1); root.addView(row2);
         text = new TextView(this);
         text.setTypeface(Typeface.MONOSPACE);
         text.setTextSize(11);
@@ -56,6 +55,16 @@ public class MainActivity extends Activity {
         scroll = new ScrollView(this);
         scroll.addView(text);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        // Buttons at the bottom, under the thumb. Android 15+ draws apps under the status bar,
+        // the camera hole and the gesture bar, so keep everything inside those (check 1 hid
+        // its top row of buttons under the status bar).
+        root.addView(row1); root.addView(row2);
+        root.setOnApplyWindowInsetsListener((v, in) -> {
+            android.graphics.Insets bars = in.getInsets(android.view.WindowInsets.Type.systemBars()
+                                                        | android.view.WindowInsets.Type.displayCutout());
+            v.setPadding(24 + bars.left, 24 + bars.top, 24 + bars.right, 24 + bars.bottom);
+            return android.view.WindowInsets.CONSUMED;
+        });
         setContentView(root);
 
         heat.setOnClickListener(v -> heatTest());
@@ -73,7 +82,7 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show();
         });
 
-        add("The Last Story on Android: phone check 1\n");
+        add("The Last Story on Android: phone check 2\n");
         add("Running checks, about 15 seconds...\n");
         add(deviceInfo());
         busy = true;
@@ -82,7 +91,7 @@ public class MainActivity extends Activity {
             try { r = runChecks(getApplicationInfo().nativeLibraryDir, getFilesDir().getAbsolutePath()); }
             catch (Throwable t) { r = "\nnative checks crashed: " + t + "\n"; }
             final String fr = r;
-            ui.post(() -> { add(fr); add("\n== Pads ==\n" + padList()); add("\nDone. Tap Heat test next, then Share report.\n"); busy = false; });
+            ui.post(() -> { add(fr); add("\n== Pads ==\n" + padList()); add("\nDone. Tap Heat test (3 min) below next, then Share report.\n"); busy = false; });
         }).start();
     }
 
