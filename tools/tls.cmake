@@ -1,6 +1,6 @@
 # The port's targets, included by the generated build with
 # -DWIIKIT_EXTRA=<this file>: the game's own layer linked into wiiboot.
-target_sources(wiiboot PRIVATE ${CMAKE_CURRENT_LIST_DIR}/tls.cpp ${CMAKE_CURRENT_LIST_DIR}/natives.cpp ${CMAKE_CURRENT_LIST_DIR}/icons.cpp ${CMAKE_CURRENT_LIST_DIR}/padfilm.cpp ${CMAKE_CURRENT_LIST_DIR}/notice.cpp)
+target_sources(wiiboot PRIVATE ${CMAKE_CURRENT_LIST_DIR}/tls.cpp ${CMAKE_CURRENT_LIST_DIR}/natives.cpp ${CMAKE_CURRENT_LIST_DIR}/icons.cpp ${CMAKE_CURRENT_LIST_DIR}/padfilm.cpp ${CMAKE_CURRENT_LIST_DIR}/notice.cpp ${CMAKE_CURRENT_LIST_DIR}/cheats.cpp)
 # (the messages' font is read into notice.cpp by the assembler)
 set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/notice.cpp PROPERTIES
   COMPILE_DEFINITIONS "NOTICE_FONT=\"${CMAKE_CURRENT_LIST_DIR}/../setup/fonts/Jura-SemiBold.ttf\""
