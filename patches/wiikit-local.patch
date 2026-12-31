@@ -3953,7 +3953,7 @@ index 0000000..aa623be
 +// What to tell the player, and for how long still (seconds); empty: nothing.
 +std::string state_message(double& left);
 diff --git a/runtime/video.cpp b/runtime/video.cpp
-index 80d48fd..77615fd 100644
+index 80d48fd..b14d901 100644
 --- a/runtime/video.cpp
 +++ b/runtime/video.cpp
 @@ -13,31 +13,65 @@
@@ -5993,7 +5993,8 @@ index 80d48fd..77615fd 100644
 +            float d = 0;
 +            for (int i = 0; i < 9; ++i) { float y = 0.5f * (X[i] + C[i]); d = std::max(d, std::fabs(y - X[i])); X[i] = y; }
 +            if (d < 1e-6f) break;
-+        }
+         }
+-        glBindSampler(m, samplers[m]);
 +        std::memcpy(R, X, sizeof X);
 +        float M3[9] = {m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]};
 +        for (int r = 0; r < 3; ++r)                            // S = R^T M
@@ -6206,8 +6207,7 @@ index 80d48fd..77615fd 100644
 +            std::copy(dl, dl + 12, e.begin());
 +            d.push_back(e);
 +            dists.push_back(tl);
-         }
--        glBindSampler(m, samplers[m]);
++        }
 +        static bool said = false;
 +        if (!said && d.size() >= 8) { said = true; rt_log("video: the camera's move taken from named matrices (%zu this frame)", d.size()); }
 +    }
@@ -6235,7 +6235,7 @@ index 80d48fd..77615fd 100644
 +    } else {
 +        float k = std::sqrt(1 + D[10] - D[0] - D[5]) * 2;
 +        qw = (D[4] - D[1]) / k; qx = (D[2] + D[8]) / k; qy = (D[6] + D[9]) / k; qz = k / 4;
-     }
++    }
 +    float ql = std::sqrt(qw * qw + qx * qx + qy * qy + qz * qz);
 +    if (!(ql > 0)) return;
 +    qw /= ql; qx /= ql; qy /= ql; qz /= ql;
@@ -6300,7 +6300,7 @@ index 80d48fd..77615fd 100644
 +            for (int c = 0; c < 3; ++c)
 +                o[r * 3 + c] = cam_half[r * 4] * n[c] + cam_half[r * 4 + 1] * n[3 + c] + cam_half[r * 4 + 2] * n[6 + c];
 +        for (int j = 0; j < 9; ++j) out[g + j] = u32(o[j]);
-+    }
+     }
 +    return out;
 +}
 +
@@ -7321,7 +7321,7 @@ index 80d48fd..77615fd 100644
 +        GLsync f = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
 +        glClientWaitSync(f, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
 +        glDeleteSync(f);
-     }
++    }
 +    auto t1 = Clock::now();
 +    if (total) {
 +        if (const uint8_t* px = static_cast<const uint8_t*>(glMapNamedBufferRange(buf, 0, (GLsizeiptr)total, GL_MAP_READ_BIT))) {
@@ -7336,7 +7336,7 @@ index 80d48fd..77615fd 100644
 +            }
 +            glUnmapNamedBuffer(buf);
 +        }
-+    }
+     }
 +    static double wait_ms = 0, copy_ms = 0;
 +    static unsigned trips = 0, copies_n = 0;
 +    static Clock::time_point last;
@@ -8476,7 +8476,7 @@ index 80d48fd..77615fd 100644
 +                    }
 +            }
 +        }
-     }
++    }
 +    if (auto it = xfbs.find(shown); it != xfbs.end()) show_put(it->second, false, opt.hfr && (behind || cut || !had_mids) ? 4 : hold);
 +    prev_shown = shown;
 +    lj_quiet = fr_cur.draws.size() < 250 ? lj_quiet + 1 : 0;
@@ -8540,7 +8540,7 @@ index 80d48fd..77615fd 100644
 +    for (uint32_t i = 0; i < fr_prev.draws.size(); ++i) {
 +        prev_by_key[fr_prev.draws[i].key].push_back(i);
 +        prev_by_loose[fr_prev.draws[i].loose].push_back(i);
-+    }
+     }
 +    if (st_start_ok) { st_prev_start = st_start; st_prev_ok = true; }   // where the frame now before began
 +    state_save(st_start);                                      // the next frame starts from here
 +    st_start_ok = true;
@@ -8824,7 +8824,7 @@ index 80d48fd..77615fd 100644
          ClassicState& k = c[0];
          k.connected = true;
          k.buttons = cl & 0xFFFF;
-@@ -1275,46 +5339,606 @@ void update_pad() {
+@@ -1275,46 +5339,610 @@ void update_pad() {
          k.ry = dir(4) - dir(5);
          if (k.lx && k.ly) { k.lx *= 0.7071f; k.ly *= 0.7071f; }
          if (k.rx && k.ry) { k.rx *= 0.7071f; k.ry *= 0.7071f; }
@@ -9074,6 +9074,10 @@ index 80d48fd..77615fd 100644
 +// The presenter's thread (see pres_on): its own context, shared with the renderer's, on the window.
 +void present_main(SDL_GLContext pctx) {
 +    SDL_GL_MakeCurrent(win, pctx);
++    if (std::getenv("WIIKIT_GLDEBUG")) {
++        glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
++        glDebugMessageCallback(gl_debug, nullptr);
++    }
 +    static const double slow_flip = [] { const char* e = std::getenv("WIIKIT_FLIP_MS"); return e ? std::atof(e) : 0.0; }();   // testing: a flip that takes this long
 +    // (WIIKIT_FLIP_LATER=MS,FROM,TO: that long between those seconds, by the clock too, as when the graphics chip is behind)
 +    static double later_ms = 0, later_from = 0, later_to = 1e9;
@@ -9439,7 +9443,7 @@ index 80d48fd..77615fd 100644
      SDL_GL_SwapWindow(win);
  }
  
-@@ -1325,9 +5949,9 @@ void setup() {
+@@ -1325,9 +5953,9 @@ void setup() {
      glPixelStorei(GL_PACK_ALIGNMENT, 1);
  
      glCreateTextures(GL_TEXTURE_2D, 1, &efb_col);
@@ -9451,7 +9455,7 @@ index 80d48fd..77615fd 100644
      for (GLuint t : {efb_col, efb_dep}) {
          glTextureParameteri(t, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
          glTextureParameteri(t, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-@@ -1337,6 +5961,23 @@ void setup() {
+@@ -1337,6 +5965,23 @@ void setup() {
      glNamedFramebufferTexture(efb_fbo, GL_DEPTH_ATTACHMENT, efb_dep, 0);
      if (glCheckNamedFramebufferStatus(efb_fbo, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
          rt_die("video: the EFB framebuffer is incomplete");
@@ -9475,7 +9479,7 @@ index 80d48fd..77615fd 100644
      glCreateFramebuffers(1, &copy_fbo);
      glBindFramebuffer(GL_FRAMEBUFFER, efb_fbo);
      glClearColor(0, 0, 0, 1);
-@@ -1345,18 +5986,24 @@ void setup() {
+@@ -1345,18 +5990,24 @@ void setup() {
  
      glCreateBuffers(1, &vbo);
      const GLbitfield map = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
@@ -9503,7 +9507,7 @@ index 80d48fd..77615fd 100644
      struct A { GLuint loc; int n; GLenum type; bool norm, integer; size_t off; };
      const A attrs[] = {{0, 3, GL_FLOAT, false, false, offsetof(GVtx, pos)},
                         {1, 3, GL_FLOAT, false, false, offsetof(GVtx, nrm)},
-@@ -1379,25 +6026,47 @@ void setup() {
+@@ -1379,25 +6030,47 @@ void setup() {
      }
      glBindVertexArray(vao);
  
@@ -9559,7 +9563,7 @@ index 80d48fd..77615fd 100644
  
  VideoPerf g_vperf;
  bool g_vperf_on = std::getenv("WIIKIT_PERF") != nullptr;
-@@ -1412,7 +6081,7 @@ bool video_submit(std::vector<uint8_t>& rec, int frames, int wait_ms) {
+@@ -1412,7 +6085,7 @@ bool video_submit(std::vector<uint8_t>& rec, int frames, int wait_ms) {
      bool ok = true;
      if (wait_ms < 0) q_space.wait(lk, room);
      else ok = q_space.wait_for(lk, std::chrono::milliseconds(wait_ms), room);
@@ -9568,7 +9572,7 @@ index 80d48fd..77615fd 100644
      if (!ok) return false;
      q.push_back(Chunk{std::move(rec), frames});
      q_frames += frames;
-@@ -1454,15 +6123,19 @@ bool video_efb_read(std::vector<uint32_t>& argb, std::vector<uint32_t>& z) {
+@@ -1454,15 +6127,19 @@ bool video_efb_read(std::vector<uint32_t>& argb, std::vector<uint32_t>& z) {
  }
  
  bool video_copy_read(uint32_t addr, int w, int h, std::vector<uint8_t>& rgba) {
@@ -9592,7 +9596,7 @@ index 80d48fd..77615fd 100644
      }
      if (wake) SDL_SignalSemaphore(wake);
      while (!rb_ready) {                              // taking interrupts meanwhile, as video_efb_read
-@@ -1482,6 +6155,7 @@ std::atomic<bool> want_relative{false};
+@@ -1482,6 +6159,7 @@ std::atomic<bool> want_relative{false};
  std::mutex motion_mx;
  float motion_x = 0, motion_y = 0;
  void video_set_relative_mouse(bool on) { want_relative = on; }
@@ -9600,7 +9604,7 @@ index 80d48fd..77615fd 100644
  void video_take_mouse_motion(float& dx, float& dy) {
      std::lock_guard<std::mutex> lk(motion_mx);
      dx = motion_x; dy = motion_y;
-@@ -1504,6 +6178,99 @@ void video_retrace() {
+@@ -1504,6 +6182,99 @@ void video_retrace() {
      if (wake) SDL_SignalSemaphore(wake);
  }
  
@@ -9700,7 +9704,7 @@ index 80d48fd..77615fd 100644
  // ---- the window --------------------------------------------------------------------------------
  void video_run(const char* title) {
      if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) rt_die("video: SDL_Init: %s", SDL_GetError());
-@@ -1519,14 +6286,46 @@ void video_run(const char* title) {
+@@ -1519,14 +6290,46 @@ void video_run(const char* title) {
      int w0 = opt.window_w ? opt.window_w : (opt.widescreen ? 1280 : 960), h0 = opt.window_h ? opt.window_h : 720;
      SDL_WindowFlags wflags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
      if (opt.fullscreen) wflags |= SDL_WINDOW_FULLSCREEN;
@@ -9748,7 +9752,7 @@ index 80d48fd..77615fd 100644
      if (debug) {
          glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
          glDebugMessageCallback(gl_debug, nullptr);
-@@ -1540,21 +6339,60 @@ void video_run(const char* title) {
+@@ -1540,21 +6343,60 @@ void video_run(const char* title) {
          SDL_GetWindowSizeInPixels(win, &ww, &wh);
          float aspect = opt.widescreen ? 16.0f / 9 : 4.0f / 3;
          float sh = std::min((float)wh, (float)ww / aspect);
@@ -9812,7 +9816,7 @@ index 80d48fd..77615fd 100644
              if (e.type == SDL_EVENT_GAMEPAD_REMOVED) pad_removed(e.gdevice.which);
              // F11 or Alt+Enter: fullscreen and back
              if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat &&
-@@ -1562,13 +6400,48 @@ void video_run(const char* title) {
+@@ -1562,13 +6404,48 @@ void video_run(const char* title) {
                   ((e.key.scancode == SDL_SCANCODE_RETURN || e.key.scancode == SDL_SCANCODE_KP_ENTER) &&
                    (e.key.mod & SDL_KMOD_ALT))))
                  SDL_SetWindowFullscreen(win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN));
@@ -9865,7 +9869,7 @@ index 80d48fd..77615fd 100644
                  const SDL_MessageBoxButtonData buttons[] = {
                      {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Resume"},
                      {0, 1, "Quit"}};
-@@ -1579,20 +6452,42 @@ void video_run(const char* title) {
+@@ -1579,20 +6456,42 @@ void video_run(const char* title) {
                  if (SDL_ShowMessageBox(&box, &choice) && choice == 1) quit = true;
              }
          }
@@ -9909,7 +9913,7 @@ index 80d48fd..77615fd 100644
              if (rel != SDL_GetWindowRelativeMouseMode(win)) SDL_SetWindowRelativeMouseMode(win, rel);
              float dx = 0, dy = 0;
              SDL_GetRelativeMouseState(&dx, &dy);
-@@ -1604,21 +6499,69 @@ void video_run(const char* title) {
+@@ -1604,21 +6503,69 @@ void video_run(const char* title) {
          if (now - t_title >= std::chrono::seconds(1)) {
              double s = std::chrono::duration<double>(now - t_title).count();
              char buf[256];
@@ -9986,7 +9990,7 @@ index 80d48fd..77615fd 100644
              Chunk c;
              {
                  std::lock_guard<std::mutex> lk(qmx);
-@@ -1626,28 +6569,83 @@ void video_run(const char* title) {
+@@ -1626,28 +6573,83 @@ void video_run(const char* title) {
                  c = std::move(q.front());
                  q.pop_front();
              }
