@@ -10,7 +10,7 @@ if [ "$1" = remove ]; then
 fi
 mkdir -p "$(dirname "$entry")"
 # inside quotes, Exec wants \ before " ` $ and \, and the file format doubles each \; a % is written twice
-quoted=$(printf '%s' "$here/SETUP" | sed 's/[\\"`$]/\\&/g; s/\\/\\\\/g; s/%/%%/g')
+quoted=$(printf '%s' "$here/The Last Story Launcher" | sed 's/[\\"`$]/\\&/g; s/\\/\\\\/g; s/%/%%/g')
 plain=$(printf '%s' "$here" | sed 's/\\/\\\\/g')
 cat > "$entry" <<END
 [Desktop Entry]

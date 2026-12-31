@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <thread>
 #include <string_view>
 #include <vector>
 
@@ -52,10 +53,11 @@ Glyph glyph(char c) {
     return {0, {}};
 }
 
-float seg_dist(P p, P a, P b) {
+float seg_dist2(P p, P a, P b) {
     const float dx = b.x - a.x, dy = b.y - a.y, l = dx * dx + dy * dy;
     const float t = l > 0 ? std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / l, 0.0f, 1.0f) : 0;
-    return std::hypot(p.x - a.x - t * dx, p.y - a.y - t * dy);
+    const float ex = p.x - a.x - t * dx, ey = p.y - a.y - t * dy;
+    return ex * ex + ey * ey;
 }
 
 struct Sheet {
@@ -84,8 +86,9 @@ struct Sheet {
             for (int pxl = x0; pxl <= x1; ++pxl) {
                 float d = 1e9f;
                 for (const Stroke& s : all)
-                    for (size_t i = 0; i + 1 < s.size(); ++i) d = std::min(d, seg_dist({pxl + 0.5f, py + 0.5f}, s[i], s[i + 1]));
-                const float a = std::clamp(r - d + 0.5f, 0.0f, 1.0f);
+                    for (size_t i = 0; i + 1 < s.size(); ++i) d = std::min(d, seg_dist2({pxl + 0.5f, py + 0.5f}, s[i], s[i + 1]));
+                if (d > (r + 0.5f) * (r + 0.5f)) continue;
+                const float a = std::clamp(r - std::sqrt(d) + 0.5f, 0.0f, 1.0f);
                 uint8_t* q = &px[((size_t)py * w + pxl) * 4];
                 for (int i = 0; i < 3 && a > 0; ++i) q[i] = (uint8_t)std::lround(q[i] + (level - q[i]) * a);
             }
@@ -139,19 +142,33 @@ Sheet enlarge(int w, int h, const uint8_t* src, int k) {
         wt[4 * i + 3] = (0.5f * t - 0.5f) * t * t;
     }
     std::vector<float> row((size_t)s.w * h * 4);
-    for (int y = 0; y < h; ++y)
+    // (in strips, by a few threads: the game waits for the picture)
+    auto strips = [](int n, auto&& f) {
+        const int t = std::clamp((int)std::thread::hardware_concurrency(), 1, 8);
+        std::vector<std::thread> more;
+        for (int i = 1; i < t; ++i) more.emplace_back([&f, n, t, i] { f(n * i / t, n * (i + 1) / t); });
+        f(0, n / t);
+        for (std::thread& m : more) m.join();
+    };
+    strips(h, [&](int y0, int y1) {
+    for (int y = y0; y < y1; ++y)
         for (int x = 0; x < s.w; ++x)
             for (int c = 0; c < 4; ++c) {
                 float v = 0;
                 for (int j = 0; j < 4; ++j) v += wt[4 * (x % k) + j] * src[((size_t)y * w + std::clamp(x / k + first[x % k] + j, 0, w - 1)) * 4 + c];
                 row[((size_t)y * s.w + x) * 4 + c] = v;
             }
-    for (int y = 0; y < s.h; ++y)
-        for (size_t x = 0; x < (size_t)s.w * 4; ++x) {
-            float v = 0;
-            for (int j = 0; j < 4; ++j) v += wt[4 * (y % k) + j] * row[(size_t)std::clamp(y / k + first[y % k] + j, 0, h - 1) * s.w * 4 + x];
-            s.px[(size_t)y * s.w * 4 + x] = (uint8_t)std::clamp(v + 0.5f, 0.0f, 255.0f);
-        }
+    });
+    strips(s.h, [&](int y0, int y1) {
+    for (int y = y0; y < y1; ++y) {
+        const float* in[4];
+        for (int j = 0; j < 4; ++j) in[j] = &row[(size_t)std::clamp(y / k + first[y % k] + j, 0, h - 1) * s.w * 4];
+        const float *t = &wt[4 * (y % k)], *a = in[0], *b = in[1], *c = in[2], *d = in[3];
+        uint8_t* to = &s.px[(size_t)y * s.w * 4];
+        for (size_t x = 0; x < (size_t)s.w * 4; ++x)
+            to[x] = (uint8_t)std::clamp(t[0] * a[x] + t[1] * b[x] + t[2] * c[x] + t[3] * d[x] + 0.5f, 0.0f, 255.0f);
+    }
+    });
     return s;
 }
 
@@ -257,8 +274,17 @@ const std::vector<uint8_t>* own_picture(uint64_t hash, uint32_t variant, int w, 
     if (!rgba) return nullptr;                       // (only asked whether there is one)
     if (mode == Icons::Original && (t || !variant)) return nullptr;
     static std::map<uint64_t, Sheet> made;           // (asked for under the graphics lock)
+    // The sheet for aiming ahead, as soon as the ordinary one is asked for (it took the game 0.2 s in the middle of
+    // a fight, on a player's PC)
+    struct Ahead { std::thread at_work; Sheet sheet; };
+    static Ahead& aiming = *new Ahead;               // (never taken down: it may be at work as the game closes)
     auto [it, fresh] = made.try_emplace(hash ^ (p ? variant : 0));
-    if (fresh) it->second = p ? prompts(rgba, variant) : tutorial(rgba);
+    if (fresh) {
+        if (p && variant == kIconsAiming && aiming.at_work.joinable()) { aiming.at_work.join(); it->second = std::move(aiming.sheet); }
+        else it->second = p ? prompts(rgba, variant) : tutorial(rgba);
+        if (p && !variant && !aiming.at_work.joinable())
+            aiming.at_work = std::thread([src = std::vector<uint8_t>(rgba, rgba + 128 * 128 * 4)] { aiming.sheet = prompts(src.data(), kIconsAiming); });
+    }
     return &it->second.px;
 }
 }  // namespace
@@ -302,11 +328,22 @@ bool icons_text(uint32_t id, std::u16string& t) {
             }
             swap(u"+Control\r\nPad to", u"D-pad\r\nto");
             swap(u"+Control\nPad to", u"D-pad\nto");
+            swap(u"la cruz de control", u"la cruceta");
+            swap(u"sulla pulsantiera +", u"sulla croce direzionale");
+            swap(u"\u5341\u5B57\u30DC\u30BF\u30F3", u"\u65B9\u5411\u30D1\u30C3\u30C9");     // 十字ボタン: 方向パッド
         }
+        // (German and Italian keep the English name, as the game does)
         swap(u"Control Stick", u"Left Stick");
         swap(u"Stick directionnel", u"Stick gauche");
         swap(u"palanca de control", u"palanca izquierda");
+        swap(u"\u30B3\u30F3\u30C8\u30ED\u30FC\u30EB\u30B9\u30C6\u30A3\u30C3\u30AF", u"\u5DE6\u30B9\u30C6\u30A3\u30C3\u30AF");  // コントロールスティック: 左スティック
         swap(u"Classic Controller", u"Xbox Controller");
+        swap(u"Manette classique", u"Manette Xbox");
+        swap(u"manette classique", u"manette Xbox");
+        swap(u"Mando cl\u00E1sico", u"Mando Xbox");
+        swap(u"mando cl\u00E1sico", u"mando Xbox");
+        swap(u"Controller tradizionale", u"Controller Xbox");
+        swap(u"\u30AF\u30E9\u30B7\u30C3\u30AF\u30B3\u30F3\u30C8\u30ED\u30FC\u30E9", u"Xbox\u30B3\u30F3\u30C8\u30ED\u30FC\u30E9");  // クラシックコントローラ
     }
     // aiming: Z seeks, A shoots, B (the Classic's R) zooms
     if (id == 8006201 && shoot_r) {

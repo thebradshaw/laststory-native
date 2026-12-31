@@ -201,6 +201,19 @@ void ring(float x, float y, float r, float wide, Color c, float alpha, float par
     }
     SDL_RenderGeometry(ren, nullptr, v.data(), (int)v.size(), id.data(), (int)id.size());
 }
+// A straight line wide units across, with soft sides.
+void stroke(float x0, float y0, float x1, float y1, float wide, Color c, float alpha) {
+    const float a = std::clamp(alpha * page, 0.0f, 1.0f), l = std::hypot(x1 - x0, y1 - y0);
+    if (a <= 0 || l <= 0) return;
+    const float nx = (y0 - y1) / l, ny = (x1 - x0) / l, soft = 0.75f / S, ws[4] = {-wide / 2 - soft, -wide / 2 + soft, wide / 2 - soft, wide / 2 + soft};
+    SDL_Vertex v[8];
+    for (int e = 0; e < 2; ++e)
+        for (int k = 0; k < 4; ++k)
+            v[e * 4 + k] = {{OX + ((e ? x1 : x0) + nx * ws[k]) * S, OY + ((e ? y1 : y0) + ny * ws[k]) * S},
+                            {(float)c.r / 255, (float)c.g / 255, (float)c.b / 255, k == 0 || k == 3 ? 0 : a}, {0, 0}};
+    const int id[] = {0, 1, 4, 1, 5, 4, 1, 2, 5, 2, 6, 5, 2, 3, 6, 3, 7, 6};
+    SDL_RenderGeometry(ren, nullptr, v, 8, id, 18);
+}
 void rule(float x0, float x1, float y, Color c, float alpha) {                 // a line that fades out at its ends
     const float a = std::clamp(alpha * page, 0.0f, 1.0f), h = std::max(1.0f, std::round(S)) / 2, m = (x0 + x1) / 2;
     const float yy = std::round(OY + y * S) + h;
@@ -242,14 +255,44 @@ struct Spot { SDL_FRect r; int item; Act act; };     // where the mouse can go o
 std::vector<Spot> spots;
 void spot(float x, float y, float w, float h, int item, Act act = Yes) { spots.push_back({{x, y, w, h}, item, act}); }
 
+// The pictures of the buttons: those of an Xbox pad, or with ICONS=playstation those of a PlayStation pad.
+Settings settings;
+bool play_icons() { return settings.get("ICONS") == "playstation"; }
+// A, B, X, Y as a PlayStation pad marks the same places: the cross, circle, square and triangle, white on (x, y).
+void play_mark(char b, float x, float y, float r) {
+    const float k = r * 0.42f, w = r * 0.16f;
+    switch (b) {
+    case 'A': stroke(x - k, y - k, x + k, y + k, w, kWhite, 1); stroke(x + k, y - k, x - k, y + k, w, kWhite, 1); break;
+    case 'B': ring(x, y, k * 1.05f, w, kWhite, 1); break;
+    case 'X':
+        stroke(x - k, y - k, x + k + w / 2, y - k, w, kWhite, 1); stroke(x + k, y - k, x + k, y + k + w / 2, w, kWhite, 1);
+        stroke(x + k, y + k, x - k - w / 2, y + k, w, kWhite, 1); stroke(x - k, y + k, x - k, y - k - w / 2, w, kWhite, 1);
+        break;
+    case 'Y': {
+        const float t = y - k * 1.15f, b2 = y + k * 0.8f, h = k * 1.15f;
+        stroke(x, t, x + h, b2, w, kWhite, 1); stroke(x + h, b2, x - h, b2, w, kWhite, 1); stroke(x - h, b2, x, t, w, kWhite, 1);
+        break;
+    }
+    }
+}
+const char* play_name(const char* pad) {
+    if (!SDL_strcmp(pad, "RB")) return "R1";
+    if (!SDL_strcmp(pad, "LB")) return "L1";
+    if (!SDL_strcmp(pad, "RT")) return "R2";
+    if (!SDL_strcmp(pad, "LT")) return "L2";
+    return pad;
+}
+
 void button(const char* pad, const char* key, const std::string& what, float& x, float y, Act act) {    // from the right to the left
     const float w = text(Sans, 15, what).w;
     const float x1 = x;
     write(Sans, 15, what, x, y, kGrey, Right);
     x -= w + 10;
+    if (device == Pad && play_icons()) pad = play_name(pad);
     if (device == Pad && SDL_strlen(pad) == 1) {
         disc(x - 11, y - 5, 11, kGrey, 1);
-        write(Sans, 14, pad, x - 11, y, kWhite);
+        if (play_icons()) play_mark(*pad, x - 11, y - 5, 11);
+        else write(Sans, 14, pad, x - 11, y, kWhite);
         x -= 22;
     } else {
         const char* s = device == Pad ? pad : key;
@@ -273,7 +316,6 @@ float turning = 0;                                   // above 0: the old page fa
 int sel = 0, tab = 0, tab_next = 0;
 float tab_turning = 0;                               // the same between the pages of the settings
 bool quit = false;
-Settings settings;
 std::unique_ptr<Job> job;
 enum Work { Unpacking, Building, Voices, Textures } work;
 std::string working, message_title, message;
@@ -444,7 +486,7 @@ std::vector<Item> menu() {
     std::vector<Item> m;
     if (ready()) m.push_back({"Play", "To the title screen", [] { left_at = 0; turn(Leaving); }});
     else if (game_ready()) m.push_back({"Build the game", "From your unpacked disc. A few minutes, once", start_build});
-    else m.push_back({"Choose your disc", "The Last Story, USA", [] { turn(Disc); }});
+    else m.push_back({"Choose your disc", "The Last Story, USA or Europe", [] { turn(Disc); }});
     m.push_back({"Settings", "Picture, effects, controls, cheats", [] { settings.load(); turn(Options); }});
     if (game_ready()) {
         m.push_back({"Japanese voices", undub_ready() ? (settings.get("UNDUB") == "1" ? "Ready, switched on" : "Ready, switched off") : "Needs the undub patch",
@@ -492,6 +534,10 @@ struct Recording {
     double until = 0;
 } recording;
 std::string pad_text(const std::string& v) {
+    static const std::map<std::string, const char*> play = {
+        {"a", "Cross"}, {"b", "Circle"}, {"x", "Square"}, {"y", "Triangle"}, {"back", "Create"}, {"start", "Options"}, {"guide", "PS"},
+        {"leftstick", "L3"}, {"rightstick", "R3"}, {"leftshoulder", "L1"}, {"rightshoulder", "R1"}, {"lefttrigger", "L2"}, {"righttrigger", "R2"},
+        {"misc1", "Mute"}};
     static const std::map<std::string, const char*> names = {
         {"a", "A"}, {"b", "B"}, {"x", "X"}, {"y", "Y"}, {"back", "View"}, {"start", "Menu"}, {"guide", "Xbox"}, {"leftstick", "LS"},
         {"rightstick", "RS"}, {"leftshoulder", "LB"}, {"rightshoulder", "RB"}, {"lefttrigger", "LT"}, {"righttrigger", "RT"}, {"dpup", "Up"},
@@ -500,8 +546,10 @@ std::string pad_text(const std::string& v) {
     std::string t;
     for (std::string all = v + "+", one; !all.empty(); all.erase(0, all.find('+') + 1)) {
         one = all.substr(0, all.find('+'));
-        const auto i = names.find(one);
-        t += (t.empty() ? "" : " + ") + (i == names.end() ? one : std::string(i->second));
+        const char* name = nullptr;
+        if (const auto i = names.find(one); i != names.end()) name = i->second;
+        if (const auto i = play.find(one); play_icons() && i != play.end()) name = i->second;
+        t += (t.empty() ? "" : " + ") + (name ? std::string(name) : one);
     }
     return t;
 }
@@ -523,7 +571,7 @@ void recorded(const std::string& button, bool down) {
     const bool free = button == "leftstick" || button == "rightstick" || button.starts_with("paddle") || button == "misc1" || button == "touchpad";
     const bool save = recording.setting == "SAVE_PAD";
     held.clear();
-    if (v.find('+') == std::string::npos && !free) { recording.hint = "Hold at least two buttons, for example LS and RB. (LS: press the left stick in.)"; recording.until = now + 10; return; }
+    if (v.find('+') == std::string::npos && !free) { recording.hint = play_icons() ? "Hold at least two buttons, for example L3 and R1. (L3: press the left stick in.)" : "Hold at least two buttons, for example LS and RB. (LS: press the left stick in.)"; recording.until = now + 10; return; }
     if (!SDL_strcasecmp(settings.get(save ? "LOAD_PAD" : "SAVE_PAD").c_str(), v.c_str())) { recording.hint = "Those already " + std::string(save ? "load" : "save") + " a state. Hold others."; recording.until = now + 10; return; }
     settings.values[recording.setting] = v;
     recording = {};
@@ -638,9 +686,9 @@ void draw_page() {
         write(Serif, 78, "SETUP", 640, 396, kInk, Mid, 1, 5);
         push(640, 512, "PUSH");
 #ifdef _WIN32
-        write(Sans, 14, "An unofficial PC port. It needs your own USA disc.", 640, 640, kGrey);
+        write(Sans, 14, "An unofficial PC port. It needs your own USA or European disc.", 640, 640, kGrey);
 #else
-        write(Sans, 14, "An unofficial port. It needs your own USA disc. Linux and Steam Deck version: experimental.", 640, 640, kGrey);
+        write(Sans, 14, "An unofficial port. It needs your own USA or European disc. Linux and Steam Deck version: experimental.", 640, 640, kGrey);
 #endif
         write(Sans, 14, hd_ready() ? "HD textures (Beta) by Matrix2525 (The Last Story HD GUI+)" : "HD texture support (Beta) made with The Last Story HD GUI+ by Matrix2525", 640, 664, kGrey);
         spot(0, 0, 1280, 720, 0);
@@ -717,7 +765,7 @@ void draw_page() {
         }
         paragraph(20, d ? "Choose the image of your own The Last Story disc, or drop it on this window."
                         : "Unpack the undub patch v1.2, then choose its folder, or drop it on this window.", 640, 452, 640, 29, kInk);
-        paragraph(15, d ? "USA version, as a .wbfs, .iso or .rvz file. It is unpacked once, into about 5 GB next to this program. Your file is not changed."
+        paragraph(15, d ? "USA or European version, as a .wbfs, .iso or .rvz file. It is unpacked once, into about 5 GB next to this program. Your file is not changed."
                         : "The folder has \"PatchIt!\" and \"data\" in it. This takes about 2.5 GB. English stays one switch away.", 640, 526, 640, 22, kGrey);
         spot(400, 220, 480, 330, 0);
         button("A", "Enter", d ? "Choose file" : "Choose folder", hx, hy, Yes);
@@ -1012,7 +1060,7 @@ int main(int argc, char** argv) {
     SDL_SetAppMetadata("The Last Story SETUP", "1.2", "laststory-native");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SETUP", SDL_GetError(), nullptr); return 1; }
     settings.load();
-    effects.start_building();
+    effects.start_building(settings);
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
     if (settings.get("FULLSCREEN") == "1") flags |= SDL_WINDOW_FULLSCREEN;
     if (!SDL_CreateWindowAndRenderer("The Last Story", 1280, 720, flags, &window, &ren)) {
@@ -1065,7 +1113,7 @@ int main(int argc, char** argv) {
             else if (stopped) turn(Menu);
             else if (work == Unpacking && !program_ready()) start_build();
             else {
-                if (work == Building) { effects.stop(); effects.begun = false; effects.start_building(); SDL_FlashWindow(window, SDL_FLASH_UNTIL_FOCUSED); }
+                if (work == Building) { effects.stop(); effects.begun = false; effects.start_building(settings); SDL_FlashWindow(window, SDL_FLASH_UNTIL_FOCUSED); }
                 if (work == Voices) { settings.values["UNDUB"] = "1"; settings.save(); }
                 if (work == Textures) {
                     settings.values["HDTEX"] = "own";

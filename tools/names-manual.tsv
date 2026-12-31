@@ -97,3 +97,4 @@ addr	name	evidence
 803B6970	InfoMessage_Play	(task, record, time, priority): starts a spoken line with its subtitle, unless one of a higher priority runs. The record: +0 its number, +8 the text, +0x10 the voice's name, +0x34 its time in frames or 0; the task: +0x4C the record, +0x50 0 when idle, +0x58 its time, +0x60 its priority, +0x7C a record of its own (blank text)
 803B6E04	InfoMessage_PlayNext	(task, record, time, priority): the same while a line is on the screen
 803B3C10	InfoMessage_Load	(table, path): reads an area's spoken lines, as the area comes in
+8006BA54	Language_Set	the game's language, an index into "_jp _en _de _fr _es _it" (80731460), stored at -0x6800(r13) if 0 to 5; called once, by main (8047A554), with SCGetLanguage's value, Japanese (0) made English (1)

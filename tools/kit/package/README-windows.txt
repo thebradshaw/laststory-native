@@ -1,17 +1,22 @@
 The Last Story - native PC port, version 1.2
 ============================================
 
-An unofficial port of the Wii game, for the USA disc (SLSEXJ). It is not an
-emulator: SETUP turns the program on your own disc into one for your PC.
+An unofficial port of the Wii game, for the USA disc (SLSEXJ) or the European
+one (SLSP01, experimental). It is not an emulator: SETUP turns the program on
+your own disc into one for your PC.
 
 No game code, pictures, sound or text are in this download. You need your
-own disc image of The Last Story, USA.
+own disc image of The Last Story, USA or Europe. The game can be played in
+English, French, Spanish, German, Italian or Japanese with either (SETUP,
+Settings, Extras, Game language).
 
 How to run
 ----------
 1. Unzip this folder somewhere with 7 GB free. A folder of your own, such as
    Games on your drive, is better than Program Files.
-2. Double-click SETUP.exe. It works with a pad, a keyboard or a mouse.
+2. Double-click "The Last Story Launcher.exe". It opens on SETUP, the page
+   where you choose your disc and settings, and works with a pad, a keyboard
+   or a mouse.
 3. Choose your disc image (.wbfs, .iso or .rvz), or drop it on the window.
    It is checked and unpacked into a "game" folder.
 4. SETUP then builds the game from it, by itself. That takes a few minutes:
@@ -19,8 +24,10 @@ How to run
 5. Choose Play.
 
 Windows may warn about an unknown program the first time: choose "More info",
-then "Run anyway". If your virus scanner stops the build, allow this folder
-and choose Build the game again; it goes on where it was.
+then "Run anyway". The launcher is new and not signed, and it builds a program
+on your PC, which some virus scanners mistake for a threat; its source code is
+public (link below). If your virus scanner stops it or the build, allow this
+folder and choose Build the game again; it goes on where it was.
 
 Saves are in the "nand" folder. For a new version, copy "game" and "nand" over
 to its folder and choose Build the game there.
@@ -109,6 +116,11 @@ All of these are in SETUP, under Settings. They are kept in settings.txt:
   DOF=1          soft: a quarter of the depth-of-field blur.
   GODRAYS=1      half: light shafts at half strength.
                  These four are the Dolphin wiki's visual codes.
+  HDR=0          EXPERIMENTAL. For an HDR screen, with "Use HDR" on in Windows'
+                 display settings: lamps, sun and glow shine brighter than
+                 white. 2: up to twice as bright (Soft in SETUP), 4: up to
+                 four times (Bright). Without such a screen it does nothing;
+                 log.txt says why.
   EDGES=1        smooths jagged edges when the picture is smaller than your
                  screen. 0 leaves them.
   BLOOM=100      the glow around bright things, in percent: 100 as the game
@@ -137,7 +149,7 @@ All of these are in SETUP, under Settings. They are kept in settings.txt:
 
 If something goes wrong
 -----------------------
-log.txt, next to SETUP, says what the game did, and build-log.txt what the
+log.txt, next to the launcher, says what the game did, and build-log.txt what the
 build did. Please attach them to your report, with what you saw:
 https://github.com/thebradshaw/laststory-native/issues
 For flicker: press both sticks in together while it shows; a "snap" folder
@@ -149,5 +161,7 @@ The Last Story is the intellectual property of its rights holders. This port
 is unofficial and not connected with them.
 The port is free software under the GNU GPL, version 3; its source is at
 https://github.com/thebradshaw/laststory-native
-It is built on pc-thelaststory and wiikit by Samuele Voltan (MIT). What else
+It is built on pc-thelaststory and wiikit by Samuele Voltan (MIT). Smoother
+fast movement and part of the renderer's speed come from JS-linger's Android
+port (GPLv3): https://github.com/JS-linger/last_story_android_port What else
 is in here, by whom and under which licence, is in the "licenses" folder.
