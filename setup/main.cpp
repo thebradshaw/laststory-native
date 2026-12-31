@@ -437,6 +437,8 @@ bool offered(const Setting& s, const std::string& value) {
     if (!SDL_strcmp(s.name, "HDTEX")) return value == "0" || (value == "own" ? !my_pack().empty() : hd_ready());
     return true;
 }
+struct Script { double at; std::string key; };       // (read_script)
+std::vector<Script> script;
 struct Item { std::string name, note; std::function<void()> act; };
 std::vector<Item> menu() {
     std::vector<Item> m;
@@ -482,8 +484,56 @@ std::string rate_help(const Rate& r) {
         return " Your screen is set to " + now + " Hz but can do " + std::to_string((int)std::lround(r.most)) + ": choose that in the system's display settings for 120.";
     return " Your screen runs at " + now + " Hz.";
 }
+// Buttons on the pad for a setting (Setting::pad): "leftstick+rightshoulder", by SDL's names, in the order they
+// went down. Recorded while they are held, until the first is let go.
+struct Recording {
+    std::string setting, hint;                       // empty: none under way
+    std::vector<std::string> held;
+    double until = 0;
+} recording;
+std::string pad_text(const std::string& v) {
+    static const std::map<std::string, const char*> names = {
+        {"a", "A"}, {"b", "B"}, {"x", "X"}, {"y", "Y"}, {"back", "View"}, {"start", "Menu"}, {"guide", "Xbox"}, {"leftstick", "LS"},
+        {"rightstick", "RS"}, {"leftshoulder", "LB"}, {"rightshoulder", "RB"}, {"lefttrigger", "LT"}, {"righttrigger", "RT"}, {"dpup", "Up"},
+        {"dpdown", "Down"}, {"dpleft", "Left"}, {"dpright", "Right"}, {"misc1", "Share"}, {"touchpad", "Touchpad"},
+        {"paddle1", "P1"}, {"paddle2", "P2"}, {"paddle3", "P3"}, {"paddle4", "P4"}};
+    std::string t;
+    for (std::string all = v + "+", one; !all.empty(); all.erase(0, all.find('+') + 1)) {
+        one = all.substr(0, all.find('+'));
+        const auto i = names.find(one);
+        t += (t.empty() ? "" : " + ") + (i == names.end() ? one : std::string(i->second));
+    }
+    return t;
+}
+void record(const Setting& s) {
+    recording = {s.name, "Hold the buttons together, then let go.", {}, now + 10};
+    int n = 0;
+    SDL_JoystickID* pads = SDL_GetGamepads(&n);
+    SDL_free(pads);
+    if (!n && script.empty()) { recording.hint = "No controller is connected."; recording.until = now + 3; }
+}
+void recorded(const std::string& button, bool down) {
+    auto& held = recording.held;
+    const bool has = std::find(held.begin(), held.end(), button) != held.end();
+    if (down) { if (!has && held.size() < 3) held.push_back(button); return; }
+    if (!has) return;                                // (what was pressed to get here)
+    std::string v;
+    for (const std::string& b : held) v += (v.empty() ? "" : "+") + b;
+    // a button the game uses can't be given away alone
+    const bool free = button == "leftstick" || button == "rightstick" || button.starts_with("paddle") || button == "misc1" || button == "touchpad";
+    const bool save = recording.setting == "SAVE_PAD";
+    held.clear();
+    if (v.find('+') == std::string::npos && !free) { recording.hint = "Hold at least two buttons, for example LS and RB. (LS: press the left stick in.)"; recording.until = now + 10; return; }
+    if (!SDL_strcasecmp(settings.get(save ? "LOAD_PAD" : "SAVE_PAD").c_str(), v.c_str())) { recording.hint = "Those already " + std::string(save ? "load" : "save") + " a state. Hold others."; recording.until = now + 10; return; }
+    settings.values[recording.setting] = v;
+    recording = {};
+}
 void change(int by) {
     const Setting& s = *rows()[(size_t)sel];
+    if (s.pad) {
+        if (by < 0) settings.values[s.name] = s.choices[0].value; else record(s);
+        return;
+    }
     const std::string v = settings.get(s.name);
     const int n = (int)s.choices.size();
     int i = -1;
@@ -707,11 +757,14 @@ void draw_page() {
             const bool on = (int)i == sel, off = !offered(*r[i], settings.get(r[i]->name));
             std::string v = settings.get(r[i]->name), shown = v;
             for (const Choice& c : r[i]->choices) if (!SDL_strcasecmp(c.value, v.c_str())) shown = c.shown;
+            const bool rec = on && recording.setting == r[i]->name;
+            if (rec) shown = recording.held.empty() ? "..." : pad_text([] { std::string t; for (const auto& b : recording.held) t += (t.empty() ? "" : "+") + b; return t; }());
+            else if (r[i]->pad && shown == v) shown = pad_text(v);
             if (!std::strcmp(r[i]->name, "FPS") && shown == "Automatic") shown = rate.fast() ? "Automatic (120)" : "Automatic (60)";
             if (on) { marker(262, y - 7); rule(250, 1030, y + 18, kGrey, 0.5f); }
             write(Sans, 21, r[i]->title, 290, y, on ? kInk : kGrey, Left);
             write(Sans, 21, off ? "Off" : shown, 830, y, off ? kFaint : on ? kInk : kGrey);
-            if (on && !off) {                        // at the same place for all but the long ones
+            if (on && !off && !rec) {                        // at the same place for all but the long ones
                 const float half = std::max(178.0f, text(Sans, 21, shown, 0).w / 2 + 24);
                 write(Sans, 24, "<", 830 - half, y + 1, kGrey); write(Sans, 24, ">", 830 + half, y + 1, kGrey);
             }
@@ -719,7 +772,10 @@ void draw_page() {
             spot(620, y - 34, 90, step, (int)i, Less);
             spot(710, y - 34, 320, step, (int)i, More);
         }
-        if (sel < (int)r.size()) paragraph(16, r[(size_t)sel]->help + (std::strcmp(r[(size_t)sel]->name, "FPS") ? "" : rate_help(rate)), 640, 600, 860, 22, kGrey);
+        if (!recording.setting.empty()) {
+            if (now > recording.until) recording = {};
+            else paragraph(16, recording.hint, 640, 600, 860, 22, kInk);
+        } else if (sel < (int)r.size()) paragraph(16, r[(size_t)sel]->help + (std::strcmp(r[(size_t)sel]->name, "FPS") ? "" : rate_help(rate)), 640, 600, 860, 22, kGrey);
         page = was;
         button("B", "Esc", "Save", hx, hy, No);
         button("X", "R", "Defaults", hx, hy, Reset);
@@ -839,8 +895,25 @@ void mouse(float mx, float my, bool click) {
     if (s.item >= 0) sel = s.item;
     if (click) act(s.act);
 }
+// While buttons are recorded, the pad's go there and nowhere else. True: the event was for that.
+bool record_event(const SDL_Event& e) {
+    if (recording.setting.empty()) return false;
+    switch (e.type) {
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        if (const char* n = SDL_GetGamepadStringForButton((SDL_GamepadButton)e.gbutton.button)) recorded(n, e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
+        return true;
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        if (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || e.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {
+            if (e.gaxis.value > 16000 || e.gaxis.value < 9000) recorded(e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER ? "lefttrigger" : "righttrigger", e.gaxis.value > 16000);
+        }
+        return true;
+    case SDL_EVENT_KEY_DOWN: case SDL_EVENT_MOUSE_BUTTON_DOWN: recording = {}; return true;
+    default: return false;
+    }
+}
 void event(const SDL_Event& e) {
     static int held_x, held_y;
+    if (record_event(e)) return;
     switch (e.type) {
     case SDL_EVENT_QUIT: quit = true; break;
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -909,8 +982,6 @@ void event(const SDL_Event& e) {
 
 // For trying it without a player: SETUP_SCRIPT is "seconds:key ..." (names as SDL has them, or a file to
 // drop), and SETUP_SHOTS a folder that gets a picture just before each of them.
-struct Script { double at; std::string key; };
-std::vector<Script> script;
 void read_script() {
     if (const char* s = SDL_getenv("SETUP_SCRIPT"))
         for (std::string all = std::string(s) + ";", l; !all.empty(); all.erase(0, all.find(';') + 1))
@@ -926,6 +997,7 @@ void run_script() {
     SDL_Event e{};
     if (k == "quit") { quit = true; return; }
     if (k.starts_with("pad")) { e.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN; e.gbutton.button = (Uint8)SDL_GetGamepadButtonFromString(k.c_str() + 3); event(e); }
+    else if (k.starts_with("unpad")) { e.type = SDL_EVENT_GAMEPAD_BUTTON_UP; e.gbutton.button = (Uint8)SDL_GetGamepadButtonFromString(k.c_str() + 5); event(e); }
     else if (k.starts_with("drop")) { e.type = SDL_EVENT_DROP_FILE; e.drop.data = k.c_str() + 4; event(e); }
     else if (const SDL_Keycode c = SDL_GetKeyFromName(k.c_str())) { e.type = SDL_EVENT_KEY_DOWN; e.key.key = c; event(e); }
 }
@@ -937,7 +1009,7 @@ int main(int argc, char** argv) {
         std::filesystem::current_path(std::filesystem::path((const char8_t*)base), e);
     }
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
-    SDL_SetAppMetadata("The Last Story SETUP", "1.1", "laststory-native");
+    SDL_SetAppMetadata("The Last Story SETUP", "1.2", "laststory-native");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SETUP", SDL_GetError(), nullptr); return 1; }
     settings.load();
     effects.start_building();

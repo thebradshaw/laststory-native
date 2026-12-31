@@ -21,6 +21,7 @@ struct Setting {
     const char *name, *title, *help;
     std::vector<Choice> choices;                     // the first is what a new settings.txt has
     int page;
+    bool pad = false;                                // its value is buttons held together on the pad (main.cpp records them)
 };
 extern const std::vector<const char*> kPages;
 extern const std::vector<Setting> kSettings;
