@@ -536,7 +536,8 @@ void movie_decode(PPCContext& c) {
         if (a < 0x80000000u) return;
         plane[i] = g_mem + a;
     }
-    padfilm_draw((int)ld32(at + 0x50), (int)frame, (int)w, (int)h, plane[0], plane[1], plane[2], *icons_env == 'b');
+    padfilm_draw((int)ld32(at + 0x50), (int)frame, (int)w, (int)h, plane[0], plane[1], plane[2],
+                 *icons_env == 'b' || *icons_env == 'q', *icons_env == 'p' || *icons_env == 'q');
 }
 // The game's texts, by number: put right in place the first time one is asked for (icons_text).
 PPCFunc o_message;
@@ -1147,16 +1148,17 @@ void install() {
         if (!own) trigger_buttons(chan, st);
         if (!crossbow_a) crossbow_buttons(chan, st);
     });
-    // TLS_ICONS=a or b: the buttons' pictures as on an Xbox pad where A, or B, confirms
-    const char* icons = icons_env;
-    if (icons) padfilm_ready();
-    icons_install(!icons ? Icons::Original : *icons == 'a' ? Icons::XboxLabel : *icons == 'b' ? Icons::XboxPosition : Icons::Original, !crossbow_a);
+    // TLS_ICONS=a or b: the buttons' pictures as on an Xbox pad where A, or B, confirms; p or q: on a
+    // PlayStation pad where the cross, or the circle, confirms
+    const Icons icons = icons_mode(icons_env);
+    if (icons != Icons::Original) padfilm_ready(icons == Icons::PlayLabel || icons == Icons::PlayPosition);
+    icons_install(icons, !crossbow_a);
     if (hints_once || say_log) {
         o_say = ppc_hook("InfoMessage_Play", [](PPCContext& c) { say(c, o_say); });
         o_say_next = ppc_hook("InfoMessage_PlayNext", [](PPCContext& c) { say(c, o_say_next); });
         o_lines_load = ppc_hook("InfoMessage_Load", [](PPCContext& c) { said.forget(); o_lines_load(c); });
     }
-    if (icons || !crossbow_a) o_message = ppc_hook("Message_Find", message_find);
+    if (icons != Icons::Original || !crossbow_a) o_message = ppc_hook("Message_Find", message_find);
     if (tag_kind || mtx_log)
         o_mtx = ppc_hook("GXLoadPosMtxImm", [](PPCContext& c) {
             uint32_t tag = 0;

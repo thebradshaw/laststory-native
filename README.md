@@ -124,6 +124,9 @@ pc-thelaststory (`licenses/pc-thelaststory-MIT.txt`: the tools and `docs/upstrea
 
 The Xbox pad in the tutorials' films (`tools/pad_art.h`) is made from a drawing by Kat21 in
 [controlleroverlays](https://github.com/datkat21/controlleroverlays) (GPL-3.0).
+The DualSense in the same films (`tools/padfilm.cpp`, ICONS=playstation) is drawn from points of our own; its
+proportions were taken from the photo "DualSense Wireless Controller Cobalt Blue" by Sonson2 on
+[Wikimedia Commons](https://commons.wikimedia.org/wiki/File:DualSense_Wireless_Controller_Cobalt_Blue.jpg) (CC0).
 Pictures smaller than the screen go through AMD's FidelityFX Super Resolution 1
 (`licenses/fidelityfx-fsr-MIT.txt`), and the rule that raises the resolution again follows an idea of
 [FaceShip](https://github.com/tangerineturtle1/Faceship) (GPL-3.0).
