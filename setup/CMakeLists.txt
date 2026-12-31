@@ -12,7 +12,7 @@ find_package(Threads REQUIRED)
 # still says SETUP).
 add_executable(SETUP WIN32 main.cpp work.cpp fonts.c music.c)
 set_target_properties(SETUP PROPERTIES OUTPUT_NAME "The Last Story Launcher")
-if(CMAKE_BUILD_TYPE STREQUAL Release)
+if(CMAKE_BUILD_TYPE STREQUAL Release AND NOT APPLE)
   target_link_options(SETUP PRIVATE -s)    # no debugging data in the file the player gets
 endif()
 target_include_directories(SETUP SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -21,7 +21,13 @@ set_source_files_properties(fonts.c PROPERTIES COMPILE_OPTIONS "-I${CMAKE_CURREN
   OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/fonts/CormorantSC-SemiBold.ttf;${CMAKE_CURRENT_SOURCE_DIR}/fonts/Jura-SemiBold.ttf")
 set_source_files_properties(music.c PROPERTIES COMPILE_OPTIONS "-I${CMAKE_CURRENT_SOURCE_DIR};-w"
   OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/music/setup.ogg")
-if(TARGET SDL3::SDL3-static)
+if(APPLE)
+  # A Mac app, "The Last Story Launcher.app", beside bin/ (whose SDL3.framework the game uses too): see docs/macos.md
+  set_target_properties(SETUP PROPERTIES MACOSX_BUNDLE ON MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/../tools/kit/package/Info.plist
+    BUILD_RPATH "@executable_path/../../../bin" INSTALL_RPATH "@executable_path/../../../bin")
+  target_link_options(SETUP PRIVATE -Wl,-rpath,@executable_path/../../../bin)
+  target_link_libraries(SETUP PRIVATE SDL3::SDL3 Threads::Threads)
+elseif(TARGET SDL3::SDL3-static)
   target_link_libraries(SETUP PRIVATE SDL3::SDL3-static Threads::Threads)    # one file, nothing beside it
 else()
   target_link_libraries(SETUP PRIVATE SDL3::SDL3 Threads::Threads)

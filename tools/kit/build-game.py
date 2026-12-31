@@ -24,6 +24,7 @@ import time
 
 KIT = os.path.dirname(os.path.abspath(__file__))
 WINDOWS = os.name == "nt"
+MAC = sys.platform == "darwin"
 EXE = ".exe" if WINDOWS else ""
 TEMP = "build-temp"
 sys.path[:0] = [KIT, os.path.join(KIT, "tools")]
@@ -57,6 +58,8 @@ def compiler():
     if WINDOWS:
         return [os.path.join("kit", "cc", "clang.exe")], [os.path.join("kit", "cc", "ld.lld.exe")]
     zig = os.path.join("kit", "cc", "zig")
+    if MAC:                                          # (Zig's own linker for Mach-O, with the parts of its library in kit/cc/lib)
+        return [zig, "clang"], [zig, "build-exe"]
     return [zig, "clang"], [zig, "ld.lld"]
 
 
@@ -159,11 +162,20 @@ def main():
     print(f"compiled: {time.time() - t0:.0f} s", file=sys.stderr, flush=True)
     os.makedirs("bin", exist_ok=True)
     out, rsp = os.path.join("bin", "wiiboot" + EXE), os.path.join(TEMP, "link.txt")
-    with open(rsp, "w", encoding="utf-8") as f:
+    if MAC:
+        args = []
         for x in lines(os.path.join(KIT, "lib", "link.txt")):
-            f.write("\n".join(f"{TEMP}/{n[:-4]}.o" for n in sorted(files)) + "\n" if x == "GAME" else x + "\n")
-    r = subprocess.run([*ld, "@" + rsp, "-o", os.path.join(TEMP, "wiiboot" + EXE)], stdin=subprocess.DEVNULL,
-                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **quiet())
+            args += [f"{TEMP}/{n[:-4]}.o" for n in sorted(files)] if x == "GAME" else x.split(" ", 1)
+        cache = os.path.abspath(os.path.join(TEMP, "zig-cache"))
+        env = dict(os.environ, ZIG_GLOBAL_CACHE_DIR=cache, ZIG_LOCAL_CACHE_DIR=cache)
+        r = subprocess.run([*ld, *args, "-femit-bin=" + os.path.join(TEMP, "wiiboot")], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, **quiet())
+    else:
+        with open(rsp, "w", encoding="utf-8") as f:
+            for x in lines(os.path.join(KIT, "lib", "link.txt")):
+                f.write("\n".join(f"{TEMP}/{n[:-4]}.o" for n in sorted(files)) + "\n" if x == "GAME" else x + "\n")
+        r = subprocess.run([*ld, "@" + rsp, "-o", os.path.join(TEMP, "wiiboot" + EXE)], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **quiet())
     if r.returncode:
         sys.exit("linking failed: " + r.stdout.decode(errors="replace")[:4000])
     with contextlib.suppress(FileNotFoundError):
