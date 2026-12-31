@@ -3953,7 +3953,7 @@ index 0000000..aa623be
 +// What to tell the player, and for how long still (seconds); empty: nothing.
 +std::string state_message(double& left);
 diff --git a/runtime/video.cpp b/runtime/video.cpp
-index 80d48fd..d4e2f55 100644
+index 80d48fd..b572c04 100644
 --- a/runtime/video.cpp
 +++ b/runtime/video.cpp
 @@ -13,31 +13,65 @@
@@ -4083,7 +4083,7 @@ index 80d48fd..d4e2f55 100644
  size_t vbo_off = 0;
  // The vertex buffer is a ring mapped once, persistently: draws copy their
  // vertices straight into it. glBufferSubData into a buffer the GPU is still
-@@ -94,15 +143,73 @@ size_t vbo_off = 0;
+@@ -94,15 +143,89 @@ size_t vbo_off = 0;
  uint8_t* vbo_ptr = nullptr;
  GLsync vbo_fence[4] = {};
  constexpr size_t VBO_QUARTER = VBO_CAP / 4;
@@ -4106,8 +4106,7 @@ index 80d48fd..d4e2f55 100644
 +constexpr uint32_t XA_WORDS = 0x160, XB_WORDS = 0x1D8;   // gxshader.cpp's XFMtx, XFRest
 +uint32_t xa_last[XA_WORDS], xb_last[XB_WORDS];
 +uint32_t xa_epoch = 0, xb_epoch = 0, ps_epoch = 0;
- 
--struct Tex { GLuint name = 0; int w = 0, h = 0, levels = 0; };
++
 +GLintptr ubo_put(const void* data, size_t n) {
 +    static size_t q = 0;                                       // the quarter being written
 +    size_t at = (ubo_off + ubo_align - 1) / ubo_align * ubo_align;
@@ -4136,7 +4135,8 @@ index 80d48fd..d4e2f55 100644
 +    if (unit_tex[m] != tex) { glBindTextureUnit(m, tex); unit_tex[m] = tex; }
 +    if (unit_smp[m] != smp) { glBindSampler(m, smp); unit_smp[m] = smp; }
 +}
-+
+ 
+-struct Tex { GLuint name = 0; int w = 0, h = 0, levels = 0; };
 +struct Tex { GLuint name = 0; int w = 0, h = 0, levels = 0; bool own = false; int hd = -1; };   // own: the port's own picture; hd: its picture in the HD pack
 +std::deque<std::pair<uint64_t, TexJobShare*>> tex_jobs;      // textures the helpers decoded, by the frame they came in
 +uint64_t frames_done = 0;
@@ -4157,11 +4157,27 @@ index 80d48fd..d4e2f55 100644
 +// Home Button menu talks to the Wii's controller stack, which the port does not run (it crashed
 +// on one call after another); the button opens the port's own pause box, as Esc does.
 +std::atomic<bool> g_home_req{false};
++// The exit menu (video.h) in its place: -1 closed, else the choice lit. Opened and steered on the window's
++// thread (video_run, update_pad); drawn by the thread that shows frames (draw_menu), which says where its
++// choices are on the window (in its pixels, top row 0) for the mouse.
++std::atomic<int> g_menu{-1};
++std::atomic<int64_t> g_menu_moment{0};             // when it last opened or closed (steady clock, ns)
++std::atomic<bool> g_menu_leave{false};             // "Exit Game" chosen
++std::atomic<int> g_menu_box[2][4] = {};
++int g_menu_click = 0;                              // a mouse button pressed while it is open: 1 left, 3 right (window's thread)
++MenuPainter g_menu_painter = nullptr;
++int64_t menu_now() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
++void menu_open(bool open) {
++    if ((g_menu.load() >= 0) == open) return;
++    g_menu = open ? 0 : -1;
++    g_menu_moment = menu_now();
++    rt_log("video: the exit menu %s", open ? "opens: the game waits" : "closes");
++}
 +std::atomic<long> g_snap_frame{[] { const char* e = std::getenv("WIIKIT_SNAP"); return e ? std::atol(e) : -1L; }()};
  uint64_t map_src[8];                               // per map: texture id, or 1 << 32 | EFB copy address
  uint32_t last_xfb = 0;
  std::unordered_map<std::string, GLuint> programs;       // by the registers that shape the code (gx_shader_key)
-@@ -114,6 +221,307 @@ std::unordered_map<std::string, GLuint> programs_by_source;
+@@ -114,6 +237,307 @@ std::unordered_map<std::string, GLuint> programs_by_source;
  struct Counters { uint64_t frames, presents, draws, programs, linked, cached; } cnt;
  bool dump_ps = false;                              // WIIKIT_SHADERDUMP: log the next uniforms
  
@@ -4469,7 +4485,7 @@ index 80d48fd..d4e2f55 100644
  int32_t s11(uint32_t v) { return (int32_t)((v & 0x7FF) << 21) >> 21; }
  int32_t s10(uint32_t v) { return (int32_t)((v & 0x3FF) << 22) >> 22; }
  float fx(uint32_t a) { float f; std::memcpy(&f, &xf[a], 4); return f; }
-@@ -189,15 +597,11 @@ std::string cache_path(uint64_t hash) {
+@@ -189,15 +613,11 @@ std::string cache_path(uint64_t hash) {
      return opt.shader_cache + name;
  }
  
@@ -4489,7 +4505,7 @@ index 80d48fd..d4e2f55 100644
      GLenum format;
      std::memcpy(&format, data.data(), 4);
      GLuint p = glCreateProgram();
-@@ -208,31 +612,202 @@ GLuint load_program(uint64_t hash) {
+@@ -208,31 +628,202 @@ GLuint load_program(uint64_t hash) {
      return p;
  }
  
@@ -4701,7 +4717,7 @@ index 80d48fd..d4e2f55 100644
  void APIENTRY gl_debug(GLenum, GLenum type, GLuint, GLenum severity, GLsizei, const GLchar* msg, const void*) {
      if (severity == GL_DEBUG_SEVERITY_NOTIFICATION) return;
      rt_log("gl: %s%s", type == GL_DEBUG_TYPE_ERROR ? "error: " : "", msg);
-@@ -246,6 +821,78 @@ void main() {
+@@ -246,6 +837,78 @@ void main() {
  }
  )";
  
@@ -4780,7 +4796,7 @@ index 80d48fd..d4e2f55 100644
  // what a copy to each texture copy format (Dolphin's EFBCopyFormat numbering)
  // reads back as when the game samples it
  const char* COPY_FS = R"(#version 450 core
-@@ -296,14 +943,28 @@ void main() {
+@@ -296,14 +959,28 @@ void main() {
  }
  )";
  
@@ -4810,7 +4826,7 @@ index 80d48fd..d4e2f55 100644
      glColorMask(cu, cu, cu, au || !has_alpha);
      glDepthMask(zu);
      float a = (bp[0x4F] >> 8 & 255) / 255.0f, r = (bp[0x4F] & 255) / 255.0f;
-@@ -319,59 +980,117 @@ long efb_dump_frame = std::getenv("WIIKIT_EFBDUMP") ? std::atol(std::getenv("WII
+@@ -319,59 +996,117 @@ long efb_dump_frame = std::getenv("WIIKIT_EFBDUMP") ? std::atol(std::getenv("WII
  long efb_dump_every = std::getenv("WIIKIT_EFBDUMP_EVERY") ? std::atol(std::getenv("WIIKIT_EFBDUMP_EVERY")) : 0;
  bool efb_dumping() { return (long)cnt.frames == efb_dump_frame; }
  void efb_dump(const char* tag) {
@@ -4945,7 +4961,7 @@ index 80d48fd..d4e2f55 100644
  }
  
  void bp_set(uint32_t v) {
-@@ -386,21 +1105,633 @@ void bp_set(uint32_t v) {
+@@ -386,21 +1121,634 @@ void bp_set(uint32_t v) {
  }
  
  // ---- draws --------------------------------------------------------------------------------------
@@ -5197,6 +5213,7 @@ index 80d48fd..d4e2f55 100644
 +// with come first. Never the window left alone meanwhile: Windows would call the game stuck.
 +std::string boot_text;
 +void show_message(int ww, int wh, GLuint to, bool renderers);
++void draw_menu(int ww, int wh, GLuint to, bool renderers);
 +bool slow_load(std::vector<std::pair<std::string, uint64_t>>& rest, unsigned& n) {
 +    if (!lj_on) return false;
 +    lj_slow = true;
@@ -5582,7 +5599,7 @@ index 80d48fd..d4e2f55 100644
      programs_by_source.emplace(std::move(source), p);
      if (const char* dir = std::getenv("WIIKIT_SHADERDUMP")) {           // debugging: the sources
          std::string path = std::string(dir) + "/prog_" + std::to_string(cnt.programs) + ".glsl";
-@@ -426,6 +1757,58 @@ uint32_t used_maps() {
+@@ -426,6 +1774,58 @@ uint32_t used_maps() {
      return used;
  }
  
@@ -5641,7 +5658,7 @@ index 80d48fd..d4e2f55 100644
  void set_ps_uniforms() {
      PSUniforms u{};
      std::memcpy(u.reg, tev_reg, sizeof u.reg);
-@@ -435,8 +1818,8 @@ void set_ps_uniforms() {
+@@ -435,8 +1835,8 @@ void set_ps_uniforms() {
      u.alpha[2] = (int32_t)(bp[0x42] & 255);
      for (int m = 0; m < 8; ++m) {
          uint32_t img0 = bp[0x88 + (m & 3) + (m >= 4 ? 0x20 : 0)];
@@ -5652,7 +5669,7 @@ index 80d48fd..d4e2f55 100644
          u.texdim[m][2] = (float)(((bp[0x30 + 2 * m] & 0xFFFF) + 1) * 128);
          u.texdim[m][3] = (float)(((bp[0x31 + 2 * m] & 0xFFFF) + 1) * 128);
      }
-@@ -465,7 +1848,10 @@ void set_ps_uniforms() {
+@@ -465,7 +1865,10 @@ void set_ps_uniforms() {
          u.fogi[0] = (int32_t)(bp[0xEF] & 0xFFFFFF);
          u.fogi[1] = (int32_t)(bp[0xF0] & 31);
          u.fogi[2] = (int32_t)(bp[0xF2] & 0xFFFFFF);
@@ -5664,7 +5681,7 @@ index 80d48fd..d4e2f55 100644
          for (int i = 0; i < 12; ++i) {
              int j = i < 10 ? i : 9;
              u.fogk[i / 4][i % 4] = (float)(bp[0xE9 + j / 2] >> (12 * (j & 1)) & 0xFFF) / 256.0f;
-@@ -481,54 +1867,897 @@ void set_ps_uniforms() {
+@@ -481,54 +1884,897 @@ void set_ps_uniforms() {
          for (int i = 0; i < 6; ++i) t += " im" + std::to_string(i) + "(" + std::to_string(u.indmtx[i][0]) + "," + std::to_string(u.indmtx[i][1]) + "," + std::to_string(u.indmtx[i][2]) + "," + std::to_string(u.indmtx[i][3]) + ")";
          rt_log("%s", t.c_str());
      }
@@ -5866,8 +5883,7 @@ index 80d48fd..d4e2f55 100644
 +            const float an = std::acos(std::min(d, 1.0f));
 +            if (an < 1e-3f) { ka = 1 - mid_t; kb = mid_t; }
 +            else { ka = std::sin((1 - mid_t) * an); kb = std::sin(mid_t * an); }
-         }
--        glBindSampler(m, samplers[m]);
++        }
 +        for (int i = 0; i < 4; ++i) q[i] = ka * qa[i] + kb * qb[i];
 +        float ql = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
 +        for (float& v : q) v /= ql;
@@ -5896,7 +5912,7 @@ index 80d48fd..d4e2f55 100644
 +    for (int r = 0; r < 3; ++r) {
 +        g[r] = -(D[r] * d[0] + D[3 + r] * d[1] + D[6 + r] * d[2]);
 +        for (int c = 0; c < 3; ++c) G[r * 3 + c] = D[r] * D[c] + D[3 + r] * D[3 + c] + D[6 + r] * D[6 + c] + (r == c ? 1e-3f * big : 0);
-     }
++    }
 +    const float det = G[0] * (G[4] * G[8] - G[5] * G[7]) - G[1] * (G[3] * G[8] - G[5] * G[6]) + G[2] * (G[3] * G[7] - G[4] * G[6]);
 +    float p[3] = {0, 0, 0};
 +    if (det > 0) {
@@ -5966,7 +5982,8 @@ index 80d48fd..d4e2f55 100644
 +        for (uint32_t i = g; i < g + 9; ++i) {
 +            rs = std::max(rs, std::fabs(f32(b[i])));
 +            dr = std::max(dr, std::fabs(f32(a[i]) - f32(b[i])));
-+        }
+         }
+-        glBindSampler(m, samplers[m]);
 +        if (dr <= 0.35f * rs + 1e-6f) for (uint32_t i = g; i < g + 9; ++i) lerp(i);
 +    }
 +    uint32_t p = XI_POS + XI_NRM;                                  // the projection, of one kind in both
@@ -5998,7 +6015,7 @@ index 80d48fd..d4e2f55 100644
 +    for (int row = 0; row < 3; ++row) {
 +        for (int col = 0; col < 3; ++col) o[row * 4 + col] = r[row * 3 + col];
 +        o[row * 4 + 3] = -(r[row * 3] * m[3] + r[row * 3 + 1] * m[7] + r[row * 3 + 2] * m[11]);
-+    }
+     }
 +    return true;
 +}
 +
@@ -6588,7 +6605,7 @@ index 80d48fd..d4e2f55 100644
      }
      uint32_t cull = bp[0x00] >> 14 & 3;
      bool tri = prim < 0xA8;
-@@ -536,68 +2765,347 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
+@@ -536,68 +2782,347 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
      GLuint prog = program_for(vflags);
      if (!prog) return;
      ++cnt.draws;
@@ -6662,13 +6679,19 @@ index 80d48fd..d4e2f55 100644
 -        glDisable(GL_COLOR_LOGIC_OP);
 +        d.mode = 2;
 +        d.eq = lo[cm >> 12 & 15];
-+    }
-+    // GX's front faces are clockwise on screen: counter-clockwise for GL,
-+    // whose y runs the other way over the same rows
+     }
+     // GX's front faces are clockwise on screen: counter-clockwise for GL,
+     // whose y runs the other way over the same rows
+-    if (tri && cull) { glEnable(GL_CULL_FACE); glCullFace(cull == 1 ? GL_BACK : GL_FRONT); }
+-    else glDisable(GL_CULL_FACE);
 +    d.cull = tri && cull ? (cull == 1 ? GL_BACK : GL_FRONT) : 0;
 +    apply_state(d);
 +    bool area_hit = false;
-+
+ 
+-    if (xf_lo < xf_hi) {
+-        glNamedBufferSubData(xf_ubo, xf_lo * 4, (xf_hi - xf_lo) * 4, &xf[xf_lo]);
+-        xf_lo = 0x1058;
+-        xf_hi = 0;
 +    // debugging: WIIKIT_AREALOG=x0,y0,x1,y1 (of the screen, -1 to 1, y up): the draws whose first vertex
 +    // lands there, in both the real and the halfway frame, while the pad script's level is 2
 +    static const char* al = std::getenv("WIIKIT_AREALOG");
@@ -6688,16 +6711,8 @@ index 80d48fd..d4e2f55 100644
 +                   w < 62 ? (int)((row_prev_ok >> w & 7) == 7) : -1, bp[0x41], bp[0x40], (uint32_t)map_src[0], (uint32_t)map_src[1], v.pos[0], v.pos[1], v.pos[2], v.col[0][0], v.col[0][1], v.col[0][2], v.col[0][3],
 +                   xf[0x100E], xf[0x100C], m[0], m[3], m[7], m[11], xf_real[w * 4 + 3], xf_real[w * 4 + 7], xf_real[w * 4 + 11]);
 +        }
-     }
--    // GX's front faces are clockwise on screen: counter-clockwise for GL,
--    // whose y runs the other way over the same rows
--    if (tri && cull) { glEnable(GL_CULL_FACE); glCullFace(cull == 1 ? GL_BACK : GL_FRONT); }
--    else glDisable(GL_CULL_FACE);
- 
--    if (xf_lo < xf_hi) {
--        glNamedBufferSubData(xf_ubo, xf_lo * 4, (xf_hi - xf_lo) * 4, &xf[xf_lo]);
--        xf_lo = 0x1058;
--        xf_hi = 0;
++    }
++
 +    // XF for the draw: the record's, with the halfway frame's matrices over
 +    // it; each of the two blocks put in the ring only when it changed
 +    ++prof_ns[mid_mode ? 1 : 0][PR_COUNT];
@@ -6971,7 +6986,7 @@ index 80d48fd..d4e2f55 100644
  
      if (efb_dumping() && std::getenv("WIIKIT_DRAWLOG")) {         // debugging: where each draw lands
          static FILE* lf = std::fopen("drawlog.txt", "w");
-@@ -612,18 +3120,43 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
+@@ -612,18 +3137,43 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
          else { c[0] = fx(0x1020) * pos[0] + fx(0x1021); c[1] = fx(0x1022) * pos[1] + fx(0x1023);
                 c[2] = fx(0x1024) * pos[2] + fx(0x1025); c[3] = 1; }
          std::fprintf(lf, "%ld prim %02X n %u zm %X cm %X pix %X at %X ztex %X fog %X | vp %g %g %g %g %g %g | proj%u %g %g %g %g %g %g | "
@@ -7019,7 +7034,7 @@ index 80d48fd..d4e2f55 100644
          q = (q + 1) % 4;
          vbo_off = (q * VBO_QUARTER + sizeof(GVtx) - 1) / sizeof(GVtx) * sizeof(GVtx);
          if (vbo_fence[q]) {
-@@ -632,13 +3165,20 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
+@@ -632,13 +3182,20 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
              vbo_fence[q] = nullptr;
          }
      }
@@ -7042,7 +7057,7 @@ index 80d48fd..d4e2f55 100644
          std::memcpy(&k, pieces, 4);
          std::memcpy(vbo_ptr + vbo_off + (size_t)at * sizeof(GVtx), pieces + 4, (size_t)k * sizeof(GVtx));
          firsts.push_back(base + (GLint)at);
-@@ -646,17 +3186,33 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
+@@ -646,17 +3203,33 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
          pieces += 4 + (size_t)k * sizeof(GVtx);
          at += k;
      }
@@ -7079,7 +7094,7 @@ index 80d48fd..d4e2f55 100644
      case 0x90: mode = GL_TRIANGLES; break;
      case 0x98: mode = GL_TRIANGLE_STRIP; break;
      case 0xA0: mode = GL_TRIANGLE_FAN; break;
-@@ -664,6 +3220,17 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
+@@ -664,6 +3237,17 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
      case 0xB0: mode = GL_LINE_STRIP; break;
      default: mode = GL_POINTS; break;
      }
@@ -7097,7 +7112,7 @@ index 80d48fd..d4e2f55 100644
      if (mode && npieces == 1) glDrawArrays(mode, base, counts[0]);
      else if (mode) glMultiDrawArrays(mode, firsts.data(), counts.data(), (GLsizei)npieces);
      if (efb_dump_every && efb_dumping()) {
-@@ -682,7 +3249,7 @@ template <class T> T rd(const uint8_t*& p) { T v; std::memcpy(&v, p, sizeof v);
+@@ -682,7 +3266,7 @@ template <class T> T rd(const uint8_t*& p) { T v; std::memcpy(&v, p, sizeof v);
  // The EFB at its native size: the pixel at each native position's top-left
  // sample of the scaled EFB (rows from the top, as the EFB copies read it).
  void efb_readback() {
@@ -7106,7 +7121,7 @@ index 80d48fd..d4e2f55 100644
      std::vector<uint8_t> px((size_t)W * H * 4);
      std::vector<float> dz((size_t)W * H);
      glBindFramebuffer(GL_READ_FRAMEBUFFER, efb_fbo);
-@@ -694,7 +3261,7 @@ void efb_readback() {
+@@ -694,7 +3278,7 @@ void efb_readback() {
      rb_z->resize((size_t)EFB_W * EFB_H);
      for (int y = 0; y < EFB_H; ++y)
          for (int x = 0; x < EFB_W; ++x) {
@@ -7115,7 +7130,7 @@ index 80d48fd..d4e2f55 100644
              const uint8_t* c = &px[s * 4];
              (*rb_argb)[d] = (uint32_t)c[3] << 24 | (uint32_t)c[0] << 16 | (uint32_t)c[1] << 8 | c[2];
              (*rb_z)[d] = (uint32_t)(std::clamp(dz[s], 0.0f, 1.0f) * 16777215.0f);
-@@ -703,35 +3270,518 @@ void efb_readback() {
+@@ -703,35 +3287,518 @@ void efb_readback() {
      rb_cv.notify_all();
  }
  
@@ -7169,7 +7184,7 @@ index 80d48fd..d4e2f55 100644
 +        GLsync f = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
 +        glClientWaitSync(f, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
 +        glDeleteSync(f);
-     }
++    }
 +    auto t1 = Clock::now();
 +    if (total) {
 +        if (const uint8_t* px = static_cast<const uint8_t*>(glMapNamedBufferRange(buf, 0, (GLsizeiptr)total, GL_MAP_READ_BIT))) {
@@ -7184,7 +7199,7 @@ index 80d48fd..d4e2f55 100644
 +            }
 +            glUnmapNamedBuffer(buf);
 +        }
-+    }
+     }
 +    static double wait_ms = 0, copy_ms = 0;
 +    static unsigned trips = 0, copies_n = 0;
 +    static Clock::time_point last;
@@ -7648,7 +7663,7 @@ index 80d48fd..d4e2f55 100644
              xf_lo = std::min<uint32_t>(xf_lo, a);
              xf_hi = std::max<uint32_t>(xf_hi, a + n);
              break;
-@@ -739,34 +3789,736 @@ void exec(const std::vector<uint8_t>& data) {
+@@ -739,34 +3806,736 @@ void exec(const std::vector<uint8_t>& data) {
          case VC_DRAW: {
              uint8_t prim = rd<uint8_t>(p), fl = rd<uint8_t>(p);
              uint32_t pieces = rd<uint32_t>(p);
@@ -8339,7 +8354,7 @@ index 80d48fd..d4e2f55 100644
 +            g.since = step > 0 ? 0 : 1 << 20;
 +        }
 +        g.calm = 0;
-+    }
+     }
 +    if (static int same = 0; S_most > S_least) {                     // (20 s at one: worth keeping)
 +        static float was = 0;
 +        same = S == was ? same + 1 : 0;
@@ -8370,7 +8385,7 @@ index 80d48fd..d4e2f55 100644
 +            if (aff_inv(views_cur[k].data(), c))
 +                rt_log("camlog f%lu view %zu/%zu eye %.3f %.3f %.3f fwd %.4f %.4f %.4f prj %zu sy %.4f cut %d behind %d", (unsigned long)cnt.frames, k, views_cur.size(),
 +                       c[3], c[7], c[11], -c[2], -c[6], -c[10], prjs_cur.size(), f32(prjs_cur[std::min(k, prjs_cur.size() - 1)][2]), (int)cut, (int)behind);
-     }
++    }
 +    prjs_prev.swap(prjs_cur);
 +    prjs_cur.clear();
 +    views_prev.swap(views_cur);
@@ -8394,7 +8409,7 @@ index 80d48fd..d4e2f55 100644
  }
  
  // ---- presenting -----------------------------------------------------------------------------------
-@@ -862,6 +4614,7 @@ constexpr uint32_t kStick = 1u << 16;               // L up, down, left, right,
+@@ -862,6 +4631,7 @@ constexpr uint32_t kStick = 1u << 16;               // L up, down, left, right,
  std::vector<Binding> bindings;
  int keys_input = INPUT_MODE_AUTO;                        // the key file's Input
  bool face_by_label = false;                         // the key file's Face Buttons = Label
@@ -8402,7 +8417,7 @@ index 80d48fd..d4e2f55 100644
  float dead_zone = 0.15f;                            // the key file's Dead Zone: of the sticks' travel, radial
  
  const char* DEFAULT_KEYS =
-@@ -890,7 +4643,8 @@ const char* DEFAULT_KEYS =
+@@ -890,7 +4660,8 @@ const char* DEFAULT_KEYS =
      "# wiiboot --input says the same).\n"
      "# The pad: its triggers are ZL and ZR, its shoulders L and R, Start +, Back -, its guide button Home.\n"
      "# Face Buttons = Position: the right one is A, the bottom one B, the top one X, the left one Y (the\n"
@@ -8412,7 +8427,7 @@ index 80d48fd..d4e2f55 100644
      "# Dead Zone: how far the pad's sticks move before they count, of their travel.\n"
      "Input        = Auto\n"
      "Face Buttons = Position\n"
-@@ -978,9 +4732,10 @@ bool parse_keys(const std::string& text, const std::string& path, bool remote, b
+@@ -978,9 +4749,10 @@ bool parse_keys(const std::string& text, const std::string& path, bool remote, b
                  continue;
              }
              if (SDL_strcasecmp(lhs.c_str(), "Face Buttons") == 0) {
@@ -8426,7 +8441,7 @@ index 80d48fd..d4e2f55 100644
                  continue;
              }
              if (SDL_strcasecmp(lhs.c_str(), "Dead Zone") == 0) {
-@@ -1089,24 +4844,65 @@ void stick(SDL_Gamepad* g, SDL_GamepadAxis ax, SDL_GamepadAxis ay, float& x, flo
+@@ -1089,24 +4861,65 @@ void stick(SDL_Gamepad* g, SDL_GamepadAxis ax, SDL_GamepadAxis ay, float& x, flo
      y *= k;
  }
  
@@ -8459,7 +8474,7 @@ index 80d48fd..d4e2f55 100644
 +        Chord& c = chords[k];
 +        if (c.b.empty()) continue;
 +        const bool all = std::all_of(c.b.begin(), c.b.end(), [&](int b) { return pad_down(g, b); });
-+        if (all && !c.down) state_ask(k ? StateAsk::Load : StateAsk::Save);
++        if (all && !c.down && g_menu < 0) state_ask(k ? StateAsk::Load : StateAsk::Save);
 +        c.down = all;
 +        c.spent = all || (c.spent && std::any_of(c.b.begin(), c.b.end(), [&](int b) { return pad_down(g, b); }));
 +        if (c.b.size() == 1 || c.spent) hide.insert(hide.end(), c.b.begin(), c.b.end());
@@ -8494,7 +8509,7 @@ index 80d48fd..d4e2f55 100644
          if (face_by_label) switch (SDL_GetGamepadButtonLabel(g, f.b)) {
              case SDL_GAMEPAD_BUTTON_LABEL_A: case SDL_GAMEPAD_BUTTON_LABEL_CROSS: bit = CL_A; break;
              case SDL_GAMEPAD_BUTTON_LABEL_B: case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE: bit = CL_B; break;
-@@ -1118,10 +4914,15 @@ ClassicState classic_from_pad(SDL_Gamepad* g) {
+@@ -1118,10 +4931,15 @@ ClassicState classic_from_pad(SDL_Gamepad* g) {
      }
      // the triggers are ZL and ZR (the Classic Controller Pro's place for
      // them); L and R, digital on the Pro, report their analog value full
@@ -8512,7 +8527,76 @@ index 80d48fd..d4e2f55 100644
      stick(g, SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, s.lx, s.ly);
      stick(g, SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY, s.rx, s.ry);
      return s;
-@@ -1220,16 +5021,40 @@ void update_pad() {
+@@ -1156,6 +4974,68 @@ void update_rumble() {
+     }
+ }
+ 
++// The exit menu steered (update_pad): while it is open, the pads, the keys of the Classic Controller and the
++// mouse are its, and the game is given nothing; after it closes, nothing either until every button and stick
++// that was held has been let go (the press that closed it would go on into the game).
++void menu_steer(ClassicState* c, PadState& p, float mx, float my, SDL_MouseButtonFlags mb) {
++    static bool swallow = false, clicked = false, back_clicked = false;
++    static uint32_t was = 0;
++    static float last_mx = -1, last_my = -1;
++    constexpr uint32_t kUp = 1u << 20, kDown = 1u << 21, kLeft = 1u << 22, kRight = 1u << 23;
++    uint32_t b = 0;
++    for (int i = 0; i < 4; ++i) {
++        b |= c[i].buttons;
++        if (c[i].ly > 0.5f) b |= kUp;
++        if (c[i].ly < -0.5f) b |= kDown;
++        if (c[i].lx < -0.5f) b |= kLeft;
++        if (c[i].lx > 0.5f) b |= kRight;
++    }
++    // (a click from the window's events: a quick one comes and goes between two looks at the buttons)
++    const int clicked_now = g_menu_click;
++    g_menu_click = 0;
++    const bool click = (mb & SDL_BUTTON_LMASK) != 0, back_click = (mb & SDL_BUTTON_RMASK) != 0;
++    const int open = g_menu.load();
++    auto hush = [&] {
++        for (int i = 0; i < 4; ++i) { const bool on = c[i].connected; c[i] = ClassicState{}; c[i].connected = on; }
++        p.buttons = 0; p.shake = false; p.sx = p.sy = 0;
++    };
++    if (open < 0) {
++        if (swallow) {
++            const bool still = b || click || back_click;
++            if (still) hush(); else { swallow = false; rt_log("video: the exit menu: the buttons let go, the game has them again"); }
++        }
++        was = b; clicked = click; back_clicked = back_click; last_mx = mx; last_my = my;
++        return;
++    }
++    hush();
++    swallow = true;
++    const uint32_t pressed = b & ~was;
++    was = b;
++    int choice = open;
++    if (pressed & (CL_UP | CL_LEFT | kUp | kLeft)) choice = 0;
++    if (pressed & (CL_DOWN | CL_RIGHT | kDown | kRight)) choice = 1;
++    // the mouse: over a choice lights it, a click there takes it; the right button closes
++    float k = SDL_GetWindowPixelDensity(win);
++    if (k <= 0) k = 1;
++    int over = -1;
++    for (int i = 0; i < 2; ++i) {
++        const float x = mx * k - (float)g_menu_box[i][0], y = my * k - (float)g_menu_box[i][1];
++        if (x >= 0 && y >= 0 && x < (float)g_menu_box[i][2] && y < (float)g_menu_box[i][3]) over = i;
++    }
++    if (over >= 0 && (mx != last_mx || my != last_my)) choice = over;
++    last_mx = mx; last_my = my;
++    bool take = (pressed & CL_A) != 0;
++    if (((click && !clicked) || clicked_now == 1) && over >= 0) { choice = over; take = true; }
++    clicked = click;
++    const bool back = (back_click && !back_clicked) || clicked_now == 3;
++    back_clicked = back_click;
++    if (choice != open) g_menu = choice;
++    if (take && choice == 1) {
++        rt_log("video: the exit menu: Exit Game");
++        g_menu_leave = true;
++    } else if (take || (pressed & CL_B) || back) menu_open(false);
++}
++
+ void update_pad() {
+     const bool* ks = SDL_GetKeyboardState(nullptr);
+     PadState p;
+@@ -1220,16 +5100,40 @@ void update_pad() {
          hidden = p.pointer;
          if (hidden) SDL_HideCursor(); else SDL_ShowCursor();
      }
@@ -8557,7 +8641,7 @@ index 80d48fd..d4e2f55 100644
          for (const char* q = script; *q;) {
              char* e;
              double at = std::strtod(q, &e);
-@@ -1239,8 +5064,26 @@ void update_pad() {
+@@ -1239,8 +5143,26 @@ void update_pad() {
                  float x = std::strtof(q + 1, &e), y = std::strtof(e + 1, &e);
                  if (t >= at) { sx = x; sy = y; spointer = true; }
                  q = e;
@@ -8584,7 +8668,7 @@ index 80d48fd..d4e2f55 100644
                      static const char names[] = "AB12+-HUDLR";
                      static const uint32_t bits[] = {0x0800, 0x0400, 0x0200, 0x0100, 0x0010, 0x1000,
                                                      0x8000, 0x0008, 0x0004, 0x0001, 0x0002};
-@@ -1251,6 +5094,7 @@ void update_pad() {
+@@ -1251,6 +5173,7 @@ void update_pad() {
              }
              while (*q == ' ') ++q;
          }
@@ -8592,7 +8676,7 @@ index 80d48fd..d4e2f55 100644
          if (spointer && !p.pointer) { p.x = sx; p.y = sy; p.pointer = true; }
      }
      p.buttons |= scripted;
-@@ -1265,6 +5109,7 @@ void update_pad() {
+@@ -1265,6 +5188,7 @@ void update_pad() {
                                                    {0x0008, CL_UP}, {0x0004, CL_DOWN}, {0x0001, CL_LEFT}, {0x0002, CL_RIGHT}};
          for (auto& m : from_remote)
              if (scripted & m[0]) cl |= m[1];
@@ -8600,7 +8684,7 @@ index 80d48fd..d4e2f55 100644
          ClassicState& k = c[0];
          k.connected = true;
          k.buttons = cl & 0xFFFF;
-@@ -1275,46 +5120,498 @@ void update_pad() {
+@@ -1275,46 +5199,568 @@ void update_pad() {
          k.ry = dir(4) - dir(5);
          if (k.lx && k.ly) { k.lx *= 0.7071f; k.ly *= 0.7071f; }
          if (k.rx && k.ry) { k.rx *= 0.7071f; k.ry *= 0.7071f; }
@@ -8620,6 +8704,7 @@ index 80d48fd..d4e2f55 100644
 +        if (home && !home_was) g_home_req = true;
 +        home_was = home;
 +    }
++    if (g_menu_painter) menu_steer(c, p, mx, my, mb);
      std::lock_guard<std::mutex> lk(pad_mx);
      pad = p;
      for (int i = 0; i < 4; ++i) classic[i] = c[i];
@@ -8775,6 +8860,73 @@ index 80d48fd..d4e2f55 100644
 +    glBindTextureUnit(0, tex);
 +    glBindVertexArray(quad);
 +    glDrawArrays(GL_TRIANGLES, 0, 3);
++    glDisable(GL_BLEND);
++    if (renderers) glBindVertexArray(vao);           // (its context draws the game too, and expects its own)
++}
++
++// The exit menu (video.h) over the picture: the game darkened behind it, the painter's picture in the
++// middle, both fading in as it opens (and out as it closes, while the game goes on).
++void draw_menu(int ww, int wh, GLuint to, bool renderers) {
++    if (!g_menu_painter || ww <= 0 || wh <= 0) return;
++    static GLuint prog = 0, dim = 0, tex = 0, quad = 0;
++    static GLint at = -1, dim_a = -1;
++    static MenuPicture pic;
++    static int painted = -2, painted_w = 0, painted_h = 0, lit = 0;
++    const int choice = g_menu.load();
++    const double since = (double)(menu_now() - g_menu_moment.load()) / 1e9;
++    const float a = choice >= 0 ? (float)std::min(1.0, since / 0.2) : (float)std::max(0.0, 1 - since / 0.15);
++    if (a <= 0) return;
++    if (choice >= 0) lit = choice;
++    if (!prog) {
++        prog = link(FULLSCREEN_VS, "#version 450 core\nlayout(binding = 0) uniform sampler2D t; uniform vec4 u_at; out vec4 c;\n"
++                                   "void main() { ivec2 p = ivec2(gl_FragCoord.xy - u_at.xy); p.y = int(u_at.z) - 1 - p.y; c = texelFetch(t, p, 0) * u_at.w; }\n");
++        dim = link(FULLSCREEN_VS, "#version 450 core\nuniform vec4 u_a; out vec4 c;\nvoid main() { c = vec4(0.0, 0.0, 0.0, u_a.x); }\n");
++        at = glGetUniformLocation(prog, "u_at");
++        dim_a = glGetUniformLocation(dim, "u_a");
++        glCreateVertexArrays(1, &quad);
++    }
++    if (lit != painted || painted_w != ww || painted_h != wh) {
++        pic = MenuPicture{};
++        g_menu_painter(lit, ww, wh, pic);
++        painted = lit; painted_w = ww; painted_h = wh;
++        if (tex) glDeleteTextures(1, &tex);
++        tex = 0;
++        if (pic.w > 0 && pic.h > 0 && pic.w <= ww && pic.h <= wh && pic.rgba.size() == (size_t)pic.w * pic.h * 4) {
++            glCreateTextures(GL_TEXTURE_2D, 1, &tex);
++            glTextureStorage2D(tex, 1, GL_RGBA8, pic.w, pic.h);
++            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
++            glTextureSubImage2D(tex, 0, 0, 0, pic.w, pic.h, GL_RGBA, GL_UNSIGNED_BYTE, pic.rgba.data());
++        }
++    }
++    glBindFramebuffer(GL_FRAMEBUFFER, to);
++    glDisable(GL_SCISSOR_TEST);
++    glDisable(GL_DEPTH_TEST);
++    glDisable(GL_CULL_FACE);
++    glColorMask(1, 1, 1, 1);
++    glEnable(GL_BLEND);
++    glBlendEquation(GL_FUNC_ADD);
++    glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
++    glBindVertexArray(quad);
++    glViewport(0, 0, ww, wh);
++    glUseProgram(dim);
++    glProgramUniform4f(dim, dim_a, 0.4f * a, 0, 0, 0);
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++    if (tex) {
++        // (rising a little into its place as it opens)
++        const float rise = choice >= 0 ? (1 - a) * (1 - a) : 0.0f;
++        const int x = (ww - pic.w) / 2, y = (wh - pic.h) / 2 - (int)std::lround(rise * wh * 0.02f);
++        glViewport(x, y, pic.w, pic.h);
++        glUseProgram(prog);
++        glProgramUniform4f(prog, at, (float)x, (float)y, (float)pic.h, a);
++        glBindSampler(0, 0);
++        glBindTextureUnit(0, tex);
++        glDrawArrays(GL_TRIANGLES, 0, 3);
++        const int top = wh - (wh - pic.h) / 2 - pic.h;
++        for (int i = 0; i < 2; ++i) {
++            g_menu_box[i][0] = x + pic.at[i][0]; g_menu_box[i][1] = top + pic.at[i][1];
++            g_menu_box[i][2] = pic.at[i][2]; g_menu_box[i][3] = pic.at[i][3];
++        }
++    }
 +    glDisable(GL_BLEND);
 +    if (renderers) glBindVertexArray(vao);           // (its context draws the game too, and expects its own)
 +}
@@ -8959,6 +9111,7 @@ index 80d48fd..d4e2f55 100644
 +                write_png(std::string(opt.dump_dir) + name, ww, wh, flip.data());
 +            }
 +        }
++        draw_menu(ww, wh, to, false);
 +        show_message(ww, wh, to, false);
 +        tell_when_bright(ww, wh);
 +        hdr.end();
@@ -9100,6 +9253,7 @@ index 80d48fd..d4e2f55 100644
 +        std::snprintf(name, sizeof name, "/frame_%06llu_%06llu.png", (unsigned long long)cnt.presents, (unsigned long long)cnt.frames);
          write_png(std::string(opt.dump_dir) + name, ww, wh, flip.data());
      }
++    draw_menu(ww, wh, to, true);
 +    show_message(ww, wh, to, true);
 +    tell_when_bright(ww, wh);
 +    hdr.end();
@@ -9107,7 +9261,7 @@ index 80d48fd..d4e2f55 100644
      SDL_GL_SwapWindow(win);
  }
  
-@@ -1325,9 +5622,9 @@ void setup() {
+@@ -1325,9 +5771,9 @@ void setup() {
      glPixelStorei(GL_PACK_ALIGNMENT, 1);
  
      glCreateTextures(GL_TEXTURE_2D, 1, &efb_col);
@@ -9119,7 +9273,7 @@ index 80d48fd..d4e2f55 100644
      for (GLuint t : {efb_col, efb_dep}) {
          glTextureParameteri(t, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
          glTextureParameteri(t, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-@@ -1337,6 +5634,23 @@ void setup() {
+@@ -1337,6 +5783,23 @@ void setup() {
      glNamedFramebufferTexture(efb_fbo, GL_DEPTH_ATTACHMENT, efb_dep, 0);
      if (glCheckNamedFramebufferStatus(efb_fbo, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
          rt_die("video: the EFB framebuffer is incomplete");
@@ -9143,7 +9297,7 @@ index 80d48fd..d4e2f55 100644
      glCreateFramebuffers(1, &copy_fbo);
      glBindFramebuffer(GL_FRAMEBUFFER, efb_fbo);
      glClearColor(0, 0, 0, 1);
-@@ -1345,18 +5659,24 @@ void setup() {
+@@ -1345,18 +5808,24 @@ void setup() {
  
      glCreateBuffers(1, &vbo);
      const GLbitfield map = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
@@ -9171,7 +9325,7 @@ index 80d48fd..d4e2f55 100644
      struct A { GLuint loc; int n; GLenum type; bool norm, integer; size_t off; };
      const A attrs[] = {{0, 3, GL_FLOAT, false, false, offsetof(GVtx, pos)},
                         {1, 3, GL_FLOAT, false, false, offsetof(GVtx, nrm)},
-@@ -1379,25 +5699,47 @@ void setup() {
+@@ -1379,25 +5848,47 @@ void setup() {
      }
      glBindVertexArray(vao);
  
@@ -9227,7 +9381,7 @@ index 80d48fd..d4e2f55 100644
  
  VideoPerf g_vperf;
  bool g_vperf_on = std::getenv("WIIKIT_PERF") != nullptr;
-@@ -1412,7 +5754,7 @@ bool video_submit(std::vector<uint8_t>& rec, int frames, int wait_ms) {
+@@ -1412,7 +5903,7 @@ bool video_submit(std::vector<uint8_t>& rec, int frames, int wait_ms) {
      bool ok = true;
      if (wait_ms < 0) q_space.wait(lk, room);
      else ok = q_space.wait_for(lk, std::chrono::milliseconds(wait_ms), room);
@@ -9236,7 +9390,7 @@ index 80d48fd..d4e2f55 100644
      if (!ok) return false;
      q.push_back(Chunk{std::move(rec), frames});
      q_frames += frames;
-@@ -1454,15 +5796,19 @@ bool video_efb_read(std::vector<uint32_t>& argb, std::vector<uint32_t>& z) {
+@@ -1454,15 +5945,19 @@ bool video_efb_read(std::vector<uint32_t>& argb, std::vector<uint32_t>& z) {
  }
  
  bool video_copy_read(uint32_t addr, int w, int h, std::vector<uint8_t>& rgba) {
@@ -9260,7 +9414,15 @@ index 80d48fd..d4e2f55 100644
      }
      if (wake) SDL_SignalSemaphore(wake);
      while (!rb_ready) {                              // taking interrupts meanwhile, as video_efb_read
-@@ -1504,6 +5850,99 @@ void video_retrace() {
+@@ -1482,6 +5977,7 @@ std::atomic<bool> want_relative{false};
+ std::mutex motion_mx;
+ float motion_x = 0, motion_y = 0;
+ void video_set_relative_mouse(bool on) { want_relative = on; }
++void video_set_menu_painter(MenuPainter p) { g_menu_painter = p; }
+ void video_take_mouse_motion(float& dx, float& dy) {
+     std::lock_guard<std::mutex> lk(motion_mx);
+     dx = motion_x; dy = motion_y;
+@@ -1504,6 +6000,99 @@ void video_retrace() {
      if (wake) SDL_SignalSemaphore(wake);
  }
  
@@ -9360,7 +9522,7 @@ index 80d48fd..d4e2f55 100644
  // ---- the window --------------------------------------------------------------------------------
  void video_run(const char* title) {
      if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) rt_die("video: SDL_Init: %s", SDL_GetError());
-@@ -1519,13 +5958,44 @@ void video_run(const char* title) {
+@@ -1519,13 +6108,44 @@ void video_run(const char* title) {
      int w0 = opt.window_w ? opt.window_w : (opt.widescreen ? 1280 : 960), h0 = opt.window_h ? opt.window_h : 720;
      SDL_WindowFlags wflags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
      if (opt.fullscreen) wflags |= SDL_WINDOW_FULLSCREEN;
@@ -9406,7 +9568,7 @@ index 80d48fd..d4e2f55 100644
      rt_log("video: %s, %s", (const char*)glGetString(GL_RENDERER), (const char*)glGetString(GL_VERSION));
      if (debug) {
          glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
-@@ -1540,15 +6010,44 @@ void video_run(const char* title) {
+@@ -1540,21 +6160,52 @@ void video_run(const char* title) {
          SDL_GetWindowSizeInPixels(win, &ww, &wh);
          float aspect = opt.widescreen ? 16.0f / 9 : 4.0f / 3;
          float sh = std::min((float)wh, (float)ww / aspect);
@@ -9454,7 +9616,15 @@ index 80d48fd..d4e2f55 100644
      for (;;) {
          SDL_Event e;
          bool quit = false;
-@@ -1562,6 +6061,20 @@ void video_run(const char* title) {
+         while (SDL_PollEvent(&e)) {
+             if (e.type == SDL_EVENT_QUIT) quit = true;
+             if (e.type == SDL_EVENT_GAMEPAD_ADDED) pad_added(e.gdevice.which);
++            if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && g_menu >= 0 && (e.button.button == SDL_BUTTON_LEFT || e.button.button == SDL_BUTTON_RIGHT))
++                g_menu_click = e.button.button == SDL_BUTTON_LEFT ? 1 : 3;
+             if (e.type == SDL_EVENT_GAMEPAD_REMOVED) pad_removed(e.gdevice.which);
+             // F11 or Alt+Enter: fullscreen and back
+             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat &&
+@@ -1562,13 +6213,48 @@ void video_run(const char* title) {
                   ((e.key.scancode == SDL_SCANCODE_RETURN || e.key.scancode == SDL_SCANCODE_KP_ENTER) &&
                    (e.key.mod & SDL_KMOD_ALT))))
                  SDL_SetWindowFullscreen(win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN));
@@ -9464,8 +9634,9 @@ index 80d48fd..d4e2f55 100644
 +                rt_log("video: F9 pressed, snapshot from frame %ld", (long)cnt.frames + 60);
 +            }
 +            // F5: a save state; F8: back to it; Shift+F8: to the one before it (state.cpp)
-+            if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.scancode == SDL_SCANCODE_F5) state_ask(StateAsk::Save);
-+            if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.scancode == SDL_SCANCODE_F8)
++            // (not while the exit menu holds the game)
++            if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.scancode == SDL_SCANCODE_F5 && g_menu < 0) state_ask(StateAsk::Save);
++            if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.scancode == SDL_SCANCODE_F8 && g_menu < 0)
 +                state_ask(e.key.mod & SDL_KMOD_SHIFT ? StateAsk::LoadBefore : StateAsk::Load);
 +            // F10: the frame rate in the title bar, on or off
 +            if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F10 && !e.key.repeat) {
@@ -9475,14 +9646,17 @@ index 80d48fd..d4e2f55 100644
              // F12: the next frame's GX commands to a file (debugging, as WIIKIT_GXTRACE)
              if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F12 && !e.key.repeat)
                  gx_trace_next_frame();
-@@ -1579,13 +6092,48 @@ void video_run(const char* title) {
-                 if (SDL_ShowMessageBox(&box, &choice) && choice == 1) quit = true;
-             }
-         }
-+        // Home: the same pause box as Esc (the Wii's Home Button menu is never opened)
-+        if (g_home_req.exchange(false)) {
-+            if (std::getenv("WIIKIT_NO_DIALOGS")) rt_log("video: Home pressed: the pause box (left out, WIIKIT_NO_DIALOGS)");
-+            else {
+-            // Esc: the port's menu in place of the Wii's Home Button menu.
+-            // While it is open the renderer stops, and the game with it as
+-            // soon as its FIFO record queue is full.
+-            if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_ESCAPE && !e.key.repeat) {
++            // Esc: the port's menu in place of the Wii's Home Button menu: the exit menu where the port paints
++            // one (opened, or closed again), else the system's pause box. While either is open the renderer
++            // stops, and the game with it as soon as its FIFO record queue is full.
++            if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_ESCAPE && !e.key.repeat && g_menu_painter) {
++                SDL_SetWindowRelativeMouseMode(win, false);
++                menu_open(g_menu < 0);
++            } else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_ESCAPE && !e.key.repeat) {
 +                const SDL_MessageBoxButtonData buttons[] = {
 +                    {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Resume"},
 +                    {0, 1, "Quit"}};
@@ -9493,6 +9667,21 @@ index 80d48fd..d4e2f55 100644
 +                if (SDL_ShowMessageBox(&box, &choice) && choice == 1) quit = true;
 +            }
 +        }
++        // Home: the same as Esc (the Wii's Home Button menu is never opened)
++        if (g_home_req.exchange(false)) {
++            if (g_menu_painter) {
++                SDL_SetWindowRelativeMouseMode(win, false);
++                menu_open(g_menu < 0);
++            } else if (std::getenv("WIIKIT_NO_DIALOGS")) rt_log("video: Home pressed: the pause box (left out, WIIKIT_NO_DIALOGS)");
++            else {
+                 const SDL_MessageBoxButtonData buttons[] = {
+                     {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Resume"},
+                     {0, 1, "Quit"}};
+@@ -1579,20 +6265,42 @@ void video_run(const char* title) {
+                 if (SDL_ShowMessageBox(&box, &choice) && choice == 1) quit = true;
+             }
+         }
++        if (g_menu_leave.load()) quit = true;
          auto now = Clock::now();
          if (opt.quit_after > 0 && std::chrono::duration<double>(now - t0).count() > opt.quit_after) quit = true;
          if (quit) {
@@ -9524,7 +9713,15 @@ index 80d48fd..d4e2f55 100644
              gx_report();
              std::fflush(stdout);
              std::_Exit(0);
-@@ -1604,16 +6152,63 @@ void video_run(const char* title) {
+         }
+         update_pad();
+         {
+-            bool rel = want_relative && (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS);
++            bool rel = want_relative && g_menu < 0 && (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS);
+             if (rel != SDL_GetWindowRelativeMouseMode(win)) SDL_SetWindowRelativeMouseMode(win, rel);
+             float dx = 0, dy = 0;
+             SDL_GetRelativeMouseState(&dx, &dy);
+@@ -1604,21 +6312,69 @@ void video_run(const char* title) {
          if (now - t_title >= std::chrono::seconds(1)) {
              double s = std::chrono::duration<double>(now - t_title).count();
              char buf[256];
@@ -9594,7 +9791,14 @@ index 80d48fd..d4e2f55 100644
              frames_then = cnt.frames;
              t_title = now;
          }
-@@ -1626,28 +6221,79 @@ void video_run(const char* title) {
+         bool busy = false;
+-        for (int k = 0; k < 16; ++k) {
++        // the exit menu open: the game's frames wait (and the game, once their queue is full)
++        for (int k = 0; k < 16 && g_menu < 0; ++k) {
+             Chunk c;
+             {
+                 std::lock_guard<std::mutex> lk(qmx);
+@@ -1626,28 +6382,83 @@ void video_run(const char* title) {
                  c = std::move(q.front());
                  q.pop_front();
              }
@@ -9665,6 +9869,10 @@ index 80d48fd..d4e2f55 100644
 +            if (due && g_dd_pending.load() > 0 && since < 50) due = false;
 +            if (!due && showq.empty() && r != seen && since > 100) due = true;   // nothing new for a while: keep the window alive
 +        }
++        if (!pres_on && !due && g_menu_painter) {                 // the exit menu open or fading: shown at 60 a second
++            const double since = std::chrono::duration<double, std::milli>(Clock::now() - last_shown).count();
++            due = since >= 16.6 && (g_menu >= 0 || menu_now() - g_menu_moment.load() < 200000000);
++        }
 +        if (due) {
              seen = r;
              auto tp = Clock::now();
@@ -9683,7 +9891,7 @@ index 80d48fd..d4e2f55 100644
      }
  }
 diff --git a/runtime/video.h b/runtime/video.h
-index ecfb499..870e9d3 100644
+index ecfb499..9344872 100644
 --- a/runtime/video.h
 +++ b/runtime/video.h
 @@ -15,15 +15,22 @@
@@ -9765,7 +9973,22 @@ index ecfb499..870e9d3 100644
      int input = -1;                          // channel 1's sources, INPUT_MODE_* (windows.h has INPUT_*); -1: the key file's
  };
  enum { INPUT_MODE_AUTO, INPUT_MODE_PAD, INPUT_MODE_KEYBOARD };
-@@ -103,14 +138,25 @@ void video_take_mouse_motion(float& dx, float& dy);
+@@ -98,19 +133,40 @@ void video_set_rumble(int chan, bool on);
+ void video_set_relative_mouse(bool on);
+ void video_take_mouse_motion(float& dx, float& dy);
+ 
++// The exit menu (Home on a pad or the keyboard, Esc): the port's layer paints it, wiikit opens it, steers it
++// with the pads, keys and mouse, and holds the game while it is open. Without a painter Home and Esc
++// open the system's pause box as before.
++// The painter draws the menu for a window that size with line `choice` lit: w x h pixels, RGBA, top row first,
++// colours times their alpha. Its two choices, 0 to play on and 1 to leave the game, take up the boxes
++// at[i] = {x, y, w, h} in those pixels (for the mouse).
++struct MenuPicture { int w = 0, h = 0; std::vector<uint8_t> rgba; int at[2][4] = {}; };
++using MenuPainter = void (*)(int choice, int window_w, int window_h, MenuPicture& out);
++void video_set_menu_painter(MenuPainter p);
++
+ // WIIKIT_PERF=1: where a frame's time goes, reported every second by the
+ // renderer. Nanoseconds, summed since the last report.
  struct VideoPerf {
      std::atomic<uint64_t> vtx{0};       // guest side: decoding vertices
      std::atomic<uint64_t> tex{0};       // guest side: decoding textures
