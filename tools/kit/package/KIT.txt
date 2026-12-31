@@ -16,3 +16,5 @@ SDL 3.2.24           SDL3-LICENSE.txt, https://libsdl.org
 
 fonts/font_western.bin, font_japanese.bin    Dolphin's free boot fonts, made from Droid Sans (Google, Apache License 2.0)
 fonts/dsp_coef.bin   Dolphin's free resampling table (Dolphin Emulator, GPL-2.0 or later), https://dolphin-emu.org
+Fonts inside the programs: Cormorant SC and Jura (the launcher, the game's messages), Questrial and Noto Sans JP
+                     (the game's exit menu), SIL Open Font License 1.1 (*-OFL.txt)

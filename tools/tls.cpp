@@ -8,6 +8,7 @@
 #include "video.h"
 #include "icons.h"
 void notice_paint(const std::string& text, int window_h, int& w, int& h, std::vector<uint8_t>& rgba);   // notice.cpp
+void exitmenu_paint(int choice, int ww, int wh, MenuPicture& out, int language, const char* icons);     // exitmenu.cpp
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -1098,6 +1099,8 @@ void install() {
     if (const char* e = std::getenv("TLS_STATES"); e && *e) state_set_folder(e);
     state_set_port(1, port_state);
     state_set_painter(notice_paint);
+    // Home and Esc: the exit menu, steered with the pad (the Wii's HOME menu needs its pointer)
+    video_set_menu_painter([](int choice, int ww, int wh, MenuPicture& out) { exitmenu_paint(choice, ww, wh, out, language(), icons_env); });
     o_dvd_read = ppc_hook("DVDReadAsync", dvd_read);
     o_disc_turn = ppc_hook("DiscWait_Turn", disc_turn);
     o_disc_done = ppc_hook("DiscRead_Done", disc_done);

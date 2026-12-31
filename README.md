@@ -134,7 +134,7 @@ Pictures smaller than the screen go through AMD's FidelityFX Super Resolution 1
 HD textures: the port reads texture packs in Dolphin's layout (`docs/60fps.md`, build 65). The launcher credits
 **Matrix2525**, who made "The Last Story HD GUI+ Texture Pack", which it was written for. The pack is not in this repository.
 
-The launcher (`setup/`) uses the fonts Cormorant SC and Jura (SIL Open Font License, texts in
-`setup/fonts`), and `stb_truetype.h` and `stb_vorbis.c` by Sean Barrett (public domain). Its music is an original
+The launcher (`setup/`) uses the fonts Cormorant SC and Jura, and the game's exit menu Questrial and Noto Sans JP (all SIL
+Open Font License, texts in `setup/fonts`), and `stb_truetype.h` and `stb_vorbis.c` by Sean Barrett (public domain). Its music is an original
 piece made by `setup/music/make-music.py` with instruments from Versilian Studios'
 [VSCO 2 Community Edition](https://github.com/sgossner/VSCO-2-CE) (CC0).
