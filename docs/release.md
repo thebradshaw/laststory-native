@@ -36,8 +36,18 @@ Never add: a built `wiiboot`, `symbols.tsv`, `recomp_*`, `game/`, `nand/`, `undu
 Before publishing, start SETUP from a fresh copy with a disc image and play the result: on Linux in a bare Ubuntu
 22.04 root, for Windows at least under Wine.
 
-The programs' icon is `art/icon`: in the Windows programs through `icon.rc`, in the Linux package as `icon.png` (its
+The programs' icon is `art/icon`: in the Windows programs through `launcher.rc` and `game.rc` (with `program.manifest` and
+the details Windows shows under Properties), in the Linux package as `icon.png` (its
 menu entry, `add-to-menu.sh`) and `bin/icon.bmp` (the windows). `package.sh linux` needs ImageMagick's `convert` for it.
 
-The version is written in `tools/tls.cpp`, `setup/main.cpp`, `tools/kit/make-kit.sh` and the READMEs in
+The version is written in `tools/tls.cpp`, `setup/main.cpp`, `art/icon/launcher.rc`, `art/icon/game.rc`, `tools/kit/make-kit.sh` and the READMEs in
 `tools/kit/package/`.
+
+## Virus scanners
+
+SETUP's program is shipped as `The Last Story Launcher.exe`, never `SETUP.exe`: Windows treats files named setup or
+install as installers (it asks for administrator rights for them unless a manifest says otherwise), and scanners give
+such names extra weight. Both programs carry a manifest (`asInvoker`) and version details, and are stripped. The rest
+of what scanners dislike stays: the programs are unsigned and new, and the launcher runs a compiler that writes a new
+program. A false alarm is best reported to Microsoft as a software developer
+(https://www.microsoft.com/en-us/wdsi/filesubmission), with the release's zip; signing the programs is the lasting fix.

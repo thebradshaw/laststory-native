@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Puts a release together: tools/kit/package.sh windows|linux OUT_DIR
-# Needs what make-kit.sh needs, and: SETUP_BIN (SETUP's program), TOOLS (nodtool, 7zr, on Linux xdelta3),
+# Needs what make-kit.sh needs, and: SETUP_BIN (SETUP's program, "The Last Story Launcher[.exe]"), TOOLS (nodtool, 7zr, on Linux xdelta3),
 # FONTS (Dolphin's Sys/GC: its free fonts and dsp_coef.bin), SHADERS (a sources2 folder: the renderer's own
 # shader sources, collected while playing), LICENSES (the licence texts named in tools/kit/package/KIT.txt)
 set -euo pipefail
@@ -9,7 +9,8 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 : "${SETUP_BIN:?}" "${TOOLS:?}" "${FONTS:?}" "${SHADERS:?}" "${LICENSES:?}" "${BUILD:?}"
 mkdir -p "$OUT"/{bin,config,fonts,tools,shadercache,licenses}
 "$ROOT/tools/kit/make-kit.sh" "$SYS" "$OUT/kit"
-cp "$SETUP_BIN" "$OUT/"
+# Never named SETUP: Windows takes such a file for an installer, and virus scanners look harder at it
+if [ "$SYS" = windows ]; then cp "$SETUP_BIN" "$OUT/The Last Story Launcher.exe"; else cp "$SETUP_BIN" "$OUT/The Last Story Launcher"; fi
 if [ "$SYS" = windows ]; then
   cp "$BUILD"/SDL3.dll "$OUT/bin/" 2>/dev/null || cp "${SDL3_DLL:?}" "$OUT/bin/"
   cp "$TOOLS"/{nodtool,7zr}.exe "$OUT/tools/"

@@ -19,13 +19,14 @@ On a Steam Deck
 1. Switch to Desktop Mode (Steam button, Power, Switch to Desktop) and copy
    the .tar.gz there. Right-click it, Extract, Extract archive here. It needs
    7 GB free; the internal drive loads faster than a card.
-2. Open the new folder and double-click SETUP. If it asks, choose Execute.
+2. Open the new folder and double-click The Last Story Launcher. If it asks,
+   choose Execute. It opens on SETUP, where you choose your disc and settings.
 3. Choose your disc image (.wbfs, .iso or .rvz). It is checked and unpacked
    into a "game" folder. Do it in Desktop Mode: Game Mode has no window to
    pick a file in.
 4. SETUP then builds the game from it, by itself. That takes some minutes, and
    you only do it once. Keep the Deck plugged in and awake.
-5. Close SETUP, right-click the SETUP file and choose Add to Steam.
+5. Close it, right-click The Last Story Launcher and choose Add to Steam.
 6. Back in Game Mode it is under Non-Steam in your library. In its controller
    settings pick the "Gamepad" layout.
 
@@ -33,8 +34,8 @@ Leave the compatibility tool (Proton) off: this is a Linux program.
 
 On other Linux systems
 ----------------------
-Unpack the .tar.gz and start SETUP. It needs a 64-bit system from 2022 or
-later (glibc 2.35), and a graphics driver with OpenGL 4.5 (Mesa or NVIDIA's).
+Unpack the .tar.gz and start The Last Story Launcher. It needs a 64-bit
+system from 2022 or later (glibc 2.35), and a graphics driver with OpenGL 4.5 (Mesa or NVIDIA's).
 Texture packs in .zip or .rar need bsdtar (package libarchive-tools or
 libarchive); .7z works as it is. ./add-to-menu.sh puts the game in your
 program menu, with its icon.
@@ -143,7 +144,7 @@ All of these are in SETUP, under Settings. They are kept in settings.txt:
 
 If something goes wrong
 -----------------------
-log.txt, next to SETUP, says what the game did, and build-log.txt what the
+log.txt, next to the launcher, says what the game did, and build-log.txt what the
 build did. Please attach them to your report, with what you saw:
 https://github.com/thebradshaw/laststory-native/issues
 For flicker: press both sticks in together while it shows; a "snap" folder

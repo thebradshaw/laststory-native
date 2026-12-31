@@ -11,7 +11,7 @@
 
 <p align="center"><img alt="The title screen: a purple night sky with shooting stars" src="docs/screenshots/title-night-sky.jpg" width="820"></p>
 
-**To play:** download, unzip, run `SETUP`, choose your disc image and press Play. The first time, SETUP unpacks your disc and builds the game from it on your PC, which takes a few minutes (about 5 on a 4-core PC) and needs 7 GB free. After that, Play goes straight to the title screen.
+**To play:** download, unzip, run `The Last Story Launcher` (it opens on SETUP), choose your disc image and press Play. The first time, SETUP unpacks your disc and builds the game from it on your PC, which takes a few minutes (about 5 on a 4-core PC) and needs 7 GB free. After that, Play goes straight to the title screen.
 
 **You need your own copy of the game.** No game code, data, pictures or sound are in this repository or its downloads. Everything comes from your own disc image of the **USA** release (game ID `SLSEXJ`) or the **European** one (`SLSP01`, experimental), as `.wbfs`, `.iso` or `.rvz`. SETUP checks the image before it uses it. Either disc plays in English, French, Spanish, German, Italian or Japanese (*Settings, Extras, Game language*). The Japanese disc (`SLSJ01`) is not supported yet.
 
