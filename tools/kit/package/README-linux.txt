@@ -165,5 +165,7 @@ The Last Story is the intellectual property of its rights holders. This port
 is unofficial and not connected with them.
 The port is free software under the GNU GPL, version 3; its source is at
 https://github.com/thebradshaw/laststory-native
-It is built on pc-thelaststory and wiikit by Samuele Voltan (MIT). What else
+It is built on pc-thelaststory and wiikit by Samuele Voltan (MIT). Smoother
+fast movement and part of the renderer's speed come from JS-linger's Android
+port (GPLv3): https://github.com/JS-linger/last_story_android_port What else
 is in here, by whom and under which licence, is in the "licenses" folder.

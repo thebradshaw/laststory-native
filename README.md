@@ -89,6 +89,10 @@ A native port, built by static recompilation: the game's PowerPC code is transla
 - **[wiikit](https://github.com/vs-sr-dev/wiikit)** (MIT), the game-agnostic Wii toolkit,
   as a submodule at `wiikit/`.
 
+With ideas and code from **[The Last Story Android port](https://github.com/JS-linger/last_story_android_port)** by
+JS-linger (GPLv3, itself built on this port): smoother fast movement, materials used again and joined strips
+(`docs/android-port-ideas.md`).
+
 ## Building
 
 How the release packages are made: `docs/release.md`. To build by hand:

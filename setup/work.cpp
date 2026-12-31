@@ -438,6 +438,7 @@ const std::vector<Setting> kSettings = {
     {"CAMERA", "In-between camera", "Old: as in build 36.", {{"game", "The game's"}, {"old", "Old"}}, 4},
     {"PROJFIX", "Moving floor light", "Old: as in build 29.", {{"new", "New"}, {"old", "Old"}}, 4},
     {"FLASHGUARD", "Hold back flashes", "Leaves out an in-between frame that flashes. Costs smoothness.", {{"0", "Off"}, {"1", "On"}}, 4},
+    {"STRIPS", "Join drawing calls", "Gives the graphics card many short strips of triangles in one go. May help where there is much to draw; the picture stays the same.", {{"0", "Off"}, {"1", "On"}}, 4},
     {"FLASHFIX", "Repair flashes", "Build 45's repair. Dulls bright areas.", {{"0", "Off"}, {"1", "On"}}, 4},
 
     // The Gecko codes posted for the USA disc, made into switches (tools/cheats.py)
@@ -704,6 +705,7 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
     if (is("CAMERA", "old")) set("WIIKIT_NOVIEW", "1");
     if (!is("FLASHGUARD", "1")) set("WIIKIT_FLASHGUARD", "0");
     if (is("FLASHFIX", "1")) set("WIIKIT_FLASHFIX", "1");
+    if (is("STRIPS", "1")) set("WIIKIT_STRIPS", "1");
     if (is("PROFILE", "1")) set("WIIKIT_PROFILE", "1");
     if (is("AIM", "original")) set("TLS_AIM_RAW", "1");
     if (is("ICONS", "xbox")) set("TLS_ICONS", is("CONFIRM", "B") ? "b" : "a");
