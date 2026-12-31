@@ -420,6 +420,7 @@ const std::vector<Setting> kSettings = {
     {"ICONS", "Button pictures", "Which buttons the game's prompts, tutorials and these pages show.", {{"xbox", "Xbox"}, {"playstation", "PlayStation"}, {"original", "Wii"}}, 2},
     {"CROSSBOW", "Crossbow", "Which button fires while aiming. The other one looks closer.", {{"R", "RT fires"}, {"A", "A fires, as on the Wii"}}, 2},
     {"AIM", "Aiming camera", "Smooth eases the camera into and out of aiming.", {{"smooth", "Smooth"}, {"original", "As on the Wii"}}, 2},
+    {"TRACKPAD", "Trackpad camera", "For a Steam Controller: the right trackpad turns the camera as a mouse would, and the left one, pressed, is the D-pad. Off leaves both trackpads alone.", {{"1", "Normal"}, {"0.5", "Slow"}, {"2", "Fast"}, {"0", "Off"}}, 2},
     {"SAVE_PAD", "Save state on the controller", "A save state keeps the game exactly where it is. F5 on the keyboard takes one. For the controller, choose this and hold the buttons you want for it, two or three together.", {{"off", "Off"}}, 2, true},
     {"LOAD_PAD", "Load state on the controller", "Goes back to the last save state, also after closing the game. F8 on the keyboard does it; Shift and F8 go to the one before.", {{"off", "Off"}}, 2, true},
 
@@ -722,6 +723,7 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
 #endif
     if (!is("BLOOM", "100")) set("TLS_BLOOM", s.get("BLOOM"));
     set("TLS_STATES", utf8(fs::path("states")));
+    if (!is("TRACKPAD", "1")) set("WIIKIT_TRACKPAD_SPEED", s.get("TRACKPAD"));
     if (!is("SAVE_PAD", "off")) set("WIIKIT_STATE_SAVE_PAD", s.get("SAVE_PAD"));
     if (!is("LOAD_PAD", "off")) set("WIIKIT_STATE_LOAD_PAD", s.get("LOAD_PAD"));
     set("TLS_COPYRIGHT", s.get("COPYRIGHT"));

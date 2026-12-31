@@ -44,6 +44,7 @@ Needs 64-bit Windows 10 or 11 and a graphics card with OpenGL 4.5. The programs 
 
 - **Xbox pad layout,** translated from the Classic Controller: A confirms and B cancels (or the Wii's layout by position, if you prefer).
 - **Every button picture is an Xbox one:** prompts, texts and the tutorials' films.
+- **Steam Controller (2026):** works without Steam, by its receiver, a cable or Bluetooth, with Xbox button pictures (its buttons are the same). The right trackpad turns the camera like a mouse, the left one pressed is the D-pad, and its back grips can save and load states. Not yet tried on a real one.
 - **Smoother aiming:** the camera eases into and out of aiming. While aiming the crossbow, RB fires and A looks closer.
 
 **Sound and comfort**

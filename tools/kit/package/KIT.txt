@@ -12,7 +12,7 @@ lib/libstdc++.a, libgcc*.a, crtbegin*, crtend*    GCC's runtime, GPL-3.0 with th
 lib/ on Windows      the mingw-w64 runtime and its import libraries (MINGW-W64.txt), https://www.mingw-w64.org
 lib/ on Linux        the GNU C Library 2.35 to link against (LGPL-2.1 or later, GLIBC.txt), unchanged from Ubuntu 22.04:
                      https://launchpad.net/ubuntu/+source/glibc
-SDL 3.2.24           SDL3-LICENSE.txt, https://libsdl.org
+SDL 3.4.22           SDL3-LICENSE.txt, https://libsdl.org
 
 fonts/font_western.bin, font_japanese.bin    Dolphin's free boot fonts, made from Droid Sans (Google, Apache License 2.0)
 fonts/dsp_coef.bin   Dolphin's free resampling table (Dolphin Emulator, GPL-2.0 or later), https://dolphin-emu.org
