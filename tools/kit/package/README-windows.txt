@@ -134,6 +134,15 @@ All of these are in SETUP, under Settings. They are kept in settings.txt:
                  them for you.
   HINTS=repeat   once: a spoken hint that a battle keeps repeating is heard once
                  per battle. repeat: as on the disc.
+  CHEAT_HEALTH=0 The Cheats page, all off by default; 1 switches one on.
+  CHEAT_LIVES=0  HEALTH: the party's health stays full. LIVES: a fallen
+  CHEAT_SKILL=0  member uses up no life. SKILL: the skill gauge fills at once.
+  CHEAT_ARROWS=0 ARROWS: the crossbow never runs out. GOLD: money that comes
+  CHEAT_GOLD=0   in fills the purse to 999,999. SPELLS: spells about four
+  CHEAT_SPELLS=0 times as fast (enemies' may be too).
+  CHEAT_RUN=0    1: the party moves about twice as fast.
+  CHEAT_STEAL=0  1: every attack can steal, as the steal skill does.
+  CHEAT_EXP=1    experience from battles times 2, 4 or 10.
   UNDUB=0        1: Japanese voices, from the undub patch (see above).
   HDTEX=0        (Beta) own: a texture pack you added, see HD textures below.
                  0: the disc's own.
