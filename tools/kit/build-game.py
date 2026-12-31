@@ -101,10 +101,13 @@ def translate(game, src, version):
     seer.start()
     try:
         tool("names.py", dol, os.path.join(game, "files", "LastWorld.sel"), names)
+        resume = os.path.join(TEMP, "tls-resume.txt")          # (American addresses, moved for a European disc)
+        tool("region.py", dol, os.path.join(KIT, "tools", "tls-resume.txt"), resume)
         tool("wiikit.recomp", dol, "--out", src, "--symbols", names, "--hooks", os.path.join(KIT, "tools", "tls-hooks.txt"),
-             "--resume", os.path.join(KIT, "tools", "tls-resume.txt"), module=True)
+             "--resume", resume, module=True)
         tool("speed60.py", dol, src)
         tool("counters60.py", dol, src)
+        tool("cheats.py", dol, src)
     finally:
         stop.set()
         seer.join()

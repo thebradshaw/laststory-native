@@ -1,11 +1,14 @@
 The Last Story - native Linux port, EXPERIMENTAL, version 1.2
 =============================================================
 
-An unofficial port of the Wii game, for the USA disc (SLSEXJ). It is not an
-emulator: SETUP turns the program on your own disc into one for your PC.
+An unofficial port of the Wii game, for the USA disc (SLSEXJ) or the European
+one (SLSP01, experimental). It is not an emulator: SETUP turns the program on
+your own disc into one for your PC.
 
 No game code, pictures, sound or text are in this download. You need your
-own disc image of The Last Story, USA.
+own disc image of The Last Story, USA or Europe. The game can be played in
+English, French, Spanish, German, Italian or Japanese with either (SETUP,
+Settings, Extras, Game language).
 
 The Linux and Steam Deck version is experimental: it gets every change of the
 Windows version and is checked with it, but it has not been played on a real
@@ -16,13 +19,14 @@ On a Steam Deck
 1. Switch to Desktop Mode (Steam button, Power, Switch to Desktop) and copy
    the .tar.gz there. Right-click it, Extract, Extract archive here. It needs
    7 GB free; the internal drive loads faster than a card.
-2. Open the new folder and double-click SETUP. If it asks, choose Execute.
+2. Open the new folder and double-click The Last Story Launcher. If it asks,
+   choose Execute. It opens on SETUP, where you choose your disc and settings.
 3. Choose your disc image (.wbfs, .iso or .rvz). It is checked and unpacked
    into a "game" folder. Do it in Desktop Mode: Game Mode has no window to
    pick a file in.
 4. SETUP then builds the game from it, by itself. That takes some minutes, and
    you only do it once. Keep the Deck plugged in and awake.
-5. Close SETUP, right-click the SETUP file and choose Add to Steam.
+5. Close it, right-click The Last Story Launcher and choose Add to Steam.
 6. Back in Game Mode it is under Non-Steam in your library. In its controller
    settings pick the "Gamepad" layout.
 
@@ -30,8 +34,8 @@ Leave the compatibility tool (Proton) off: this is a Linux program.
 
 On other Linux systems
 ----------------------
-Unpack the .tar.gz and start SETUP. It needs a 64-bit system from 2022 or
-later (glibc 2.35), and a graphics driver with OpenGL 4.5 (Mesa or NVIDIA's).
+Unpack the .tar.gz and start The Last Story Launcher. It needs a 64-bit
+system from 2022 or later (glibc 2.35), and a graphics driver with OpenGL 4.5 (Mesa or NVIDIA's).
 Texture packs in .zip or .rar need bsdtar (package libarchive-tools or
 libarchive); .7z works as it is. ./add-to-menu.sh puts the game in your
 program menu, with its icon.
@@ -134,13 +138,22 @@ All of these are in SETUP, under Settings. They are kept in settings.txt:
                  them for you.
   HINTS=repeat   once: a spoken hint that a battle keeps repeating is heard once
                  per battle. repeat: as on the disc.
+  CHEAT_HEALTH=0 The Cheats page, all off by default; 1 switches one on.
+  CHEAT_LIVES=0  HEALTH: the party's health stays full. LIVES: a fallen
+  CHEAT_SKILL=0  member uses up no life. SKILL: the skill gauge fills at once.
+  CHEAT_ARROWS=0 ARROWS: the crossbow never runs out. GOLD: money that comes
+  CHEAT_GOLD=0   in fills the purse to 999,999. SPELLS: spells about four
+  CHEAT_SPELLS=0 times as fast (enemies' may be too).
+  CHEAT_RUN=0    1: the party moves about twice as fast.
+  CHEAT_STEAL=0  1: every attack can steal, as the steal skill does.
+  CHEAT_EXP=1    experience from battles times 2, 4 or 10.
   UNDUB=0        1: Japanese voices, from the undub patch (see above).
   HDTEX=0        (Beta) own: a texture pack you added, see HD textures below.
                  0: the disc's own.
 
 If something goes wrong
 -----------------------
-log.txt, next to SETUP, says what the game did, and build-log.txt what the
+log.txt, next to the launcher, says what the game did, and build-log.txt what the
 build did. Please attach them to your report, with what you saw:
 https://github.com/thebradshaw/laststory-native/issues
 For flicker: press both sticks in together while it shows; a "snap" folder
@@ -152,5 +165,7 @@ The Last Story is the intellectual property of its rights holders. This port
 is unofficial and not connected with them.
 The port is free software under the GNU GPL, version 3; its source is at
 https://github.com/thebradshaw/laststory-native
-It is built on pc-thelaststory and wiikit by Samuele Voltan (MIT). What else
+It is built on pc-thelaststory and wiikit by Samuele Voltan (MIT). Smoother
+fast movement and part of the renderer's speed come from JS-linger's Android
+port (GPLv3): https://github.com/JS-linger/last_story_android_port What else
 is in here, by whom and under which licence, is in the "licenses" folder.

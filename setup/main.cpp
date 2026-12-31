@@ -486,8 +486,8 @@ std::vector<Item> menu() {
     std::vector<Item> m;
     if (ready()) m.push_back({"Play", "To the title screen", [] { left_at = 0; turn(Leaving); }});
     else if (game_ready()) m.push_back({"Build the game", "From your unpacked disc. A few minutes, once", start_build});
-    else m.push_back({"Choose your disc", "The Last Story, USA", [] { turn(Disc); }});
-    m.push_back({"Settings", "Picture, effects, controls", [] { settings.load(); turn(Options); }});
+    else m.push_back({"Choose your disc", "The Last Story, USA or Europe", [] { turn(Disc); }});
+    m.push_back({"Settings", "Picture, effects, controls, cheats", [] { settings.load(); turn(Options); }});
     if (game_ready()) {
         m.push_back({"Japanese voices", undub_ready() ? (settings.get("UNDUB") == "1" ? "Ready, switched on" : "Ready, switched off") : "Needs the undub patch",
                      [] { if (undub_ready()) { settings.values["UNDUB"] = settings.get("UNDUB") == "1" ? "0" : "1"; settings.save(); } else turn(Undub); }});
@@ -686,9 +686,9 @@ void draw_page() {
         write(Serif, 78, "SETUP", 640, 396, kInk, Mid, 1, 5);
         push(640, 512, "PUSH");
 #ifdef _WIN32
-        write(Sans, 14, "An unofficial PC port. It needs your own USA disc.", 640, 640, kGrey);
+        write(Sans, 14, "An unofficial PC port. It needs your own USA or European disc.", 640, 640, kGrey);
 #else
-        write(Sans, 14, "An unofficial port. It needs your own USA disc. Linux and Steam Deck version: experimental.", 640, 640, kGrey);
+        write(Sans, 14, "An unofficial port. It needs your own USA or European disc. Linux and Steam Deck version: experimental.", 640, 640, kGrey);
 #endif
         write(Sans, 14, hd_ready() ? "HD textures (Beta) by Matrix2525 (The Last Story HD GUI+)" : "HD texture support (Beta) made with The Last Story HD GUI+ by Matrix2525", 640, 664, kGrey);
         spot(0, 0, 1280, 720, 0);
@@ -765,7 +765,7 @@ void draw_page() {
         }
         paragraph(20, d ? "Choose the image of your own The Last Story disc, or drop it on this window."
                         : "Unpack the undub patch v1.2, then choose its folder, or drop it on this window.", 640, 452, 640, 29, kInk);
-        paragraph(15, d ? "USA version, as a .wbfs, .iso or .rvz file. It is unpacked once, into about 5 GB next to this program. Your file is not changed."
+        paragraph(15, d ? "USA or European version, as a .wbfs, .iso or .rvz file. It is unpacked once, into about 5 GB next to this program. Your file is not changed."
                         : "The folder has \"PatchIt!\" and \"data\" in it. This takes about 2.5 GB. English stays one switch away.", 640, 526, 640, 22, kGrey);
         spot(400, 220, 480, 330, 0);
         button("A", "Enter", d ? "Choose file" : "Choose folder", hx, hy, Yes);
@@ -796,7 +796,7 @@ void draw_page() {
         const float was = page;
         page *= ease(tab_turning > 0 ? tab_turning : 1 + tab_turning);
         const auto r = rows();
-        const float step = 58, y0 = 214;
+        const float y0 = 214, step = r.size() > 7 ? 348.0f / (float)(r.size() - 1) : 58;     // (more than 7 rows: closer together)
         static Rate rate;                            // (looked at once a second: the window can move, the rate be changed)
         static double looked = -1;
         if (looked < 0 || now - looked >= 1) { rate = screen_rate(); looked = now; }
@@ -816,9 +816,9 @@ void draw_page() {
                 const float half = std::max(178.0f, text(Sans, 21, shown, 0).w / 2 + 24);
                 write(Sans, 24, "<", 830 - half, y + 1, kGrey); write(Sans, 24, ">", 830 + half, y + 1, kGrey);
             }
-            spot(250, y - 34, 780, step, (int)i, None);
-            spot(620, y - 34, 90, step, (int)i, Less);
-            spot(710, y - 34, 320, step, (int)i, More);
+            spot(250, y - step * 0.586f, 780, step, (int)i, None);
+            spot(620, y - step * 0.586f, 90, step, (int)i, Less);
+            spot(710, y - step * 0.586f, 320, step, (int)i, More);
         }
         if (!recording.setting.empty()) {
             if (now > recording.until) recording = {};
@@ -1060,7 +1060,7 @@ int main(int argc, char** argv) {
     SDL_SetAppMetadata("The Last Story SETUP", "1.2", "laststory-native");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SETUP", SDL_GetError(), nullptr); return 1; }
     settings.load();
-    effects.start_building();
+    effects.start_building(settings);
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
     if (settings.get("FULLSCREEN") == "1") flags |= SDL_WINDOW_FULLSCREEN;
     if (!SDL_CreateWindowAndRenderer("The Last Story", 1280, 720, flags, &window, &ren)) {
@@ -1113,7 +1113,7 @@ int main(int argc, char** argv) {
             else if (stopped) turn(Menu);
             else if (work == Unpacking && !program_ready()) start_build();
             else {
-                if (work == Building) { effects.stop(); effects.begun = false; effects.start_building(); SDL_FlashWindow(window, SDL_FLASH_UNTIL_FOCUSED); }
+                if (work == Building) { effects.stop(); effects.begun = false; effects.start_building(settings); SDL_FlashWindow(window, SDL_FLASH_UNTIL_FOCUSED); }
                 if (work == Voices) { settings.values["UNDUB"] = "1"; settings.save(); }
                 if (work == Textures) {
                     settings.values["HDTEX"] = "own";

@@ -20,7 +20,10 @@ const fs::path kGame = "game", kPart = "game.unpacking", kOld = "game.replaced";
 const fs::path kOwnPack = "texture-pack.txt";          // names the folder of the player's own textures (UTF-8)
 const fs::path kUndub = "undub", kReady = "title.ready";
 constexpr uint64_t kGameBytes = 5043092217ull;       // the unpacked disc's files, together
-constexpr uint32_t kMainCrc = 0x4eea8b72;            // of sys/main.dol, the program this port was made from
+// sys/main.dol's SHA-1 on the discs the port knows: the American one it was made from, and the European one, the
+// same build but for six online functions (tools/region.py moves the port's few addresses for it)
+constexpr const char* kPrograms[][2] = {{"ed4f97b86dcca0634e9b6ff33e8648f2a779f1c5", "SLSEXJ"},
+                                        {"d4275869483fbc681f2ce6eddfbd9742e40c6b64", "SLSP01"}};
 constexpr const char* kBuildLog = "build-log.txt";
 constexpr const char* kExe =
 #ifdef _WIN32
@@ -64,10 +67,37 @@ SDL_Process* start(SDL_PropertiesID p) {
 #endif
 }
 
-uint32_t crc_of(const fs::path& p) {
+std::string sha1_of(const fs::path& p) {
     std::ifstream f(p, std::ios::binary);
-    std::vector<char> b((std::istreambuf_iterator<char>(f)), {});
-    return SDL_crc32(0, b.data(), b.size());
+    std::vector<uint8_t> b((std::istreambuf_iterator<char>(f)), {});
+    const uint64_t bits = (uint64_t)b.size() * 8;
+    b.push_back(0x80);
+    while (b.size() % 64 != 56) b.push_back(0);
+    for (int i = 7; i >= 0; --i) b.push_back((uint8_t)(bits >> (8 * i)));
+    uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
+    auto rol = [](uint32_t x, int n) { return (x << n) | (x >> (32 - n)); };
+    for (size_t at = 0; at < b.size(); at += 64) {
+        uint32_t w[80];
+        for (int i = 0; i < 16; ++i) w[i] = (uint32_t)b[at + 4 * i] << 24 | b[at + 4 * i + 1] << 16 | b[at + 4 * i + 2] << 8 | b[at + 4 * i + 3];
+        for (int i = 16; i < 80; ++i) w[i] = rol(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+        uint32_t a = h[0], bb = h[1], c = h[2], d = h[3], e = h[4];
+        for (int i = 0; i < 80; ++i) {
+            const uint32_t f = i < 20 ? (bb & c) | (~bb & d) : i < 40 ? bb ^ c ^ d : i < 60 ? (bb & c) | (bb & d) | (c & d) : bb ^ c ^ d;
+            const uint32_t k = i < 20 ? 0x5A827999 : i < 40 ? 0x6ED9EBA1 : i < 60 ? 0x8F1BBCDC : 0xCA62C1D6;
+            const uint32_t t = rol(a, 5) + f + e + k + w[i];
+            e = d, d = c, c = rol(bb, 30), bb = a, a = t;
+        }
+        h[0] += a, h[1] += bb, h[2] += c, h[3] += d, h[4] += e;
+    }
+    char out[41];
+    for (int i = 0; i < 5; ++i) SDL_snprintf(out + 8 * i, 9, "%08x", h[i]);
+    return out;
+}
+// which of the discs the port knows this unpacked program is ("" if none)
+std::string program_of(const fs::path& dol) {
+    const std::string h = sha1_of(dol);
+    for (const auto& k : kPrograms) if (h == k[0]) return k[1];
+    return {};
 }
 uint64_t bytes_in(const fs::path& dir) {
     uint64_t n = 0;
@@ -126,10 +156,14 @@ void unpack(Job& job, const fs::path& image) {
     if (code != 0 || !fs::exists(kPart / "sys" / "main.dol", e)) {
         job.problem = said.empty() ? "The disc image could not be unpacked. It may be damaged. What the unpacker said is in setup-log.txt."
                                    : "The unpacker could not be started: " + said;
-    } else if (crc_of(kPart / "sys" / "main.dol") != kMainCrc) {
-        job.problem = "This disc's program is not the one the port was made from. It needs an unchanged USA disc.";
+    } else if (program_of(kPart / "sys" / "main.dol").empty()) {
+        job.problem = "This disc's program is not one the port knows. It needs an unchanged USA or European disc.";
     }
     if (!job.problem.empty()) { fs::remove_all(kPart, e); return; }
+    if (fs::exists(kGame / "sys" / "main.dol", e) && program_of(kGame / "sys" / "main.dol") != program_of(kPart / "sys" / "main.dol")) {
+        fs::remove(fs::path("bin") / "built.txt", e);           // another region's disc: its program is built anew,
+        fs::remove(kUndub / "ready.txt", e);                    // and the Japanese voices made again for its files
+    }
     fs::remove_all(kOld, e);
     if (fs::exists(kGame, e)) fs::rename(kGame, kOld, e);
     fs::rename(kPart, kGame, e);
@@ -318,6 +352,8 @@ void undub(Job& job, const fs::path& given) {
 #endif
     if (!room_for(2600ull << 20)) { job.problem = "There is not enough room on this drive. The Japanese voices take about 2.5 GB."; return; }
 
+    // (the patch has the packs' changes for each region's disc, NA and EU)
+    const char* const region = program_of(kGame / "sys" / "main.dol") == "SLSP01" ? "EU" : "NA";
     struct Step { fs::path from, to, base; uint64_t size; };
     std::vector<Step> steps;
     uint64_t total = 0;
@@ -326,7 +362,7 @@ void undub(Job& job, const fs::path& given) {
     for (const auto& f : fs::recursive_directory_iterator(files, e))
         if (f.is_regular_file()) add({f.path(), kUndub / "files" / f.path().lexically_relative(files), {}, f.file_size()});
     const std::pair<const char*, fs::path> deltas[] = {
-        {"movie", patch / "data" / "movie_xdelta"}, {"pack", patch / "data" / "pack_xdelta" / "NA"}, {"preload", patch / "data" / "preload_xdelta" / "NA"}};
+        {"movie", patch / "data" / "movie_xdelta"}, {"pack", patch / "data" / "pack_xdelta" / region}, {"preload", patch / "data" / "preload_xdelta" / region}};
     for (const auto& [dir, at] : deltas)
         for (const auto& f : fs::directory_iterator(at, e)) {
             if (f.path().extension() != ".xdelta") continue;
@@ -361,7 +397,7 @@ void undub(Job& job, const fs::path& given) {
 }  // namespace
 
 // ---- settings ----------------------------------------------------------------------------------
-const std::vector<const char*> kPages = {"Picture", "Effects", "Controls", "Extras", "Testing"};
+const std::vector<const char*> kPages = {"Picture", "Effects", "Controls", "Extras", "Testing", "Cheats"};
 const std::vector<Setting> kSettings = {
     {"FPS", "Frame rate", "How smooth the picture moves. The game plays at the same speed with each. Automatic goes by your screen. 120 is experimental: it needs a 120 Hz screen, and drops to 60 where the PC falls behind.", {{"auto", "Automatic"}, {"60", "60"}, {"120", "120 (experimental)"}, {"30", "30, as on the Wii"}, {"native", "60 by the game (experimental)"}}, 0},
     {"SCALE", "Resolution", "Automatic matches your screen, up to 4K, and gives way in small steps while playing where the graphics card can't keep up. The others stay as they are.", {{"0", "Automatic"}, {"1", "Wii"}, {"1.75", "900p"}, {"2", "1080p"}, {"3", "1440p"}, {"4", "4K"}}, 0},
@@ -369,6 +405,9 @@ const std::vector<Setting> kSettings = {
     {"FULLSCREEN", "Full screen", "For SETUP and the game. F11 also switches it while playing.", {{"1", "On"}, {"0", "Off"}}, 0},
     {"SHOWFPS", "Frame rate in the title bar", "Shows the frames per second in the window's title bar. F10 also switches it while playing.", {{"0", "Off"}, {"1", "On"}}, 0},
     {"VSYNC", "Wait for the screen", "Holds each frame for the screen's refresh. Leave it off if the game slows down.", {{"0", "Off"}, {"1", "On"}}, 0},
+#ifdef _WIN32
+    {"HDR", "HDR (experimental)", "For an HDR screen: lamps, sun and glow shine brighter than white. Switch HDR on in Windows' display settings first; otherwise this changes nothing.", {{"0", "Off"}, {"2", "Soft"}, {"4", "Bright"}}, 0},
+#endif
 
     {"EDGES", "Smooth edges", "Takes the jagged look off edges when the game draws fewer lines than your screen has. Costs next to nothing.", {{"1", "On"}, {"0", "Off"}}, 1},
     {"BLOOM", "Bloom", "The glow around bright things.", {{"100", "100%, as on the Wii"}, {"75", "75%"}, {"50", "50%"}, {"25", "25%"}, {"0", "Off"}}, 1},
@@ -388,16 +427,30 @@ const std::vector<Setting> kSettings = {
     {"SETUP_MUSIC", "Music in SETUP", "The music of these pages. The note in the corner switches it too.", {{"1", "On"}, {"0", "Off"}}, 3},
     {"COPYRIGHT", "Title's copyright line", "Its size on the title screen.", {{"60", "Small"}, {"100", "As on the Wii"}, {"0", "Hidden"}}, 3},
     {"BATTLESTART", "BATTLE START label", "Its size over the button.", {{"70", "Small"}, {"100", "As on the Wii"}}, 3},
+    {"LANGUAGE", "Game language", "The language of the game's texts, menus and their pictures: all six are on the disc. The voices stay as they are (Japanese voices are a choice of their own), and so does this program.", {{"en", "English"}, {"fr", "Français"}, {"es", "Español"}, {"de", "Deutsch"}, {"it", "Italiano"}, {"ja", "Japanese"}}, 3},
     {"HINTS", "Spoken battle hints", "Some hints are said over and over until you act on them. Once per battle: after the first time, that hint stays quiet until the next battle.", {{"repeat", "Repeated, as on the Wii"}, {"once", "Once per battle"}}, 3},
     {"STRAP", "Wrist strap screen", "The Wii's reminder before the title.", {{"0", "Off"}, {"1", "On"}}, 3},
     {"LOADING", "Loading notice", "The notice while the game changes scenes.", {{"0", "Off"}, {"1", "On"}}, 3},
 
+    {"SHADERS", "Effects kept", "The picture effects built for this PC's graphics card, about 100 MB. Beside the game: in its own folder, for a system drive that is slow or full. SETUP builds them anew there at its next start.", {{"user", "In your user folder"}, {"here", "Beside the game"}}, 4},
     {"PROFILE", "Busy code in log.txt", "Lists what the game is busy with every 10 seconds. For finding slow spots.", {{"0", "Off"}, {"1", "On"}}, 4},
     {"PRESENT", "Frame timing", "Old: the game's own timer, as in build 27.", {{"new", "New"}, {"old", "Old"}}, 4},
     {"CAMERA", "In-between camera", "Old: as in build 36.", {{"game", "The game's"}, {"old", "Old"}}, 4},
     {"PROJFIX", "Moving floor light", "Old: as in build 29.", {{"new", "New"}, {"old", "Old"}}, 4},
     {"FLASHGUARD", "Hold back flashes", "Leaves out an in-between frame that flashes. Costs smoothness.", {{"0", "Off"}, {"1", "On"}}, 4},
+    {"STRIPS", "Join drawing calls", "Gives the graphics card many short strips of triangles in one go. May help where there is much to draw; the picture stays the same.", {{"0", "Off"}, {"1", "On"}}, 4},
     {"FLASHFIX", "Repair flashes", "Build 45's repair. Dulls bright areas.", {{"0", "Off"}, {"1", "On"}}, 4},
+
+    // The Gecko codes posted for the USA disc, made into switches (tools/cheats.py)
+    {"CHEAT_HEALTH", "Full health", "Your party's health stays full, whatever hits them.", {{"0", "Off"}, {"1", "On"}}, 5},
+    {"CHEAT_LIVES", "Endless lives", "A fallen party member never uses up a life, so a battle can't be lost to running out of them.", {{"0", "Off"}, {"1", "On"}}, 5},
+    {"CHEAT_SKILL", "Skill gauge fills at once", "The skill gauge goes straight to full as soon as it starts to fill, so Arts and commands are ready.", {{"0", "Off"}, {"1", "On"}}, 5},
+    {"CHEAT_ARROWS", "Endless arrows", "The crossbow never runs out of arrows.", {{"0", "Off"}, {"1", "On"}}, 5},
+    {"CHEAT_EXP", "Experience", "How much experience battles give.", {{"1", "As on the Wii"}, {"2", "Double"}, {"4", "Four times"}, {"10", "Ten times"}}, 5},
+    {"CHEAT_GOLD", "Full purse", "Any money you get, from a chest, a sale or a battle, fills your purse to 999,999.", {{"0", "Off"}, {"1", "On"}}, 5},
+    {"CHEAT_SPELLS", "Fast spells", "Spells are cast about four times as fast. Enemies' spells may be quicker too.", {{"0", "Off"}, {"1", "On"}}, 5},
+    {"CHEAT_RUN", "Run faster", "Your party moves about twice as fast.", {{"0", "Off"}, {"1", "On"}}, 5},
+    {"CHEAT_STEAL", "Steal with every attack", "Each attack can take an item from the enemy, as the steal skill does.", {{"0", "Off"}, {"1", "On"}}, 5},
 };
 
 void Settings::load() {
@@ -530,9 +583,11 @@ std::string disc_problem(const fs::path& image) {
     f.seekg((std::streamoff)at);
     if (!f.read((char*)d, sizeof d) || std::memcmp(d + 0x18, "\x5D\x1C\x9E\xA3", 4)) return "This is not a Wii disc image. It should be a .wbfs, .iso or .rvz file.";
     const std::string id((const char*)d, 6);
-    if (id == "SLSEXJ") return {};
-    if (id.starts_with("SLS")) return "This is The Last Story from another region (" + id + "). The port needs the USA disc, SLSEXJ.";
-    return "This is a different game's disc. The port needs The Last Story, USA (SLSEXJ).";
+    if (id == "SLSEXJ" || id == "SLSP01") return {};
+    if (id == "SLSJ01")
+        return "This is the Japanese disc (SLSJ01). The port can't use it yet: its program is an older build. The USA and European discs have the Japanese text too: choose Japanese under Game language.";
+    if (id.starts_with("SLS")) return "This is The Last Story from another region (" + id + "). The port needs the USA disc (SLSEXJ) or the European one (SLSP01).";
+    return "This is a different game's disc. The port needs The Last Story, USA (SLSEXJ) or Europe (SLSP01).";
 }
 void unpack_disc(Job& job, const fs::path& image) {
     job.thread = std::thread([&job, image] {
@@ -561,8 +616,13 @@ void build_undub(Job& job, const fs::path& patch) {
 
 // ---- the graphics effects, built for this PC's driver before the game needs them
 // Shaders are kept per user, so a new copy of this folder keeps them. The sources that came with it are put there.
-std::string shader_cache() {
+// Or beside the game (SHADERS=here), for a system drive that is slow or full.
+std::string shader_cache(const Settings& s) {
     std::error_code e;
+    if (s.get("SHADERS") == "here") {
+        fs::create_directories(fs::path("shadercache") / "sources2", e);
+        return "shadercache";
+    }
 #ifdef _WIN32
     const char* local = SDL_getenv("LOCALAPPDATA");
     const std::string cache = std::string(local ? local : ".") + "\\TheLastStoryNative\\shadercache";
@@ -578,11 +638,11 @@ std::string shader_cache() {
     return cache;
 }
 
-void Effects::start_building() {                     // (copying the sources can take a while: not in the pages' way)
-    if (!thread.joinable()) thread = std::thread([this] { begin(); begun = true; });
+void Effects::start_building(const Settings& s) {    // (copying the sources can take a while: not in the pages' way)
+    if (!thread.joinable()) thread = std::thread([this, s] { where = shader_cache(s); begin(); begun = true; });
 }
 void Effects::begin() {
-    const std::string cache = shader_cache(), exe = utf8(fs::path("bin") / (std::string("wiiboot") + kExe));
+    const std::string cache = where, exe = utf8(fs::path("bin") / (std::string("wiiboot") + kExe));
     std::error_code e;
     total = done = 0;
     if (!program_ready()) return;
@@ -625,7 +685,7 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
     std::error_code e;
     fs::create_directories("nand", e);
     fs::remove(kReady, e);
-    const std::string cache = shader_cache();
+    const std::string cache = shader_cache(s);
 
     SDL_Environment* env = SDL_CreateEnvironment(true);
     auto set = [&](const char* k, const std::string& v) { SDL_SetEnvironmentVariable(env, k, v.c_str(), true); };
@@ -645,6 +705,7 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
     if (is("CAMERA", "old")) set("WIIKIT_NOVIEW", "1");
     if (!is("FLASHGUARD", "1")) set("WIIKIT_FLASHGUARD", "0");
     if (is("FLASHFIX", "1")) set("WIIKIT_FLASHFIX", "1");
+    if (is("STRIPS", "1")) set("WIIKIT_STRIPS", "1");
     if (is("PROFILE", "1")) set("WIIKIT_PROFILE", "1");
     if (is("AIM", "original")) set("TLS_AIM_RAW", "1");
     if (is("ICONS", "xbox")) set("TLS_ICONS", is("CONFIRM", "B") ? "b" : "a");
@@ -656,6 +717,9 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
     if (is("DOF", "soft")) set("TLS_DOF_SOFT", "1");
     if (is("GODRAYS", "half")) set("TLS_GODRAYS_HALF", "1");
     if (is("EDGES", "0")) set("WIIKIT_EDGES", "0");
+#ifdef _WIN32
+    if (!is("HDR", "0")) set("WIIKIT_HDR", s.get("HDR"));
+#endif
     if (!is("BLOOM", "100")) set("TLS_BLOOM", s.get("BLOOM"));
     set("TLS_STATES", utf8(fs::path("states")));
     if (!is("SAVE_PAD", "off")) set("WIIKIT_STATE_SAVE_PAD", s.get("SAVE_PAD"));
@@ -663,6 +727,17 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
     set("TLS_COPYRIGHT", s.get("COPYRIGHT"));
     set("TLS_BATTLESTART", s.get("BATTLESTART"));
     if (is("HINTS", "once")) set("TLS_HINTS", "once");
+    set("TLS_LANGUAGE", s.get("LANGUAGE"));
+    {
+        std::string on;                              // the Cheats page (tools/cheats.cpp)
+        for (const char* c : {"health", "lives", "skill", "arrows", "gold", "spells", "run", "steal"}) {
+            std::string k = std::string("CHEAT_") + c;
+            for (char& x : k) x = (char)SDL_toupper(x);
+            if (is(k.c_str(), "1")) on += (on.empty() ? "" : ",") + std::string(c);
+        }
+        if (!is("CHEAT_EXP", "1")) on += (on.empty() ? "exp=" : ",exp=") + s.get("CHEAT_EXP");
+        if (!on.empty()) set("TLS_CHEATS", on);
+    }
     if (is("UNDUB", "1") && undub_ready()) set("WIIKIT_OVERLAY", "undub");
     if (!is("HDTEX", "0") && hd_ready()) set("WIIKIT_HDTEX", "hdtextures");
     if (is("HDTEX", "own") && !own_pack().empty()) set("WIIKIT_HDTEX_OWN", utf8(kOwnPack));
@@ -675,7 +750,7 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
 
     std::vector<std::string> a = {utf8(fs::path("bin") / (std::string("wiiboot") + kExe)), "game", "--symbols", utf8(fs::path("bin") / "symbols.tsv"),
                                   "--nand", "nand", "--fonts", "fonts", "--keys", utf8(fs::path("config") / (is("CONFIRM", "B") ? "keys-confirm-b.txt" : "keys-confirm-a.txt")),
-                                  "--scale", s.get("SCALE"), "--shader-cache", cache};
+                                  "--scale", s.get("SCALE"), "--shader-cache", cache, "--language", s.get("LANGUAGE")};
     if (at.fullscreen) a.push_back("--fullscreen");
     else {
         set("WIIKIT_WINDOW_AT", std::to_string(at.x) + "," + std::to_string(at.y));

@@ -11,3 +11,5 @@ shooting star, on a violet night sky.
 
 To redraw the PNGs, open the SVGs in Chromium (Playwright) from this folder so
 the font path resolves, and screenshot them at 1024 x 1024.
+- `launcher.rc`, `game.rc`: the Windows programs' icon, manifest (`program.manifest`) and version details, for
+  `The Last Story Launcher.exe` (SETUP) and `wiiboot.exe` (the game).
