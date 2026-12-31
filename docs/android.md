@@ -42,3 +42,23 @@ Same results as check 1. Processor: 32,073 / 50,568 / 75,763 rounds/ms. Heat tes
 the clock stayed at 3105 MHz throughout, 69,000 to 73,000 rounds/ms (97% of the cool speed at the end), heat
 status 0, headroom 0.42 to 0.53. One busy core doesn't warm the phone much; the game will also load the graphics
 chip and the other cores, so phase 3 measures heat again in play.
+
+## Based on JS-linger's Android port (2026-12-31)
+
+Chris decided the Android version is based on [JS-linger's port](https://github.com/JS-linger/last_story_android_port)
+(GPLv3, built on this repository at 6d0d6e5; credit and a link back asked for). Commit b2583d2 brings in its
+0.5.2 additions only: `android/` (beside `android/probe/`), its licences and signing notes, and its guarded changes to
+`tools/tls.cpp` and `tools/natives.cpp`. Its own front page: `docs/android-js-linger-readme.md`.
+
+Its renderer is OpenGL ES 3.2: dual-source blending becomes single-source and colour logic operations become
+NOOP or COPY (`android/native/gles.h`, `android/wiikit.patch`); it needs `GL_EXT_buffer_storage`. All of that
+the Pixel 9a has, so no Vulkan for now. Its importer takes an RVZ or an extracted folder, not WBFS.
+
+Build (needs NDK r28c `ndk;28.2.13676358`, SDK 36, build-tools 36.0.0, `JAVA_HOME`; downloads from
+packages.termux.dev, www.python.org, sourceware.org, www.7-zip.org and github.com):
+
+    python3 android/device/build_device.py --jobs 4
+
+The result here was byte-identical to its own 0.5.2 build (sha256 c99a2219…). Test builds for Chris are signed
+with the phone check's test key, package `org.laststory.nativeport`, so they don't install over JS-linger's
+signed release, and vice versa.

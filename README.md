@@ -86,6 +86,9 @@ A native port, built by static recompilation: the game's PowerPC code is transla
   It reaches Chapter 1 on the European disc.
 - **[wiikit](https://github.com/vs-sr-dev/wiikit)** (MIT), the game-agnostic Wii toolkit,
   as a submodule at `wiikit/`.
+- **[The Last Story Native for Android](https://github.com/JS-linger/last_story_android_port)**
+  by [JS-linger](https://github.com/JS-linger) (GPLv3): the Android port in `android/`, which builds the game
+  on the phone, and its ARM changes to `tools/`. Its own front page is kept in `docs/android-js-linger-readme.md`.
 
 ## Building
 

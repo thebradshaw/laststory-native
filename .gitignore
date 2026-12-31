@@ -46,3 +46,22 @@ nand/
 extracted/
 # Screenshots for the front page (pictures of the running game, no disc files).
 !docs/screenshots/*.jpg
+# Android outputs, local signing and capture files
+*.apk
+*.aab
+*.idsig
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.pkcs12
+*.apk.sha256
+*.pem
+*.key
+local.properties
+.env
+.env.*
+!android/res/drawable-nodpi/tls_emblem.png
+
+# Offline player backups
+*.tlssave
