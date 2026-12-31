@@ -3,9 +3,9 @@
 <p align="center">Mistwalker's 2012 Wii JRPG, running natively on Windows at 60 fps (120 experimental), up to 4K, with Xbox controls, HD textures and a new launcher.<br>Made by Vibe Slop Studios.</p>
 
 <p align="center">
-  <a href="https://github.com/thebradshaw/laststory-native/releases/download/v1.0/TheLastStory-1.0-windows-x64.zip"><img alt="Download for Windows" src="https://img.shields.io/badge/Download-Windows%20(x64)-8a6d3b?style=for-the-badge&logo=windows&logoColor=white" height="44"></a>
+  <a href="https://github.com/thebradshaw/laststory-native/releases/download/v1.1/TheLastStory-1.1-windows-x64.1.zip"><img alt="Download for Windows" src="https://img.shields.io/badge/Download-Windows%20(x64)-8a6d3b?style=for-the-badge&logo=windows&logoColor=white" height="44"></a>
   &nbsp;
-  <a href="https://github.com/thebradshaw/laststory-native/releases/download/v1.0/TheLastStory-1.0-linux-x64-experimental.tar.gz"><img alt="Download for Linux and Steam Deck (experimental)" src="https://img.shields.io/badge/Download-Linux%20%26%20Steam%20Deck%20(experimental)-555555?style=for-the-badge&logo=linux&logoColor=white" height="44"></a>
+  <a href="https://github.com/thebradshaw/laststory-native/releases/download/v1.1/TheLastStory-1.1-linux-x64-experimental.tar.gz"><img alt="Download for Linux and Steam Deck (experimental)" src="https://img.shields.io/badge/Download-Linux%20%26%20Steam%20Deck%20(experimental)-555555?style=for-the-badge&logo=linux&logoColor=white" height="44"></a>
 </p>
 <p align="center"><a href="https://github.com/thebradshaw/laststory-native/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/thebradshaw/laststory-native?label=latest%20release&style=flat-square"></a></p>
 
@@ -73,7 +73,7 @@ An original launcher in the style of the game's title screen, with its own music
 
 ## Status
 
-Version 1.0. Played from the start through the castle town on Windows PCs and a ROG Ally; nobody has played it to the end on this port yet, so please report anything that breaks. Known open points: the city market can slow down at 120 fps, and the Options screen still draws a Classic Controller. Every setting, with its default, is in the package's `README.txt` and in SETUP.
+Version 1.1. Played from the start through the castle town on Windows PCs and a ROG Ally; nobody has played it to the end on this port yet, so please report anything that breaks. Known open points: the city market can slow down at 120 fps, and the Options screen still draws a Classic Controller. Every setting, with its default, is in the package's `README.txt` and in SETUP.
 
 ## How it works
 
