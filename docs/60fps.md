@@ -996,3 +996,12 @@ ICONS=playstation (TLS_ICONS=p, or q with CONFIRM=B: the circle confirms). The s
   own, the proportions from a CC0 photo (README).
 - **SETUP.** The ICONS setting has Xbox, PlayStation and Wii; with PlayStation the pages' own button hints show the
   marks, L1/R1, and the save-state buttons are named Cross, R1, Options and so on (pad_text).
+
+## After 1.2: the in-between matrices on other cores
+
+At 120 the busiest scene of the last Ally log spent 10 of the renderer's 24 ms a game frame pairing the named matrices with the frame before's
+and setting them between the two, anew for each of the three in-between frames. Now (video.cpp, `Plan`) the pairing and the turn between the two
+are worked out once per game frame, by one or two other threads, 64 loads at a time; the renderer only copies the results, and helps where one is
+not ready. Here, in the town with 3,730 loads a game frame: 11.3 ms to 3.3 of the renderer's, the helper's own work 1.8 ms. Checked by a hash of
+each in-between frame's matrices in and out against 1.2's: 526 of 526 frames the same in the town, 456 of 456 in the first dungeon.
+WIIKIT_PLANTHREADS=N: so many helpers (0: none).
