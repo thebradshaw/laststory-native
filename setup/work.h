@@ -21,6 +21,7 @@ struct Setting {
     const char *name, *title, *help;
     std::vector<Choice> choices;                     // the first is what a new settings.txt has
     int page;
+    bool pad = false;                                // its value is buttons held together on the pad (main.cpp records them)
 };
 extern const std::vector<const char*> kPages;
 extern const std::vector<Setting> kSettings;
@@ -57,11 +58,12 @@ void build_undub(Job& job, const std::filesystem::path& patch);
 // The game's graphics effects are built for this PC's driver while SETUP shows (wiiboot --prepare-shaders), so that
 // the first load does not have to do it: some hundred on a new PC or driver, none after that.
 struct Effects {
+    std::string where;                                   // the folder they go to
     std::vector<SDL_Process*> at_work;
     size_t total = 0, done = 0;
     std::atomic<bool> begun{false};                  // until then they are the thread's
     std::thread thread;
-    void start_building();
+    void start_building(const Settings& s);
     void begin();
     bool building();                                 // ask now and then: it takes in how far they are
     void stop();

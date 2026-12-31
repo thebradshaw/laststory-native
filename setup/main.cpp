@@ -201,6 +201,19 @@ void ring(float x, float y, float r, float wide, Color c, float alpha, float par
     }
     SDL_RenderGeometry(ren, nullptr, v.data(), (int)v.size(), id.data(), (int)id.size());
 }
+// A straight line wide units across, with soft sides.
+void stroke(float x0, float y0, float x1, float y1, float wide, Color c, float alpha) {
+    const float a = std::clamp(alpha * page, 0.0f, 1.0f), l = std::hypot(x1 - x0, y1 - y0);
+    if (a <= 0 || l <= 0) return;
+    const float nx = (y0 - y1) / l, ny = (x1 - x0) / l, soft = 0.75f / S, ws[4] = {-wide / 2 - soft, -wide / 2 + soft, wide / 2 - soft, wide / 2 + soft};
+    SDL_Vertex v[8];
+    for (int e = 0; e < 2; ++e)
+        for (int k = 0; k < 4; ++k)
+            v[e * 4 + k] = {{OX + ((e ? x1 : x0) + nx * ws[k]) * S, OY + ((e ? y1 : y0) + ny * ws[k]) * S},
+                            {(float)c.r / 255, (float)c.g / 255, (float)c.b / 255, k == 0 || k == 3 ? 0 : a}, {0, 0}};
+    const int id[] = {0, 1, 4, 1, 5, 4, 1, 2, 5, 2, 6, 5, 2, 3, 6, 3, 7, 6};
+    SDL_RenderGeometry(ren, nullptr, v, 8, id, 18);
+}
 void rule(float x0, float x1, float y, Color c, float alpha) {                 // a line that fades out at its ends
     const float a = std::clamp(alpha * page, 0.0f, 1.0f), h = std::max(1.0f, std::round(S)) / 2, m = (x0 + x1) / 2;
     const float yy = std::round(OY + y * S) + h;
@@ -242,14 +255,44 @@ struct Spot { SDL_FRect r; int item; Act act; };     // where the mouse can go o
 std::vector<Spot> spots;
 void spot(float x, float y, float w, float h, int item, Act act = Yes) { spots.push_back({{x, y, w, h}, item, act}); }
 
+// The pictures of the buttons: those of an Xbox pad, or with ICONS=playstation those of a PlayStation pad.
+Settings settings;
+bool play_icons() { return settings.get("ICONS") == "playstation"; }
+// A, B, X, Y as a PlayStation pad marks the same places: the cross, circle, square and triangle, white on (x, y).
+void play_mark(char b, float x, float y, float r) {
+    const float k = r * 0.42f, w = r * 0.16f;
+    switch (b) {
+    case 'A': stroke(x - k, y - k, x + k, y + k, w, kWhite, 1); stroke(x + k, y - k, x - k, y + k, w, kWhite, 1); break;
+    case 'B': ring(x, y, k * 1.05f, w, kWhite, 1); break;
+    case 'X':
+        stroke(x - k, y - k, x + k + w / 2, y - k, w, kWhite, 1); stroke(x + k, y - k, x + k, y + k + w / 2, w, kWhite, 1);
+        stroke(x + k, y + k, x - k - w / 2, y + k, w, kWhite, 1); stroke(x - k, y + k, x - k, y - k - w / 2, w, kWhite, 1);
+        break;
+    case 'Y': {
+        const float t = y - k * 1.15f, b2 = y + k * 0.8f, h = k * 1.15f;
+        stroke(x, t, x + h, b2, w, kWhite, 1); stroke(x + h, b2, x - h, b2, w, kWhite, 1); stroke(x - h, b2, x, t, w, kWhite, 1);
+        break;
+    }
+    }
+}
+const char* play_name(const char* pad) {
+    if (!SDL_strcmp(pad, "RB")) return "R1";
+    if (!SDL_strcmp(pad, "LB")) return "L1";
+    if (!SDL_strcmp(pad, "RT")) return "R2";
+    if (!SDL_strcmp(pad, "LT")) return "L2";
+    return pad;
+}
+
 void button(const char* pad, const char* key, const std::string& what, float& x, float y, Act act) {    // from the right to the left
     const float w = text(Sans, 15, what).w;
     const float x1 = x;
     write(Sans, 15, what, x, y, kGrey, Right);
     x -= w + 10;
+    if (device == Pad && play_icons()) pad = play_name(pad);
     if (device == Pad && SDL_strlen(pad) == 1) {
         disc(x - 11, y - 5, 11, kGrey, 1);
-        write(Sans, 14, pad, x - 11, y, kWhite);
+        if (play_icons()) play_mark(*pad, x - 11, y - 5, 11);
+        else write(Sans, 14, pad, x - 11, y, kWhite);
         x -= 22;
     } else {
         const char* s = device == Pad ? pad : key;
@@ -273,7 +316,6 @@ float turning = 0;                                   // above 0: the old page fa
 int sel = 0, tab = 0, tab_next = 0;
 float tab_turning = 0;                               // the same between the pages of the settings
 bool quit = false;
-Settings settings;
 std::unique_ptr<Job> job;
 enum Work { Unpacking, Building, Voices, Textures } work;
 std::string working, message_title, message;
@@ -437,13 +479,15 @@ bool offered(const Setting& s, const std::string& value) {
     if (!SDL_strcmp(s.name, "HDTEX")) return value == "0" || (value == "own" ? !my_pack().empty() : hd_ready());
     return true;
 }
+struct Script { double at; std::string key; };       // (read_script)
+std::vector<Script> script;
 struct Item { std::string name, note; std::function<void()> act; };
 std::vector<Item> menu() {
     std::vector<Item> m;
     if (ready()) m.push_back({"Play", "To the title screen", [] { left_at = 0; turn(Leaving); }});
     else if (game_ready()) m.push_back({"Build the game", "From your unpacked disc. A few minutes, once", start_build});
-    else m.push_back({"Choose your disc", "The Last Story, USA", [] { turn(Disc); }});
-    m.push_back({"Settings", "Picture, effects, controls", [] { settings.load(); turn(Options); }});
+    else m.push_back({"Choose your disc", "The Last Story, USA or Europe", [] { turn(Disc); }});
+    m.push_back({"Settings", "Picture, effects, controls, cheats", [] { settings.load(); turn(Options); }});
     if (game_ready()) {
         m.push_back({"Japanese voices", undub_ready() ? (settings.get("UNDUB") == "1" ? "Ready, switched on" : "Ready, switched off") : "Needs the undub patch",
                      [] { if (undub_ready()) { settings.values["UNDUB"] = settings.get("UNDUB") == "1" ? "0" : "1"; settings.save(); } else turn(Undub); }});
@@ -482,8 +526,62 @@ std::string rate_help(const Rate& r) {
         return " Your screen is set to " + now + " Hz but can do " + std::to_string((int)std::lround(r.most)) + ": choose that in the system's display settings for 120.";
     return " Your screen runs at " + now + " Hz.";
 }
+// Buttons on the pad for a setting (Setting::pad): "leftstick+rightshoulder", by SDL's names, in the order they
+// went down. Recorded while they are held, until the first is let go.
+struct Recording {
+    std::string setting, hint;                       // empty: none under way
+    std::vector<std::string> held;
+    double until = 0;
+} recording;
+std::string pad_text(const std::string& v) {
+    static const std::map<std::string, const char*> play = {
+        {"a", "Cross"}, {"b", "Circle"}, {"x", "Square"}, {"y", "Triangle"}, {"back", "Create"}, {"start", "Options"}, {"guide", "PS"},
+        {"leftstick", "L3"}, {"rightstick", "R3"}, {"leftshoulder", "L1"}, {"rightshoulder", "R1"}, {"lefttrigger", "L2"}, {"righttrigger", "R2"},
+        {"misc1", "Mute"}};
+    static const std::map<std::string, const char*> names = {
+        {"a", "A"}, {"b", "B"}, {"x", "X"}, {"y", "Y"}, {"back", "View"}, {"start", "Menu"}, {"guide", "Xbox"}, {"leftstick", "LS"},
+        {"rightstick", "RS"}, {"leftshoulder", "LB"}, {"rightshoulder", "RB"}, {"lefttrigger", "LT"}, {"righttrigger", "RT"}, {"dpup", "Up"},
+        {"dpdown", "Down"}, {"dpleft", "Left"}, {"dpright", "Right"}, {"misc1", "Share"}, {"touchpad", "Touchpad"},
+        {"paddle1", "P1"}, {"paddle2", "P2"}, {"paddle3", "P3"}, {"paddle4", "P4"}};
+    std::string t;
+    for (std::string all = v + "+", one; !all.empty(); all.erase(0, all.find('+') + 1)) {
+        one = all.substr(0, all.find('+'));
+        const char* name = nullptr;
+        if (const auto i = names.find(one); i != names.end()) name = i->second;
+        if (const auto i = play.find(one); play_icons() && i != play.end()) name = i->second;
+        t += (t.empty() ? "" : " + ") + (name ? std::string(name) : one);
+    }
+    return t;
+}
+void record(const Setting& s) {
+    recording = {s.name, "Hold the buttons together, then let go.", {}, now + 10};
+    int n = 0;
+    SDL_JoystickID* pads = SDL_GetGamepads(&n);
+    SDL_free(pads);
+    if (!n && script.empty()) { recording.hint = "No controller is connected."; recording.until = now + 3; }
+}
+void recorded(const std::string& button, bool down) {
+    auto& held = recording.held;
+    const bool has = std::find(held.begin(), held.end(), button) != held.end();
+    if (down) { if (!has && held.size() < 3) held.push_back(button); return; }
+    if (!has) return;                                // (what was pressed to get here)
+    std::string v;
+    for (const std::string& b : held) v += (v.empty() ? "" : "+") + b;
+    // a button the game uses can't be given away alone
+    const bool free = button == "leftstick" || button == "rightstick" || button.starts_with("paddle") || button == "misc1" || button == "touchpad";
+    const bool save = recording.setting == "SAVE_PAD";
+    held.clear();
+    if (v.find('+') == std::string::npos && !free) { recording.hint = play_icons() ? "Hold at least two buttons, for example L3 and R1. (L3: press the left stick in.)" : "Hold at least two buttons, for example LS and RB. (LS: press the left stick in.)"; recording.until = now + 10; return; }
+    if (!SDL_strcasecmp(settings.get(save ? "LOAD_PAD" : "SAVE_PAD").c_str(), v.c_str())) { recording.hint = "Those already " + std::string(save ? "load" : "save") + " a state. Hold others."; recording.until = now + 10; return; }
+    settings.values[recording.setting] = v;
+    recording = {};
+}
 void change(int by) {
     const Setting& s = *rows()[(size_t)sel];
+    if (s.pad) {
+        if (by < 0) settings.values[s.name] = s.choices[0].value; else record(s);
+        return;
+    }
     const std::string v = settings.get(s.name);
     const int n = (int)s.choices.size();
     int i = -1;
@@ -588,9 +686,9 @@ void draw_page() {
         write(Serif, 78, "SETUP", 640, 396, kInk, Mid, 1, 5);
         push(640, 512, "PUSH");
 #ifdef _WIN32
-        write(Sans, 14, "An unofficial PC port. It needs your own USA disc.", 640, 640, kGrey);
+        write(Sans, 14, "An unofficial PC port. It needs your own USA or European disc.", 640, 640, kGrey);
 #else
-        write(Sans, 14, "An unofficial port. It needs your own USA disc. Linux and Steam Deck version: experimental.", 640, 640, kGrey);
+        write(Sans, 14, "An unofficial port. It needs your own USA or European disc. Linux and Steam Deck version: experimental.", 640, 640, kGrey);
 #endif
         write(Sans, 14, hd_ready() ? "HD textures (Beta) by Matrix2525 (The Last Story HD GUI+)" : "HD texture support (Beta) made with The Last Story HD GUI+ by Matrix2525", 640, 664, kGrey);
         spot(0, 0, 1280, 720, 0);
@@ -667,7 +765,7 @@ void draw_page() {
         }
         paragraph(20, d ? "Choose the image of your own The Last Story disc, or drop it on this window."
                         : "Unpack the undub patch v1.2, then choose its folder, or drop it on this window.", 640, 452, 640, 29, kInk);
-        paragraph(15, d ? "USA version, as a .wbfs, .iso or .rvz file. It is unpacked once, into about 5 GB next to this program. Your file is not changed."
+        paragraph(15, d ? "USA or European version, as a .wbfs, .iso or .rvz file. It is unpacked once, into about 5 GB next to this program. Your file is not changed."
                         : "The folder has \"PatchIt!\" and \"data\" in it. This takes about 2.5 GB. English stays one switch away.", 640, 526, 640, 22, kGrey);
         spot(400, 220, 480, 330, 0);
         button("A", "Enter", d ? "Choose file" : "Choose folder", hx, hy, Yes);
@@ -698,7 +796,7 @@ void draw_page() {
         const float was = page;
         page *= ease(tab_turning > 0 ? tab_turning : 1 + tab_turning);
         const auto r = rows();
-        const float step = 58, y0 = 214;
+        const float y0 = 214, step = r.size() > 7 ? 348.0f / (float)(r.size() - 1) : 58;     // (more than 7 rows: closer together)
         static Rate rate;                            // (looked at once a second: the window can move, the rate be changed)
         static double looked = -1;
         if (looked < 0 || now - looked >= 1) { rate = screen_rate(); looked = now; }
@@ -707,19 +805,25 @@ void draw_page() {
             const bool on = (int)i == sel, off = !offered(*r[i], settings.get(r[i]->name));
             std::string v = settings.get(r[i]->name), shown = v;
             for (const Choice& c : r[i]->choices) if (!SDL_strcasecmp(c.value, v.c_str())) shown = c.shown;
+            const bool rec = on && recording.setting == r[i]->name;
+            if (rec) shown = recording.held.empty() ? "..." : pad_text([] { std::string t; for (const auto& b : recording.held) t += (t.empty() ? "" : "+") + b; return t; }());
+            else if (r[i]->pad && shown == v) shown = pad_text(v);
             if (!std::strcmp(r[i]->name, "FPS") && shown == "Automatic") shown = rate.fast() ? "Automatic (120)" : "Automatic (60)";
             if (on) { marker(262, y - 7); rule(250, 1030, y + 18, kGrey, 0.5f); }
             write(Sans, 21, r[i]->title, 290, y, on ? kInk : kGrey, Left);
             write(Sans, 21, off ? "Off" : shown, 830, y, off ? kFaint : on ? kInk : kGrey);
-            if (on && !off) {                        // at the same place for all but the long ones
+            if (on && !off && !rec) {                        // at the same place for all but the long ones
                 const float half = std::max(178.0f, text(Sans, 21, shown, 0).w / 2 + 24);
                 write(Sans, 24, "<", 830 - half, y + 1, kGrey); write(Sans, 24, ">", 830 + half, y + 1, kGrey);
             }
-            spot(250, y - 34, 780, step, (int)i, None);
-            spot(620, y - 34, 90, step, (int)i, Less);
-            spot(710, y - 34, 320, step, (int)i, More);
+            spot(250, y - step * 0.586f, 780, step, (int)i, None);
+            spot(620, y - step * 0.586f, 90, step, (int)i, Less);
+            spot(710, y - step * 0.586f, 320, step, (int)i, More);
         }
-        if (sel < (int)r.size()) paragraph(16, r[(size_t)sel]->help + (std::strcmp(r[(size_t)sel]->name, "FPS") ? "" : rate_help(rate)), 640, 600, 860, 22, kGrey);
+        if (!recording.setting.empty()) {
+            if (now > recording.until) recording = {};
+            else paragraph(16, recording.hint, 640, 600, 860, 22, kInk);
+        } else if (sel < (int)r.size()) paragraph(16, r[(size_t)sel]->help + (std::strcmp(r[(size_t)sel]->name, "FPS") ? "" : rate_help(rate)), 640, 600, 860, 22, kGrey);
         page = was;
         button("B", "Esc", "Save", hx, hy, No);
         button("X", "R", "Defaults", hx, hy, Reset);
@@ -839,8 +943,25 @@ void mouse(float mx, float my, bool click) {
     if (s.item >= 0) sel = s.item;
     if (click) act(s.act);
 }
+// While buttons are recorded, the pad's go there and nowhere else. True: the event was for that.
+bool record_event(const SDL_Event& e) {
+    if (recording.setting.empty()) return false;
+    switch (e.type) {
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        if (const char* n = SDL_GetGamepadStringForButton((SDL_GamepadButton)e.gbutton.button)) recorded(n, e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
+        return true;
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        if (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || e.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {
+            if (e.gaxis.value > 16000 || e.gaxis.value < 9000) recorded(e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER ? "lefttrigger" : "righttrigger", e.gaxis.value > 16000);
+        }
+        return true;
+    case SDL_EVENT_KEY_DOWN: case SDL_EVENT_MOUSE_BUTTON_DOWN: recording = {}; return true;
+    default: return false;
+    }
+}
 void event(const SDL_Event& e) {
     static int held_x, held_y;
+    if (record_event(e)) return;
     switch (e.type) {
     case SDL_EVENT_QUIT: quit = true; break;
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -909,8 +1030,6 @@ void event(const SDL_Event& e) {
 
 // For trying it without a player: SETUP_SCRIPT is "seconds:key ..." (names as SDL has them, or a file to
 // drop), and SETUP_SHOTS a folder that gets a picture just before each of them.
-struct Script { double at; std::string key; };
-std::vector<Script> script;
 void read_script() {
     if (const char* s = SDL_getenv("SETUP_SCRIPT"))
         for (std::string all = std::string(s) + ";", l; !all.empty(); all.erase(0, all.find(';') + 1))
@@ -926,6 +1045,7 @@ void run_script() {
     SDL_Event e{};
     if (k == "quit") { quit = true; return; }
     if (k.starts_with("pad")) { e.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN; e.gbutton.button = (Uint8)SDL_GetGamepadButtonFromString(k.c_str() + 3); event(e); }
+    else if (k.starts_with("unpad")) { e.type = SDL_EVENT_GAMEPAD_BUTTON_UP; e.gbutton.button = (Uint8)SDL_GetGamepadButtonFromString(k.c_str() + 5); event(e); }
     else if (k.starts_with("drop")) { e.type = SDL_EVENT_DROP_FILE; e.drop.data = k.c_str() + 4; event(e); }
     else if (const SDL_Keycode c = SDL_GetKeyFromName(k.c_str())) { e.type = SDL_EVENT_KEY_DOWN; e.key.key = c; event(e); }
 }
@@ -937,10 +1057,10 @@ int main(int argc, char** argv) {
         std::filesystem::current_path(std::filesystem::path((const char8_t*)base), e);
     }
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
-    SDL_SetAppMetadata("The Last Story SETUP", "1.1", "laststory-native");
+    SDL_SetAppMetadata("The Last Story SETUP", "1.2", "laststory-native");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SETUP", SDL_GetError(), nullptr); return 1; }
     settings.load();
-    effects.start_building();
+    effects.start_building(settings);
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
     if (settings.get("FULLSCREEN") == "1") flags |= SDL_WINDOW_FULLSCREEN;
     if (!SDL_CreateWindowAndRenderer("The Last Story", 1280, 720, flags, &window, &ren)) {
@@ -993,7 +1113,7 @@ int main(int argc, char** argv) {
             else if (stopped) turn(Menu);
             else if (work == Unpacking && !program_ready()) start_build();
             else {
-                if (work == Building) { effects.stop(); effects.begun = false; effects.start_building(); SDL_FlashWindow(window, SDL_FLASH_UNTIL_FOCUSED); }
+                if (work == Building) { effects.stop(); effects.begun = false; effects.start_building(settings); SDL_FlashWindow(window, SDL_FLASH_UNTIL_FOCUSED); }
                 if (work == Voices) { settings.values["UNDUB"] = "1"; settings.save(); }
                 if (work == Textures) {
                     settings.values["HDTEX"] = "own";

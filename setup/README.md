@@ -21,6 +21,9 @@ Build (SDL3 3.2 or later; a static SDL3 gives one file with nothing beside it):
     cmake -G Ninja -S setup -B build/setup [-DCMAKE_TOOLCHAIN_FILE=mingw.cmake -DSDL3_DIR=...]
     ninja -C build/setup
 
+The file is `The Last Story Launcher[.exe]`, not SETUP: Windows takes programs named setup for installers, and
+virus scanners look harder at them (docs/release.md, Virus scanners). Its pages still say SETUP.
+
 It expects to lie next to `bin/`, `tools/`, `config/`, `fonts/` and `settings.txt`, as in the test package.
 
 **Passing over to the game.** The launcher fades to an empty pale screen, the same as the game's title has

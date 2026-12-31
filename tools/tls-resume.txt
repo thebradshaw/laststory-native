@@ -1,0 +1,30 @@
+# The Last Story: where the game's threads wait when a frame ends, as return addresses. Each gets an entry
+# of its own (wiikit.recomp --resume), so that a loaded save state can start the threads again from there
+# (runtime/state.cpp). A thread found waiting anywhere else puts the saving off to a later frame.
+# WIIKIT_STATELOG=1 lists the chains met that are not in here.
+
+# the main thread: the frame's end in the game's loop, its caller, __start
+800BEBC0
+80479C40
+800041B4
+# asleep: SelectThread after the switch, OSSleepThread, OSReceiveMessage
+805F5170
+805F5D40
+805F27F8
+# the disc's thread, the sound's threads (their loops)
+805C3368
+80718C80
+8071D984
+8071DC00
+# the sound's thread waiting for a file: DVD wait and its callers
+805FA6D0
+80726114
+80726630
+8059DFFC
+80719558
+8071AB4C
+8071C4F8
+8071AF10
+8071C66C
+8071D730
+8071DC14
