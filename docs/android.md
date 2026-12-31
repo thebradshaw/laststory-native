@@ -35,3 +35,10 @@ Android 17, Tensor G4, 8 GB, 1080x2424 at 60 or 120 Hz, 4 KB pages.
   So: the Android renderer is Vulkan, and textures the PC sends as S3TC/BC go as RGBA8 or ASTC.
 - Processor test (rounds/ms): 1.95 GHz x4 33,947; 2.60 GHz x3 46,423; 3.10 GHz x1 71,527. One fast core only.
   (This container's x86 core, for scale: about 42,000.)
+
+## Pixel 9a, phone check 2 (2026-12-31)
+
+Same results as check 1. Processor: 32,073 / 50,568 / 75,763 rounds/ms. Heat test, fast core flat out for 3 minutes:
+the clock stayed at 3105 MHz throughout, 69,000 to 73,000 rounds/ms (97% of the cool speed at the end), heat
+status 0, headroom 0.42 to 0.53. One busy core doesn't warm the phone much; the game will also load the graphics
+chip and the other cores, so phase 3 measures heat again in play.
