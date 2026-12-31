@@ -11,7 +11,7 @@ recompiler, and SETUP makes the game's program out of the player's own disc:
 
 ## The kit
 
-`tools/kit/make-kit.sh windows|linux OUT` makes it. What it needs is at the top of the script.
+`tools/kit/make-kit.sh windows|linux|macos OUT` makes it (the Mac's: docs/macos.md). What it needs is at the top of the script.
 
 | Part | Windows | Linux |
 |---|---|---|
@@ -25,11 +25,12 @@ The port's build directory must be compiled with the same flags as the packages 
 
 ## The packages
 
-`tools/kit/package.sh windows|linux OUT` puts everything in one folder; it stops if it finds a file of the game's or a
+`tools/kit/package.sh windows|linux|macos OUT` puts everything in one folder; it stops if it finds a file of the game's or a
 finished program there. Then:
 
     zip -r TheLastStory-1.2-windows-x64.zip TheLastStory-1.2
     tar -czf TheLastStory-1.2-linux-x64-experimental.tar.gz TheLastStory-1.2
+    zip -ry TheLastStory-1.2-macos-arm64-experimental.zip TheLastStory-1.2     (-y: SDL3.framework's links stay links)
 
 Never add: a built `wiiboot`, `symbols.tsv`, `recomp_*`, `game/`, `nand/`, `undub/`, texture packs.
 

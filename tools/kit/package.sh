@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Puts a release together: tools/kit/package.sh windows|linux OUT_DIR
-# Needs what make-kit.sh needs, and: SETUP_BIN (SETUP's program, "The Last Story Launcher[.exe]"), TOOLS (nodtool, 7zr, on Linux xdelta3),
+# Puts a release together: tools/kit/package.sh windows|linux|macos OUT_DIR
+# Needs what make-kit.sh needs, and: SETUP_BIN (SETUP's program, "The Last Story Launcher[.exe]"; on a Mac its .app),
+# TOOLS (nodtool, 7zr, on Linux and Mac xdelta3), on a Mac SDL3_FRAMEWORK (SDL's own, from its .dmg),
 # FONTS (Dolphin's Sys/GC: its free fonts and dsp_coef.bin), SHADERS (a sources2 folder: the renderer's own
 # shader sources, collected while playing), LICENSES (the licence texts named in tools/kit/package/KIT.txt)
 set -euo pipefail
@@ -10,10 +11,22 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -p "$OUT"/{bin,config,fonts,tools,shadercache,licenses}
 "$ROOT/tools/kit/make-kit.sh" "$SYS" "$OUT/kit"
 # Never named SETUP: Windows takes such a file for an installer, and virus scanners look harder at it
-if [ "$SYS" = windows ]; then cp "$SETUP_BIN" "$OUT/The Last Story Launcher.exe"; else cp "$SETUP_BIN" "$OUT/The Last Story Launcher"; fi
+if [ "$SYS" = windows ]; then cp "$SETUP_BIN" "$OUT/The Last Story Launcher.exe"
+elif [ "$SYS" = macos ]; then cp -R "$SETUP_BIN" "$OUT/The Last Story Launcher.app"
+else cp "$SETUP_BIN" "$OUT/The Last Story Launcher"; fi
 if [ "$SYS" = windows ]; then
   cp "$BUILD"/SDL3.dll "$OUT/bin/" 2>/dev/null || cp "${SDL3_DLL:?}" "$OUT/bin/"
   cp "$TOOLS"/{nodtool,7zr}.exe "$OUT/tools/"
+elif [ "$SYS" = macos ]; then
+  cp "$TOOLS"/{nodtool,7zr,xdelta3} "$OUT/tools/"
+  cp -R "${SDL3_FRAMEWORK:?}" "$OUT/bin/SDL3.framework"
+  A="$OUT/The Last Story Launcher.app/Contents/Resources"
+  mkdir -p "$A"
+  I=$(mktemp -d)
+  for s in 16 32 128 256 512; do convert "$ROOT/art/icon/icon-512.png" -resize ${s}x${s} "$I/$s.png"; done
+  png2icns "$A/icon.icns" "$I"/{16,32,128,256,512}.png > /dev/null
+  rm -rf "$I"
+  convert "$ROOT/art/icon/icon-256.png" -resize 128x128 "$OUT/bin/icon.bmp"
 else
   cp "$TOOLS"/{nodtool,7zr,xdelta3} "$OUT/tools/"
   cp "$ROOT/art/icon/icon-256.png" "$OUT/icon.png"

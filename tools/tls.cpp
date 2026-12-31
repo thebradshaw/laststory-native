@@ -35,6 +35,10 @@ void exitmenu_paint(int choice, int ww, int wh, MenuPicture& out, int language, 
 #else
 #include <unistd.h>
 #endif
+#ifdef __APPLE__
+#include <crt_externs.h>
+#include <mach-o/dyld.h>
+#endif
 
 // Half at 60 frames a second: what the recompiled code multiplies the engine's speed by (speed60.py).
 double g_tls_speed = [] { const char* e = std::getenv("TLS_SLOWMO60"); return e && *e == '1' ? 0.5 : 1.0; }();
@@ -1013,6 +1017,10 @@ void hbm_create(PPCContext& c) {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
     }
+#elif defined(__APPLE__)
+    char exe[4096];
+    uint32_t n = sizeof exe;
+    if (!_NSGetExecutablePath(exe, &n)) execv(exe, *_NSGetArgv());
 #else
     std::ifstream f("/proc/self/cmdline", std::ios::binary);
     std::string all((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());

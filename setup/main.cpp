@@ -687,6 +687,8 @@ void draw_page() {
         push(640, 512, "PUSH");
 #ifdef _WIN32
         write(Sans, 14, "An unofficial PC port. It needs your own USA or European disc.", 640, 640, kGrey);
+#elif defined(__APPLE__)
+        write(Sans, 14, "An unofficial port. It needs your own USA or European disc. Mac version: experimental.", 640, 640, kGrey);
 #else
         write(Sans, 14, "An unofficial port. It needs your own USA or European disc. Linux and Steam Deck version: experimental.", 640, 640, kGrey);
 #endif
@@ -1054,8 +1056,17 @@ void run_script() {
 int main(int argc, char** argv) {
     if (const char* base = SDL_GetBasePath()) {      // its own folder, wherever it is started from
         std::error_code e;
-        std::filesystem::current_path(std::filesystem::path((const char8_t*)base), e);
+        std::filesystem::path here((const char8_t*)base);
+#ifdef __APPLE__
+        // (on a Mac it is "The Last Story Launcher.app": SDL gives its Contents/Resources, the folder is the app's)
+        for (auto p = here; p.has_relative_path() && p != p.parent_path(); p = p.parent_path())
+            if (p.extension() == ".app") { here = p.parent_path(); break; }
+#endif
+        std::filesystem::current_path(here, e);
     }
+#ifdef __APPLE__
+    let_programs_run();
+#endif
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
     SDL_SetAppMetadata("The Last Story SETUP", "1.2", "laststory-native");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SETUP", SDL_GetError(), nullptr); return 1; }

@@ -3,16 +3,20 @@ What SETUP builds the game with (the "kit" folder) and what the game is linked w
 build-game.py, tools/, wiikit/, lib/*.cpp.o*    this port (GPL-3.txt) and wiikit (pc-thelaststory-wiikit-LICENSE.txt)
 lib/play.profdata    how often each function ran in test play, by address: counts, no code
 py/                  Python 3.12.8 (kit/py/LICENSE.txt), https://www.python.org
-                     Linux: built by python-build-standalone, https://github.com/astral-sh/python-build-standalone
+                     Linux and Mac: built by python-build-standalone, https://github.com/astral-sh/python-build-standalone
 cc/ on Windows       clang and lld 18.1.8 from llvm-mingw 20240619 (LLVM-LICENSE.txt), https://github.com/mstorsjo/llvm-mingw
 cc/zig on Linux      Zig 0.13.0 (cc/LICENSE-zig.txt), used only for the clang and lld 18 in it (LLVM-LICENSE.txt),
                      https://ziglang.org
+cc/ on a Mac         Zig 0.13.0 for macOS (cc/LICENSE-zig.txt), its clang 18 and linker, and from its library only
+                     libSystem.tbd and SDKSettings.json (MIT)
+lib/libc++*.a, libcompiler_rt.a on a Mac    LLVM's libc++, libc++abi and compiler-rt as Zig builds them (LLVM-LICENSE.txt,
+                     Apache 2.0 with LLVM Exceptions); lib/ppc.h holds parts of libc++'s headers and Zig's macOS headers
 lib/libstdc++.a, libgcc*.a, crtbegin*, crtend*    GCC's runtime, GPL-3.0 with the GCC Runtime Library Exception 3.1
                      (GCC-RUNTIME.txt). lib/ppc.h holds parts of its headers, read in.
 lib/ on Windows      the mingw-w64 runtime and its import libraries (MINGW-W64.txt), https://www.mingw-w64.org
 lib/ on Linux        the GNU C Library 2.35 to link against (LGPL-2.1 or later, GLIBC.txt), unchanged from Ubuntu 22.04:
                      https://launchpad.net/ubuntu/+source/glibc
-SDL 3.2.24           SDL3-LICENSE.txt, https://libsdl.org
+SDL 3.2.24           SDL3-LICENSE.txt, https://libsdl.org (on a Mac bin/SDL3.framework, SDL's own build)
 
 fonts/font_western.bin, font_japanese.bin    Dolphin's free boot fonts, made from Droid Sans (Google, Apache License 2.0)
 fonts/dsp_coef.bin   Dolphin's free resampling table (Dolphin Emulator, GPL-2.0 or later), https://dolphin-emu.org

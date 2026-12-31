@@ -90,5 +90,8 @@ void watch_downloads(Watch& w);
 struct Window { int x, y, w, h; bool fullscreen; bool fast; };      // fast: on a screen of 120 Hz or more
 SDL_Process* start_game(const Settings& s, const Window& at, std::string& problem);
 uint64_t game_said();                                // how much is in its log.txt
+#ifdef __APPLE__
+void let_programs_run();                              // the download's mark taken off SETUP's programs
+#endif
 void keep_log(int start);                            // as log-stuck-N.txt, before another start
 bool game_showing();                                 // its title screen has come up

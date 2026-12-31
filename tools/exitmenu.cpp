@@ -21,16 +21,21 @@
 
 #ifdef _WIN32
 #define SECTION ".section .rdata,\"dr\"\n"
+#define SYM(n) #n
+#elif defined(__APPLE__)
+#define SECTION ".section __TEXT,__const\n"
+#define SYM(n) "_" #n                                  /* (Mach-O's names have an underscore in front) */
 #else
 #define SECTION ".section .rodata\n"
+#define SYM(n) #n
 #endif
 __asm__(SECTION
-        ".globl menu_font_latin\n"
-        ".balign 16\nmenu_font_latin: .incbin \"" MENU_FONT_LATIN "\"\n"
-        ".globl menu_font_title\n"
-        ".balign 16\nmenu_font_title: .incbin \"" MENU_FONT_TITLE "\"\n"
-        ".globl menu_font_jp\n"
-        ".balign 16\nmenu_font_jp: .incbin \"" MENU_FONT_JP "\"\n"
+        ".globl " SYM(menu_font_latin) "\n"
+        ".balign 16\n" SYM(menu_font_latin) ": .incbin \"" MENU_FONT_LATIN "\"\n"
+        ".globl " SYM(menu_font_title) "\n"
+        ".balign 16\n" SYM(menu_font_title) ": .incbin \"" MENU_FONT_TITLE "\"\n"
+        ".globl " SYM(menu_font_jp) "\n"
+        ".balign 16\n" SYM(menu_font_jp) ": .incbin \"" MENU_FONT_JP "\"\n"
         ".text\n");
 extern "C" const unsigned char menu_font_latin[], menu_font_title[], menu_font_jp[];
 

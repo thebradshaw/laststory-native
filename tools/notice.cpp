@@ -13,12 +13,17 @@
 // Jura SemiBold (SIL Open Font License, setup/fonts), put into the program as it is
 #ifdef _WIN32
 #define SECTION ".section .rdata,\"dr\"\n"
+#define SYM(n) #n
+#elif defined(__APPLE__)
+#define SECTION ".section __TEXT,__const\n"
+#define SYM(n) "_" #n                                  /* (Mach-O's names have an underscore in front) */
 #else
 #define SECTION ".section .rodata\n"
+#define SYM(n) #n
 #endif
 __asm__(SECTION
-        ".globl notice_font\n"
-        ".balign 16\nnotice_font: .incbin \"" NOTICE_FONT "\"\n"
+        ".globl " SYM(notice_font) "\n"
+        ".balign 16\n" SYM(notice_font) ": .incbin \"" NOTICE_FONT "\"\n"
         ".text\n");
 extern "C" const unsigned char notice_font[];
 

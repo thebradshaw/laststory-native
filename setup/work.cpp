@@ -13,6 +13,14 @@
 #endif
 #include <windows.h>
 #endif
+#ifdef __APPLE__
+#if __has_include(<sys/xattr.h>)
+#include <sys/xattr.h>
+#else                                                // (the headers Zig brings for macOS have no sys/xattr.h)
+extern "C" int removexattr(const char* path, const char* name, int options);
+#define XATTR_NOFOLLOW 0x0001
+#endif
+#endif
 namespace fs = std::filesystem;
 
 namespace {
@@ -66,6 +74,7 @@ SDL_Process* start(SDL_PropertiesID p) {
     return SDL_CreateProcessWithProperties(p);
 #endif
 }
+
 
 std::string sha1_of(const fs::path& p) {
     std::ifstream f(p, std::ios::binary);
@@ -626,6 +635,9 @@ std::string shader_cache(const Settings& s) {
 #ifdef _WIN32
     const char* local = SDL_getenv("LOCALAPPDATA");
     const std::string cache = std::string(local ? local : ".") + "\\TheLastStoryNative\\shadercache";
+#elif defined(__APPLE__)
+    const char* user = SDL_getenv("HOME");
+    const std::string cache = (user && *user ? std::string(user) : fs::current_path(e).string()) + "/Library/Caches/TheLastStoryNative/shadercache";
 #else
     const char *own = SDL_getenv("XDG_CACHE_HOME"), *user = SDL_getenv("HOME");
     const std::string home = own && *own == '/' ? own : user && *user ? std::string(user) + "/.cache" : fs::current_path(e).string();
@@ -813,3 +825,17 @@ void keep_log(int start) {
     std::error_code e;
     fs::copy_file("log.txt", "log-stuck-" + std::to_string(start) + ".txt", fs::copy_options::overwrite_existing, e);
 }
+
+#ifdef __APPLE__
+// A download's files are marked as from the internet (com.apple.quarantine), and macOS stops each program so marked
+// that isn't signed by a known developer: the compiler, Python and the tools SETUP starts. The player opened SETUP
+// itself, so its folder's programs are let through by taking the mark off them.
+void let_programs_run() {
+    std::error_code e;
+    for (const char* dir : {"kit", "tools", "bin", "The Last Story Launcher.app"}) {
+        removexattr(dir, "com.apple.quarantine", XATTR_NOFOLLOW);
+        for (fs::recursive_directory_iterator i(dir, e), end; !e && i != end; i.increment(e))
+            removexattr(i->path().c_str(), "com.apple.quarantine", XATTR_NOFOLLOW);
+    }
+}
+#endif
