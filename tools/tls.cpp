@@ -1131,7 +1131,9 @@ void install() {
                 if (tag_kind >= 2)
                     for (int r = 31; r >= 28; --r) k = k * 0x9E3779B97F4A7C15ull ^ c.r[r];
                 uint64_t h = k * 0xFF51AFD7ED558CCDull;
-                tag = ((uint32_t)(h >> 32) & ~2u) | 1;          // (low bits 01: a position matrix)
+                tag = ((uint32_t)(h >> 32) & ~6u) | 1;          // (low bits 01: a position matrix)
+                // a figure's bone, of its set of matrices, not a thing's only one (Model_DrawShapeMtx's two loops)
+                if (c.lr == 0x8009BACC || c.lr == 0x8009BB30) tag |= 4;
                 st8(0xCC008000, 0x10);                         // XF load, one word, to 0x1100: the name
                 st32(0xCC008000, 0x1100);
                 st32(0xCC008000, tag);

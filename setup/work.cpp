@@ -391,10 +391,12 @@ const std::vector<Setting> kSettings = {
     {"SETUP_MUSIC", "Music in SETUP", "The music of these pages. The note in the corner switches it too.", {{"1", "On"}, {"0", "Off"}}, 3},
     {"COPYRIGHT", "Title's copyright line", "Its size on the title screen.", {{"60", "Small"}, {"100", "As on the Wii"}, {"0", "Hidden"}}, 3},
     {"BATTLESTART", "BATTLE START label", "Its size over the button.", {{"70", "Small"}, {"100", "As on the Wii"}}, 3},
+    {"LANGUAGE", "Game language", "The language of the game's texts. The voices stay as they are, and so does this program.", {{"en", "English"}, {"fr", "Français"}, {"es", "Español"}}, 3},
     {"HINTS", "Spoken battle hints", "Some hints are said over and over until you act on them. Once per battle: after the first time, that hint stays quiet until the next battle.", {{"repeat", "Repeated, as on the Wii"}, {"once", "Once per battle"}}, 3},
     {"STRAP", "Wrist strap screen", "The Wii's reminder before the title.", {{"0", "Off"}, {"1", "On"}}, 3},
     {"LOADING", "Loading notice", "The notice while the game changes scenes.", {{"0", "Off"}, {"1", "On"}}, 3},
 
+    {"SHADERS", "Effects kept", "The picture effects built for this PC's graphics card, about 100 MB. Beside the game: in its own folder, for a system drive that is slow or full. SETUP builds them anew there at its next start.", {{"user", "In your user folder"}, {"here", "Beside the game"}}, 4},
     {"PROFILE", "Busy code in log.txt", "Lists what the game is busy with every 10 seconds. For finding slow spots.", {{"0", "Off"}, {"1", "On"}}, 4},
     {"PRESENT", "Frame timing", "Old: the game's own timer, as in build 27.", {{"new", "New"}, {"old", "Old"}}, 4},
     {"CAMERA", "In-between camera", "Old: as in build 36.", {{"game", "The game's"}, {"old", "Old"}}, 4},
@@ -564,8 +566,13 @@ void build_undub(Job& job, const fs::path& patch) {
 
 // ---- the graphics effects, built for this PC's driver before the game needs them
 // Shaders are kept per user, so a new copy of this folder keeps them. The sources that came with it are put there.
-std::string shader_cache() {
+// Or beside the game (SHADERS=here), for a system drive that is slow or full.
+std::string shader_cache(const Settings& s) {
     std::error_code e;
+    if (s.get("SHADERS") == "here") {
+        fs::create_directories(fs::path("shadercache") / "sources2", e);
+        return "shadercache";
+    }
 #ifdef _WIN32
     const char* local = SDL_getenv("LOCALAPPDATA");
     const std::string cache = std::string(local ? local : ".") + "\\TheLastStoryNative\\shadercache";
@@ -581,11 +588,11 @@ std::string shader_cache() {
     return cache;
 }
 
-void Effects::start_building() {                     // (copying the sources can take a while: not in the pages' way)
-    if (!thread.joinable()) thread = std::thread([this] { begin(); begun = true; });
+void Effects::start_building(const Settings& s) {    // (copying the sources can take a while: not in the pages' way)
+    if (!thread.joinable()) thread = std::thread([this, s] { where = shader_cache(s); begin(); begun = true; });
 }
 void Effects::begin() {
-    const std::string cache = shader_cache(), exe = utf8(fs::path("bin") / (std::string("wiiboot") + kExe));
+    const std::string cache = where, exe = utf8(fs::path("bin") / (std::string("wiiboot") + kExe));
     std::error_code e;
     total = done = 0;
     if (!program_ready()) return;
@@ -628,7 +635,7 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
     std::error_code e;
     fs::create_directories("nand", e);
     fs::remove(kReady, e);
-    const std::string cache = shader_cache();
+    const std::string cache = shader_cache(s);
 
     SDL_Environment* env = SDL_CreateEnvironment(true);
     auto set = [&](const char* k, const std::string& v) { SDL_SetEnvironmentVariable(env, k, v.c_str(), true); };
@@ -680,7 +687,7 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
 
     std::vector<std::string> a = {utf8(fs::path("bin") / (std::string("wiiboot") + kExe)), "game", "--symbols", utf8(fs::path("bin") / "symbols.tsv"),
                                   "--nand", "nand", "--fonts", "fonts", "--keys", utf8(fs::path("config") / (is("CONFIRM", "B") ? "keys-confirm-b.txt" : "keys-confirm-a.txt")),
-                                  "--scale", s.get("SCALE"), "--shader-cache", cache};
+                                  "--scale", s.get("SCALE"), "--shader-cache", cache, "--language", s.get("LANGUAGE")};
     if (at.fullscreen) a.push_back("--fullscreen");
     else {
         set("WIIKIT_WINDOW_AT", std::to_string(at.x) + "," + std::to_string(at.y));

@@ -1012,7 +1012,7 @@ int main(int argc, char** argv) {
     SDL_SetAppMetadata("The Last Story SETUP", "1.2", "laststory-native");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SETUP", SDL_GetError(), nullptr); return 1; }
     settings.load();
-    effects.start_building();
+    effects.start_building(settings);
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
     if (settings.get("FULLSCREEN") == "1") flags |= SDL_WINDOW_FULLSCREEN;
     if (!SDL_CreateWindowAndRenderer("The Last Story", 1280, 720, flags, &window, &ren)) {
@@ -1065,7 +1065,7 @@ int main(int argc, char** argv) {
             else if (stopped) turn(Menu);
             else if (work == Unpacking && !program_ready()) start_build();
             else {
-                if (work == Building) { effects.stop(); effects.begun = false; effects.start_building(); SDL_FlashWindow(window, SDL_FLASH_UNTIL_FOCUSED); }
+                if (work == Building) { effects.stop(); effects.begun = false; effects.start_building(settings); SDL_FlashWindow(window, SDL_FLASH_UNTIL_FOCUSED); }
                 if (work == Voices) { settings.values["UNDUB"] = "1"; settings.save(); }
                 if (work == Textures) {
                     settings.values["HDTEX"] = "own";
