@@ -64,7 +64,7 @@ struct Effects {
     std::atomic<bool> begun{false};                  // until then they are the thread's
     std::thread thread;
     void start_building(const Settings& s);
-    void begin();
+    void begin(bool vulkan);
     bool building();                                 // ask now and then: it takes in how far they are
     void stop();
     ~Effects() { stop(); }

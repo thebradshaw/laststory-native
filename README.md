@@ -100,7 +100,7 @@ JS-linger (GPLv3, itself built on this port): smoother fast movement, materials 
 
 How the release packages are made: `docs/release.md`. To build by hand:
 
-Python 3.8+, CMake, Ninja, clang and SDL3; OpenGL 4.5 to run.
+Python 3.8+, CMake, Ninja, clang and SDL3; OpenGL 4.5 to run, or Vulkan 1.3 (`docs/vulkan.md`: needs glslang to build).
 
 ```sh
 git clone --recursive https://github.com/thebradshaw/laststory-native

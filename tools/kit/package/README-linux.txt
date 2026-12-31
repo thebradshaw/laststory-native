@@ -1,4 +1,4 @@
-The Last Story - native Linux port, EXPERIMENTAL, version 1.2
+The Last Story - native Linux port, EXPERIMENTAL, version 1.3 test 1
 =============================================================
 
 An unofficial port of the Wii game, for the USA disc (SLSEXJ) or the European
@@ -118,6 +118,10 @@ All of these are in SETUP, under Settings. They are kept in settings.txt:
                  closer. A: the game's own way round, A fires.
   PROFILE=0      1: every 10 seconds, log.txt lists which code the game is
                  busy in. For finding slow spots; leave it at 0 otherwise.
+  RENDERER=vulkan  how the game talks to the graphics card. Vulkan is new in
+                 this version and asks less of the processor. opengl: as before.
+                 Where Vulkan is missing the game takes OpenGL by itself, and
+                 log.txt says why.
   VSYNC=0        1 makes each frame wait for your screen's refresh. It
                  slowed the game down in build 5, so it is off by default.
   SHADOWS=0      1: always the high-quality shadows (no blocky simplified ones).

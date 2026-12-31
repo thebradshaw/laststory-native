@@ -1093,7 +1093,7 @@ void port_state(State& s) {
     s.io(said.borrowed);
 }
 
-constexpr const char* VERSION = "1.2";             // (setup/main.cpp has it too)
+constexpr const char* VERSION = "1.3 test 1";             // (setup/main.cpp has it too)
 void install() {
     rt_log("tls: version %s", VERSION);
     if (const char* e = std::getenv("TLS_STATES"); e && *e) state_set_folder(e);

@@ -43,7 +43,7 @@ echo '// (in ppc.h)' > "$OUT/lib/cstddef"
 
 if [ "$SYS" = windows ]; then
   { printf '%s\n' "-m i386pep --subsystem windows -Bstatic -s" kit/lib/crt2.o kit/lib/crtbegin.o -Lkit/lib GAME $port \
-      "-lwinmm kit/lib/libSDL3.dll.a -lstdc++" --start-group \
+      "-lwinmm kit/lib/libSDL3.dll.a kit/lib/libglslang.a kit/lib/libglslang-default-resource-limits.a -lstdc++" --start-group \
       "-lmingw32 -lgcc -lgcc_eh -lmoldname -lmingwex -lmsvcrt -lpthread -lgdi32 -lwinspool -lshell32 -lole32 -loleaut32 -luuid -lcomdlg32 -ladvapi32 -luser32 -lkernel32" \
       --end-group kit/lib/crtend.o; } > "$OUT/lib/link.txt"
   B=$(ls -d "$TC"/llvm-mingw-*/bin)
@@ -57,7 +57,7 @@ if [ "$SYS" = windows ]; then
 else
   { printf '%s\n' "-z relro --hash-style=gnu --eh-frame-hdr -m elf_x86_64 -pie -s -dynamic-linker /lib64/ld-linux-x86-64.so.2" \
       kit/lib/Scrt1.o kit/lib/crti.o kit/lib/crtbeginS.o -Lkit/lib GAME $port \
-      kit/lib/libSDL3.a kit/lib/libstdc++.a kit/lib/libm.so.6 kit/lib/libmvec.so.1 kit/lib/libgcc.a kit/lib/libgcc_eh.a kit/lib/libc.so.6 \
+      kit/lib/libSDL3.a kit/lib/libglslang.a kit/lib/libglslang-default-resource-limits.a kit/lib/libstdc++.a kit/lib/libm.so.6 kit/lib/libmvec.so.1 kit/lib/libgcc.a kit/lib/libgcc_eh.a kit/lib/libc.so.6 \
       kit/lib/libc_nonshared.a "--as-needed kit/lib/ld-linux-x86-64.so.2 --no-as-needed" kit/lib/libgcc.a kit/lib/libgcc_eh.a kit/lib/crtendS.o kit/lib/crtn.o; } > "$OUT/lib/link.txt"
   cp "$TC"/zig/ziglang/zig "$OUT/cc/"
   cp "$TC"/zig/ziglang/LICENSE "$OUT/cc/LICENSE-zig.txt"
@@ -97,5 +97,5 @@ n=$({ llvm-nm-18 --defined-only "$OUT"/lib/*.cpp.o* 2>/dev/null || true; } | gre
 [ "$n" = 0 ] || { echo "recompiled code in the kit: $n functions" >&2; exit 1; }
 # By this SETUP knows whether a program was built with this kit
 sum=$(cd "$OUT" && find build-game.py lib tools wiikit -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-12)
-echo "${VERSION:-1.2} $sum" > "$OUT/version.txt"
+echo "${VERSION:-1.3 test 1} $sum" > "$OUT/version.txt"
 du -sh "$OUT"

@@ -24,6 +24,8 @@ sed 's/\r$//' "$ROOT/tools/kit/package/README-$SYS.txt" | if [ "$SYS" = windows 
 cp "$ROOT"/config/{counters60,keys-confirm-a,keys-confirm-b}.txt "$OUT/config/"
 cp "$FONTS"/{font_western,font_japanese,dsp_coef}.bin "$OUT/fonts/"
 cp -r "$SHADERS" "$OUT/shadercache/sources2"
+# The states each shader is drawn in, collected while playing (hashes and settings only): the graphics card's programs are built ahead
+if [ -n "${VULKAN_STATES:-}" ]; then cp "$VULKAN_STATES" "$OUT/shadercache/vulkan-states-known.txt"; fi
 cp "$LICENSES"/*.txt "$OUT/licenses/"
 cp "$ROOT/tools/kit/package/KIT.txt" "$OUT/licenses/"
 cp "$ROOT"/setup/fonts/*-OFL.txt "$OUT/licenses/"           # (the fonts inside the launcher and the game: KIT.txt)

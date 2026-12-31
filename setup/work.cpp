@@ -18,7 +18,7 @@ namespace fs = std::filesystem;
 namespace {
 const fs::path kGame = "game", kPart = "game.unpacking", kOld = "game.replaced";
 const fs::path kOwnPack = "texture-pack.txt";          // names the folder of the player's own textures (UTF-8)
-const fs::path kUndub = "undub", kReady = "title.ready";
+const fs::path kUndub = "undub", kReady = "title.ready", kVulkanTries = "vulkan-tries.txt";
 constexpr uint64_t kGameBytes = 5043092217ull;       // the unpacked disc's files, together
 // sys/main.dol's SHA-1 on the discs the port knows: the American one it was made from, and the European one, the
 // same build but for six online functions (tools/region.py moves the port's few addresses for it)
@@ -401,6 +401,7 @@ const std::vector<const char*> kPages = {"Picture", "Effects", "Controls", "Extr
 const std::vector<Setting> kSettings = {
     {"FPS", "Frame rate", "How smooth the picture moves. The game plays at the same speed with each. Automatic goes by your screen. 120 is experimental: it needs a 120 Hz screen, and drops to 60 where the PC falls behind.", {{"auto", "Automatic"}, {"60", "60"}, {"120", "120 (experimental)"}, {"30", "30, as on the Wii"}, {"native", "60 by the game (experimental)"}}, 0},
     {"SCALE", "Resolution", "Automatic matches your screen, up to 4K, and gives way in small steps while playing where the graphics card can't keep up. The others stay as they are.", {{"0", "Automatic"}, {"1", "Wii"}, {"1.75", "900p"}, {"2", "1080p"}, {"3", "1440p"}, {"4", "4K"}}, 0},
+    {"RENDERER", "Graphics", "How the game talks to the graphics card. Vulkan is new and asks less of the processor. If it does not start or looks wrong, choose OpenGL.", {{"vulkan", "Vulkan (new)"}, {"opengl", "OpenGL"}}, 0},
     {"HDTEX", "HD textures (Beta)", "Still being tried out. Sharpens menus, text, maps, skies and more with a pack made for Dolphin, such as Matrix2525's HD GUI+ or the UHD pack. Add one under Texture pack in the menu.", {{"0", "Off"}, {"1", "Matrix2525's pack"}, {"own", "Your own pack"}}, 0},
     {"FULLSCREEN", "Full screen", "For SETUP and the game. F11 also switches it while playing.", {{"1", "On"}, {"0", "Off"}}, 0},
     {"SHOWFPS", "Frame rate in the title bar", "Shows the frames per second in the window's title bar. F10 also switches it while playing.", {{"0", "Off"}, {"1", "On"}}, 0},
@@ -617,6 +618,14 @@ void build_undub(Job& job, const fs::path& patch) {
 // ---- the graphics effects, built for this PC's driver before the game needs them
 // Shaders are kept per user, so a new copy of this folder keeps them. The sources that came with it are put there.
 // Or beside the game (SHADERS=here), for a system drive that is slow or full.
+// Vulkan, as chosen: but where the game ended twice in a row before its title screen, OpenGL, until OpenGL was chosen
+// by hand once (that forgets it).
+int vulkan_failed() {
+    int n = 0;
+    std::ifstream(kVulkanTries) >> n;
+    return n;
+}
+bool use_vulkan(const Settings& s) { return s.get("RENDERER") != "opengl" && vulkan_failed() < 2; }
 std::string shader_cache(const Settings& s) {
     std::error_code e;
     if (s.get("SHADERS") == "here") {
@@ -635,13 +644,14 @@ std::string shader_cache(const Settings& s) {
     fs::create_directories(sources, e);
     for (fs::directory_iterator i(fs::path("shadercache") / "sources2", e), end; !e && i != end; i.increment(e))
         if (i->path().extension() == ".src") { std::error_code x; fs::copy_file(i->path(), sources / i->path().filename(), fs::copy_options::update_existing, x); }
+    fs::copy_file(fs::path("shadercache") / "vulkan-states-known.txt", sources.parent_path() / "vulkan-states-known.txt", fs::copy_options::overwrite_existing, e);
     return cache;
 }
 
 void Effects::start_building(const Settings& s) {    // (copying the sources can take a while: not in the pages' way)
-    if (!thread.joinable()) thread = std::thread([this, s] { where = shader_cache(s); begin(); begun = true; });
+    if (!thread.joinable()) thread = std::thread([this, s] { where = shader_cache(s); begin(use_vulkan(s)); begun = true; });
 }
-void Effects::begin() {
+void Effects::begin(bool vulkan) {
     const std::string cache = where, exe = utf8(fs::path("bin") / (std::string("wiiboot") + kExe));
     std::error_code e;
     total = done = 0;
@@ -650,7 +660,7 @@ void Effects::begin() {
     const int parts = std::clamp(SDL_GetNumLogicalCPUCores() / 2, 1, 6);
     for (int k = 0; k < parts; ++k) {
         const std::string part = std::to_string(k), of = std::to_string(parts);
-        const char* args[] = {exe.c_str(), "--prepare-shaders", cache.c_str(), part.c_str(), of.c_str(), nullptr};
+        const char* args[] = {exe.c_str(), "--prepare-shaders", cache.c_str(), part.c_str(), of.c_str(), vulkan ? "--vulkan" : nullptr, nullptr};
         const SDL_PropertiesID p = SDL_CreateProperties();
         SDL_SetPointerProperty(p, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void*)args);
         SDL_SetNumberProperty(p, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
@@ -686,6 +696,9 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
     fs::create_directories("nand", e);
     fs::remove(kReady, e);
     const std::string cache = shader_cache(s);
+    const bool vulkan = use_vulkan(s);
+    if (vulkan) { const int n = vulkan_failed() + 1; std::ofstream(kVulkanTries) << n << "\n"; }     // (taken back when the title is up)
+    else if (s.get("RENDERER") == "opengl") fs::remove(kVulkanTries, e);
 
     SDL_Environment* env = SDL_CreateEnvironment(true);
     auto set = [&](const char* k, const std::string& v) { SDL_SetEnvironmentVariable(env, k, v.c_str(), true); };
@@ -760,6 +773,7 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
     if (is("FPS", "60") || (is("FPS", "auto") && !at.fast)) a.push_back("--interpolate");
     if (is("FPS", "120") || (is("FPS", "auto") && at.fast)) a.push_back("--hfr");
     if (is("VSYNC", "1")) a.push_back("--vsync");
+    if (vulkan) a.push_back("--vulkan");
     std::vector<const char*> args;
     for (const auto& x : a) args.push_back(x.c_str());
     args.push_back(nullptr);
@@ -783,6 +797,7 @@ bool game_showing() {
     std::error_code e;
     if (!fs::exists(kReady, e)) return false;
     fs::remove(kReady, e);
+    fs::remove(kVulkanTries, e);
     return true;
 }
 bool has_ended(SDL_Process* p, int& code) {
