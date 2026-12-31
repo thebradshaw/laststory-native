@@ -1,6 +1,8 @@
+diff --git a/runtime/video.cpp b/runtime/video.cpp
+index 220b3f6..f860fed 100644
 --- a/runtime/video.cpp
 +++ b/runtime/video.cpp
-@@ -288,7 +288,10 @@
+@@ -306,7 +306,10 @@ bool dump_ps = false;                              // WIIKIT_SHADERDUMP: log the
  // than without (17 ms). The game itself runs exactly as before.
  constexpr uint32_t XI_POS = 0x100, XI_NRM = 0x60, XI_PRJ = 7, XI_WORDS = XI_POS + XI_NRM + XI_PRJ;
  // (vbo_seq: the quarter of the vertex ring its vertices went into, counted from 1 on; 0: not uploaded)
@@ -12,7 +14,7 @@
  // A frame's commands: stretches of the game's own record buffers, held as long as the frame is
  // (build 52; a copy of all of them, the vertices tens of megabytes a frame, before)
  using Buf = std::shared_ptr<const std::vector<uint8_t>>;
-@@ -296,7 +299,7 @@
+@@ -314,7 +317,7 @@ struct Seg { Buf own; const uint8_t *from, *to; };
  struct SegPos { size_t seg; const uint8_t* at; };
  struct FrameRec { std::vector<Seg> segs; std::vector<DrawRec> draws; std::vector<uint32_t> xfs, counts; std::vector<SegPos> copies; };
  FrameRec fr_prev, fr_cur;
@@ -21,10 +23,10 @@
  TlsDrawMap<uint32_t> cur_n_key, cur_n_loose;
  std::unordered_map<uint32_t, int> tex_ups, tex_ups_cur;          // texture uploads in the frame, by id   // how many of each kind the current frame draws
  struct TlsRoot {
-@@ -2704,59 +2707,127 @@
+@@ -3238,59 +3241,127 @@ static uint32_t tls_skin_owner(uint64_t rows) {
      return owner;
  }
-
+ 
 +// Lights and material passes can change colour, normals, texture IDs and
 +// coordinates without changing skinning. Hash just enough to find candidates.
 +// Always verify the complete shape before using a different pose history.
@@ -76,7 +78,7 @@
      Change changed[64/3];
 +    uint64_t masked = 0;
      unsigned count = 0;
-
+ 
      void check(const DrawRec& cur, const uint8_t* pieces) {
          if (!cur.owner || cur.view != view_idx || cur.rows != draw_rows || cur.vtx != pieces ||
              !(draw_rows & row_prev_ok) || mid_t != .5f) return;
@@ -180,7 +182,7 @@
              aff_mul(view_half, halfway, eye);
              bool finite = true;
              for (float v : eye) finite &= std::fabs(v) < 1.e30f;
-@@ -2765,12 +2836,16 @@
+@@ -3299,12 +3370,16 @@ struct TlsSkinDraw {
              saved.at = at;
              std::memcpy(saved.mid.data(), xf+at, 48);
              std::memcpy(saved.prev.data(), row_prev+at, 48);
@@ -198,7 +200,7 @@
          for (unsigned k=0; k<count; ++k) {
              const auto& s = changed[k];
              std::memcpy(xf+s.at, s.mid.data(), 48);
-@@ -2848,7 +2923,17 @@
+@@ -3421,7 +3496,17 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
          if (!mid_mode) {
              fr_cur.draws.push_back({key, loose, pieces, len, 0, 0, 0, uint32_t(views_cur.size()), draw_rows});
              own = &fr_cur.draws.back();
@@ -217,7 +219,7 @@
              // The draw count owns the live range. Each slot is completely
              // overwritten below. Reusing it avoids a 1436-byte zero fill per
              // draw, even on a cut where the midpoint is suppressed.
-@@ -2884,6 +2969,7 @@
+@@ -3458,6 +3543,7 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
                  a = &fr_prev.draws[it->second[ko]], full = true;
              else if (auto jt = prev_by_loose.find(loose); jt != prev_by_loose.end() && lo < jt->second.size() && jt->second.size() == cur_n_loose[loose])
                  a = &fr_prev.draws[jt->second[lo]];
@@ -225,7 +227,7 @@
              // a match by order whose matrix lands far from where the camera
              // would have taken it is another object of the same kind (the
              // order shifted): halfway between the two would put it nowhere
-@@ -2929,7 +3015,7 @@
+@@ -3503,7 +3589,7 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
                      float best = 1e30f, second = 1e30f;
                      uint32_t at = UINT32_MAX;
                      for (uint32_t idx : it->second) {
@@ -234,7 +236,7 @@
                          const uint32_t* xa = &fr_prev.xfs[(size_t)idx * XI_WORDS];
                          float ta[3] = {f32(xa[row * 4 + 3]), f32(xa[row * 4 + 7]), f32(xa[row * 4 + 11])}, p[3];
                          for (int r = 0; r < 3; ++r)
-@@ -5220,9 +5306,12 @@
+@@ -5852,9 +5938,12 @@ void interp_frame_end() {
      fr_cur.draws.clear();
      // Keep transform storage at its high-water mark for the next use.
      fr_cur.copies.clear();

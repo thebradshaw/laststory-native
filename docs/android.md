@@ -62,3 +62,24 @@ packages.termux.dev, www.python.org, sourceware.org, www.7-zip.org and github.co
 The result here was byte-identical to its own 0.5.2 build (sha256 c99a2219…). Test builds for Chris are signed
 with the phone check's test key, package `org.laststory.nativeport`, so they don't install over JS-linger's
 signed release, and vice versa.
+
+## On the current PC code (2026-12-31)
+
+JS-linger's patches were made against `patches/wiikit-local.patch` as of 1.1. Main has moved on (save states, HDR,
+the exit menu, notices, cheats, joined strips, kept materials and samplers, the PC's own take on JS-linger's motion
+ideas), so the 22 Android patches were rebased onto it (a git rebase of one commit per patch; conflicts by hand).
+The rules used:
+
+- The staged wiikit (`build/android/stage/wiikit`) is only the Android build's, so PC behaviour can't change.
+- Motion and in-between frames on Android stay JS-linger's (motion, pose, continuity, attachment, weapon, shadow
+  and material patches win); the PC's straight bones, `moves_on` and flat shadow casters are left out there
+  (`straight` is 0 in `mtx_halfway`).
+- Everything else of main's comes along. Desktop-only parts are behind `#ifndef TLS_PORTABLE`: the HDR window, the
+  black-picture context test, the threaded shader load.
+- The device link (`android/device/link.txt`) gained state, notice, cheats and exitmenu; the translation on the
+  phone passes `--resume tools/tls-resume.txt` and runs `tools/cheats.py` (US addresses as they are: the importer
+  only takes SLSEXJ).
+
+Checked here: `android/tests/source.sh` (111 tests), the host renderer tests (render_options, pose_stream,
+presenter, interpolation, gameplay_trace, trace_scenes, shader_warmup, gles_stream, motion_log, motion_replay,
+freeze, play_pause), and `android/device/bridge/check_arm64.py` under QEMU. Not checked: the real game on a phone.

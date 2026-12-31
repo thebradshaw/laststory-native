@@ -27,7 +27,8 @@ WIIKIT = "241ab87091571df299196d1064eb2791d111eeed"
 SDL = "SDL3-3.2.24"
 SDL_SHA = "81cc0fc17e5bf2c1754eeca9af9c47a76789ac5efdd165b3b91cbbe4b90bfb76"
 SDL_URL = f"https://github.com/libsdl-org/SDL/releases/download/release-3.2.24/{SDL}.tar.gz"
-SCRIPTS = ("names.py", "names-manual.tsv", "sigmatch.py", "speed60.py", "counters60.py", "tls-hooks.txt")
+SCRIPTS = ("names.py", "names-manual.tsv", "sigmatch.py", "speed60.py", "counters60.py", "tls-hooks.txt",
+           "tls-resume.txt", "cheats.py")
 USA_DOL_CRC = 0x4eea8b72
 # Match the bounds used by the Android reader in native/symbols.cpp.
 STATIC_INPUTS = {"sys/main.dol": (0x100, 64 << 20), "files/LastWorld.sel": (0x58, 8 << 20)}
@@ -223,9 +224,10 @@ def generate(game, dolphin, revision):
             run("tools/sigmatch.py", dol, "--dsy", dolphin / "totaldb.dsy", "--out", signatures)
         run("tools/names.py", dol, sel, names)
         run(HERE / "static_symbols.py", dol, names)
-        run("-m", "wiikit.recomp", dol, "--out", out, "--symbols", names, "--hooks", "tools/tls-hooks.txt")
+        run("-m", "wiikit.recomp", dol, "--out", out, "--symbols", names, "--hooks", "tools/tls-hooks.txt",
+            "--resume", "tools/tls-resume.txt")
         run(HERE / "static_symbols.py", "--verify", out / "hooks.cpp")
-        for name in ("speed60", "counters60"):
+        for name in ("speed60", "counters60", "cheats"):
             run("tools/" + name + ".py", dol, out)
     stamp.write_text(key)
     return out

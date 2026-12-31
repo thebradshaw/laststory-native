@@ -41,10 +41,14 @@ def main(dol, sel, out):
     names = out / "names.tsv"
     run("tools/names.py", dol, sel, names)
     run("static_symbols.py", dol, names)
-    run("wiikit.recomp", dol, "--out", out, "--symbols", names, "--hooks", "tools/tls-hooks.txt")
+    # Save-state resume points (tools/tls-resume.txt: the American program's addresses, as the importer only
+    # takes the USA disc; on a PC tools/region.py moves them for the European one).
+    run("wiikit.recomp", dol, "--out", out, "--symbols", names, "--hooks", "tools/tls-hooks.txt",
+        "--resume", "tools/tls-resume.txt")
     run("static_symbols.py", "--verify", out / "hooks.cpp")
     run("tools/speed60.py", dol, out)
     run("tools/counters60.py", dol, out)
+    run("tools/cheats.py", dol, out)
 
 
 if __name__ == "__main__":

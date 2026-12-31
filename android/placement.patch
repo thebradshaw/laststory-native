@@ -1,6 +1,8 @@
+diff --git a/runtime/video.cpp b/runtime/video.cpp
+index aed6539..4de22bb 100644
 --- a/runtime/video.cpp
 +++ b/runtime/video.cpp
-@@ -288,7 +288,7 @@
+@@ -306,7 +306,7 @@ bool dump_ps = false;                              // WIIKIT_SHADERDUMP: log the
  // than without (17 ms). The game itself runs exactly as before.
  constexpr uint32_t XI_POS = 0x100, XI_NRM = 0x60, XI_PRJ = 7, XI_WORDS = XI_POS + XI_NRM + XI_PRJ;
  // (vbo_seq: the quarter of the vertex ring its vertices went into, counted from 1 on; 0: not uploaded)
@@ -9,14 +11,14 @@
  // A frame's commands: stretches of the game's own record buffers, held as long as the frame is
  // (build 52; a copy of all of them, the vertices tens of megabytes a frame, before)
  using Buf = std::shared_ptr<const std::vector<uint8_t>>;
-@@ -417,11 +417,15 @@
+@@ -435,11 +435,15 @@ struct TlsPose {
      TlsRoot last{}, now{};
      float step[3]{};
      bool seen = false, conflict = false, checked = false, snap = false;
 +    // Rigid room sections are also owned by models. A palette address
 +    // alone is insufficient evidence of a skeleton at either endpoint.
 +    bool indexed = false, last_indexed = false;
-
+ 
      void observe(const TlsRoot& root, uint32_t tag, const uint32_t* m) {
          if (!seen) { now = root; seen = true; }
          if (now != root) conflict = true;
@@ -26,8 +28,8 @@
          if (!b.seen) {
              std::memcpy(b.now.data(), m, 48);
              b.seen = true;
-@@ -432,6 +436,8 @@
-
+@@ -450,6 +454,8 @@ struct TlsPose {
+ 
      void advance() {
          last = conflict ? TlsRoot{} : now;
 +        last_indexed = indexed;
@@ -35,7 +37,7 @@
          for (auto it = bones.begin(); it != bones.end();) {
              Bone& b = it->second;
              if (!b.seen) { it = bones.erase(it); continue; }
-@@ -533,7 +539,10 @@
+@@ -553,7 +559,10 @@ TlsRoot xf_root_next;
  // Count paired matrix loads on the renderer thread, never GPU queries.
  // These are continuity decisions. Other guards can still refuse a blend.
  struct { unsigned long long pairs{}, anchored{}, rescued{}, snap{}, groups{}, blended{}, affine{}, carried{}, jumps{}; } pose_counts;
@@ -46,8 +48,8 @@
 +static uint64_t moving_rows;
  // Build 74: kept display lists (video.h). Their vertices and triangles lie behind the ring's four quarters and
  // behind the quads' indices, in the same two buffers: nothing is bound anew for them.
- constexpr size_t KEPT_VTX = (32u << 20) / sizeof(GVtx), KEPT_IDX = (8u << 20) / 4;
-@@ -2318,7 +2327,7 @@
+ constexpr size_t KEPT_VTX = (32u << 20) / sizeof(GVtx), KEPT_IDX = (8u << 20) / 4;   // (Android: smaller than the PC's 96 and 32 MB)
+@@ -2790,7 +2799,7 @@ void estimate_camera() {
      if (d.size() < 64) {
          for (const auto& [tag, rec] : tags) {
              if (d.size() >= 512) break;
@@ -56,10 +58,10 @@
              float ma[12], mb[12], ib[12], dl[12];
              for (int j = 0; j < 12; ++j) { ma[j] = f32(rec.prev[0][j]); mb[j] = f32(rec.cur[0][j]); }
              float tl = std::sqrt(mb[3] * mb[3] + mb[7] * mb[7] + mb[11] * mb[11]);
-@@ -2595,6 +2604,83 @@
+@@ -3129,6 +3138,83 @@ static const uint32_t* tls_palette_normals(const uint32_t* src, uint32_t* tmp) {
      return out;
  }
-
+ 
 +// A recycled name can pair two different copies of a pillar even when
 +// BOTH copies are on screen. Look for the actual mesh in its current
 +// world placement, independently of the proposed pair. Keep the camera
@@ -140,7 +142,7 @@
  // A VC_DRAW's pieces (each n, then n vertices), drawn with one call.
  // n: the vertices of all of them (counted by gx.cpp: a walk through the pieces to add them up was
  // half of this function's own time, every step a wait for memory).
-@@ -2662,7 +2748,7 @@
+@@ -3235,7 +3321,7 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
          }
          }
          if (!mid_mode) {
@@ -149,7 +151,7 @@
              own = &fr_cur.draws.back();
              // The draw count owns the live range. Each slot is completely
              // overwritten below. Reusing it avoids a 1436-byte zero fill per
-@@ -2905,6 +2991,10 @@
+@@ -3479,6 +3565,10 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
      {
          ProfScope prof_u_(PR_UBO, prof_draw);
          uint32_t xb[XB_WORDS];
@@ -160,7 +162,7 @@
          const uint32_t* pos = lerp_xf ? lerp_xf : &xf[0];
          const uint32_t* nrm = lerp_xf ? lerp_xf + XI_POS : &xf[0x400];
          uint32_t palette[XI_NRM];
-@@ -3608,6 +3698,7 @@
+@@ -4201,6 +4291,7 @@ void exec_bytes(const uint8_t* p, size_t size) {
                  break;
              }
              if (!mid_mode) { if (opt.interpolate) views_cur.push_back(v); break; }
@@ -168,16 +170,16 @@
              uint32_t k = view_idx++;
              view_ok = false;
              float c0[12], c1[12];
-@@ -3648,6 +3739,8 @@
-                 // (low bits 11: a texture matrix, halfway too but not a position: the rows stay
+@@ -4242,6 +4333,8 @@ void exec_bytes(const uint8_t* p, size_t size) {
                  // unnamed for the draws' and projected textures' tests, and no camera move for it)
                  bool tex = (tag & 3) == 3;
+                 const bool bone = (tag & 7) == 5 && !bones_old;  // (a figure's bone: the game layer says so)
 +                const bool rigid = tls_refine_motion && a == 0 && (tag & 3) == 2;
 +                if (!ghost_mode) moving_rows &= ~rows;
                  for (uint32_t r = a / 4; r < std::min<uint32_t>(0x40, (a + n + 3) / 4); ++r) row_tag[r] = tag;
                  if (ghost_mode) for (uint32_t r = a / 4; r < std::min<uint32_t>(0x40, (a + n + 3) / 4); ++r) ghost_tag[r] = tex ? 0 : tag;
                  if (tag && n == 12 && a % 4 == 0) {
-@@ -3655,7 +3748,7 @@
+@@ -4249,7 +4342,7 @@ void exec_bytes(const uint8_t* p, size_t size) {
                      if (!mid_mode && !ghost_mode) {
                          auto& tr = *tag_find(tag, true);
                          auto& v = tr.cur;
@@ -186,7 +188,7 @@
                              xf[0x1026] == 0 && !views_cur.empty())
                              tls_poses[tls_pose_key(xf_root_next.model, views_cur.size())].observe(xf_root_next, tag, xf+a);
                          if (v.empty()) tr.root_cur = xf_root_next;
-@@ -3689,14 +3782,15 @@
+@@ -4283,14 +4376,15 @@ void exec_bytes(const uint8_t* p, size_t size) {
                          TlsPose* pose = nullptr;
                          // A new perspective view must not borrow a previous
                          // shadow pass or another camera's pose via the global tags.
@@ -205,7 +207,7 @@
                                      found != g.bones.end() && found->second.seen) {
                                      if (!g.checked) {
                                          g.decide(views_prev[view_idx-1].data(), views_cur[view_idx-1].data());
-@@ -3714,6 +3808,23 @@
+@@ -4308,6 +4402,23 @@ void exec_bytes(const uint8_t* p, size_t size) {
                                  }
                              }
                          }
@@ -229,7 +231,7 @@
                          if (!scoped && had_prev) {
                              const auto& pv = rec->prev;
                              size_t ncur = rec->cur.size();
-@@ -3750,7 +3861,7 @@
+@@ -4344,7 +4455,7 @@ void exec_bytes(const uint8_t* p, size_t size) {
                              size_t at_w = SIZE_MAX, at_near = SIZE_MAX, partner = SIZE_MAX;
                              bool newcomer = false;
                              const bool world = view_ok && !tex && xf[0x1026] == 0 && g_dbg_var != 6;
@@ -238,7 +240,7 @@
                                                  tls_same_pose(rec->cur) && tls_same_pose(pv);
                              if (world && !copies && (pv.size() > 1 || ncur > 1)) {   // (the search over all of a name's loads only for names of a few: n^2)
                                  float C[12], P[12];
-@@ -3765,11 +3876,11 @@
+@@ -4359,11 +4470,11 @@ void exec_bytes(const uint8_t* p, size_t size) {
                                      for (int r = 0; r < 3; ++r) {
                                          const uint32_t* q = pv[i].data();
                                          float t = view_inv_prev[r * 4] * f32(q[3]) + view_inv_prev[r * 4 + 1] * f32(q[7]) + view_inv_prev[r * 4 + 2] * f32(q[11]) + view_inv_prev[r * 4 + 3];
@@ -252,7 +254,7 @@
                                  };
                                  if (occ < pv.size() && !used[occ] && same_w(occ)) at_w = occ;
                                  else if (pv.size() <= 16) for (size_t i = 0; i < pv.size(); ++i) if (!used[i] && same_w(i)) { at_w = i; break; }
-@@ -3780,7 +3891,7 @@
+@@ -4374,7 +4485,7 @@ void exec_bytes(const uint8_t* p, size_t size) {
                                  // number each went halfway to its neighbour's place for a frame (the rays'
                                  // flicker). Matched by its place alone; and in a group once seen to move up, one
                                  // that stands nowhere the frame before had one is new, not a dead one moved.
@@ -261,7 +263,7 @@
                                      partner = tls_pose_partner(*rec, occ);
                                  if (partner == SIZE_MAX && at_w != SIZE_MAX && at_w != occ) rec->queue = true;
                                  if (at_w != SIZE_MAX) partner = SIZE_MAX;
-@@ -3821,7 +3932,7 @@
+@@ -4415,7 +4526,7 @@ void exec_bytes(const uint8_t* p, size_t size) {
                                      const float alike = 0.002f + 1e-4f * mag;
                                      // Motion in the same slot (or a tie between identical
                                      // passes) is no evidence that this group changed order.
@@ -270,7 +272,7 @@
                                          at_near = bi; rec->queue = true;
                                      }
                                      else if (rec->queue && own > 0.1f) newcomer = true;
-@@ -3868,7 +3979,7 @@
+@@ -4462,7 +4573,7 @@ void exec_bytes(const uint8_t* p, size_t size) {
                              }
                          }
                          float root_step[3];
@@ -279,7 +281,7 @@
                              rec->root_prev.model && rec->root_prev.model == rec->root_cur.model);
                          if (pose) std::memcpy(root_step, pose->step, sizeof root_step);
                          else if (anchored)
-@@ -3898,18 +4009,18 @@
+@@ -4495,13 +4606,13 @@ void exec_bytes(const uint8_t* p, size_t size) {
                              const float still = 1e-3f + 2e-5f * mag, last = std::max(rec->step[0], rec->step[2]);
                              const bool known = rec->step[0] >= 0 && rec->step[2] >= 0;
                              // (leapt: the load before was one; the rest of its figure goes with it)
@@ -294,6 +296,9 @@
 +                                              (t > 0.6f && !(stable && !classic && d <= std::max(still, 0.1f) && tls_rigid_turn(W0, W1c)))
                                              : d > 3.0f + 4 * std::max(last, 0.0f) || (!one && rec->cur.size() != rec->prev.size() && t > 0.9f) ||
                                                (leapt && one && last <= still && d > 0.3f);
+                             static const bool leap_old = std::getenv("WIIKIT_LEAP_OLD") != nullptr;
+@@ -4514,7 +4625,7 @@ void exec_bytes(const uint8_t* p, size_t size) {
+                             }
                              const bool old_leap = leap;
                              if (pose) leap = pose->snap;
 -                            else if (tls_refine_motion && one && !rec->queue && (leap || anchored)) {
@@ -301,7 +306,7 @@
                                  const float depth = std::min(-f32(prev[11]), -f32(xf[a+11]));
                                  if (anchored) {
                                      // view_ok is set by view_pair only for a valid, paired index.
-@@ -3934,7 +4045,7 @@
+@@ -4539,7 +4650,7 @@ void exec_bytes(const uint8_t* p, size_t size) {
                                  pose_counts.anchored += anchored;
                                  pose_counts.rescued += old_leap && !leap;
                                  pose_counts.snap += leap;
@@ -310,7 +315,7 @@
                              }
                              leapt = leap && !pose;
                              rec->step[1] = std::max(rec->step[1], leap ? 0.01f : std::max(d, t));   // (after a leap: moving, a little)
-@@ -3997,11 +4108,12 @@
+@@ -4602,11 +4713,12 @@ void exec_bytes(const uint8_t* p, size_t size) {
                              aff_mul(view_inv_prev, P, W0);
                              float mag = 1;
                              for (float v : W1) mag = std::max(mag, std::fabs(v));
@@ -325,7 +330,7 @@
                                  // Collapsing weights or a singular orientation still have
                                  // finite endpoints. Use a vertex-equivalent affine blend
                                  // rather than advance this bone alone to the next tick.
-@@ -4017,6 +4129,7 @@
+@@ -4622,6 +4734,7 @@ void exec_bytes(const uint8_t* p, size_t size) {
                                  // A rejected interpolation leaves the output unwritten.
                                  if (ok) {
                                      for (int j = 0; j < 12; ++j) Wh[j] = f32(wh[j]);
@@ -333,7 +338,7 @@
                                      ++ist.view_moving;
                                  }
                              }
-@@ -4044,6 +4157,7 @@
+@@ -4649,6 +4762,7 @@ void exec_bytes(const uint8_t* p, size_t size) {
                              if (pose && !pose->snap) {
                                  for (int r=0; r<3; ++r) w[4*r+3] -= .5f*pose->step[r];
                                  if (!mid_again) ++pose_counts.carried;
@@ -341,7 +346,7 @@
                              }
                              aff_mul(view_half, w, dm);
                              for (int j = 0; j < 12; ++j) xf[a + j] = u32(dm[j]);
-@@ -4779,7 +4893,7 @@
+@@ -5409,7 +5523,7 @@ void interp_frame_end() {
              mid_mode = true;
              mid_xfb_made = false;
              ++mid_gen;
@@ -350,7 +355,7 @@
              view_idx = 0; view_ok = false; leapt = false; prj_idx = 0; prj_ok = false;
              if (!views_cur.empty() && views_cur.size() == views_prev.size()) ++ist.view_frames;
              auto tm = Clock::now();
-@@ -6590,6 +6704,9 @@
+@@ -7654,6 +7768,9 @@ void video_run(const char* title) {
              if (tls_refine_motion)
                  rt_log("scenery: %llu centres, %llu arrivals, %llu jumps",
                         scenery_counts.centres, scenery_counts.arrivals, scenery_counts.jumps);

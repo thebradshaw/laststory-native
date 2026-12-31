@@ -1,14 +1,16 @@
+diff --git a/runtime/video.cpp b/runtime/video.cpp
+index db49c7d..0acb4bc 100644
 --- a/runtime/video.cpp
 +++ b/runtime/video.cpp
-@@ -38,6 +38,7 @@
+@@ -39,6 +39,7 @@
  #include "draw_match.h"
  #include "motion.h"
  #include "motion_guard.h"
 +#include "motion_shared.h"
  #include <stdexcept>
  #include "rt.h"
- #include <SDL3/SDL.h>
-@@ -292,7 +293,7 @@
+ #include "state.h"
+@@ -310,7 +311,7 @@ constexpr uint32_t XI_POS = 0x100, XI_NRM = 0x60, XI_PRJ = 7, XI_WORDS = XI_POS
  struct DrawRec { uint64_t key, loose; const uint8_t* vtx; size_t vtx_len; uint64_t vbo_seq; GLint base; uint32_t counts_at; uint32_t view; uint64_t rows; uint32_t owner{}, order{}, loose_order{};
      uint8_t kind{}, primitive{};
      uint64_t skin_key{}, spatial{};
@@ -17,7 +19,7 @@
  };
  // A frame's commands: stretches of the game's own record buffers, held as long as the frame is
  // (build 52; a copy of all of them, the vertices tens of megabytes a frame, before)
-@@ -425,6 +426,7 @@
+@@ -443,6 +444,7 @@ struct TlsPose {
          bool paired = false, seen = false, conflict = false;
      };
      std::unordered_map<uint32_t, Bone> bones;
@@ -25,7 +27,7 @@
      TlsRoot last{}, now{};
      float step[3]{};
      bool seen = false, conflict = false, checked = false, snap = false;
-@@ -436,6 +438,11 @@
+@@ -454,6 +456,11 @@ struct TlsPose {
          if (!seen) { now = root; seen = true; }
          if (now != root) conflict = true;
          indexed |= (tag & 3u) == 0;
@@ -37,8 +39,8 @@
          auto& b = bones[tag];
          if (!b.seen) {
              std::memcpy(b.now.data(), m, 48);
-@@ -447,6 +454,9 @@
-
+@@ -465,6 +472,9 @@ struct TlsPose {
+ 
      void advance() {
          last = conflict ? TlsRoot{} : now;
 +        single_rigid.paired=single_rigid.seen && !single_rigid.conflict;
@@ -47,11 +49,10 @@
          last_indexed = indexed;
          indexed = false;
          for (auto it = bones.begin(); it != bones.end();) {
-@@ -458,6 +468,29 @@
-             ++it;
+@@ -477,6 +487,29 @@ struct TlsPose {
          }
          seen = checked = conflict = false;
-+    }
+     }
 +    // An independent attachment can have a rigid palette with no indexed
 +    // skin of its own. Only admit an unambiguous, moving instance whose
 +    // matrix origin actually tracks its translation at both endpoints.
@@ -74,10 +75,11 @@
 +            radius2+=std::max(u*u,w*w);
 +        }
 +        return travel2>1.e-6f && radius2<=.04f && residual2<=.0025f;
-     }
++    }
      void decide(const float* v0, const float* v1) {
          auto depth = [](const float* v, const float* x) {
-@@ -2702,7 +2735,7 @@
+             return -(v[8]*x[0]+v[9]*x[1]+v[10]*x[2]+v[11]);
+@@ -3236,7 +3269,7 @@ static uint32_t tls_skin_owner(uint64_t rows) {
      if (!owner) return 0;
      while (rows) {
          const unsigned r = std::countr_zero(rows);
@@ -86,8 +88,8 @@
              row_owner[r+1] != owner || row_owner[r+2] != owner) return 0;
          rows &= ~(7ull << r);
      }
-@@ -3954,7 +3987,7 @@
-                 bool tex = (tag & 3) == 3;
+@@ -4548,7 +4581,7 @@ void exec_bytes(const uint8_t* p, size_t size) {
+                 const bool bone = (tag & 7) == 5 && !bones_old;  // (a figure's bone: the game layer says so)
                  const bool rigid = tls_refine_motion && a == 0 && (tag & 3) == 2;
                  if (!ghost_mode) moving_rows &= ~rows;
 -                const uint32_t owner = tag && !(tag & 3) && n == 12 && !(a % 4) ? xf_root_next.model : 0;
@@ -95,7 +97,7 @@
                  for (uint32_t r = a / 4; r < std::min<uint32_t>(0x40, (a + n + 3) / 4); ++r) {
                      row_tag[r] = tag;
                      row_owner[r] = owner;
-@@ -4006,9 +4039,18 @@
+@@ -4600,9 +4633,18 @@ void exec_bytes(const uint8_t* p, size_t size) {
                              if (it != tls_poses.end()) {
                                  auto& g = it->second;
                                  const auto found = g.bones.find(tag);
@@ -117,7 +119,7 @@
                                      if (!g.checked) {
                                          g.decide(views_prev[view_idx-1].data(), views_cur[view_idx-1].data());
                                          if (!mid_again) {
-@@ -4017,7 +4059,7 @@
+@@ -4611,7 +4653,7 @@ void exec_bytes(const uint8_t* p, size_t size) {
                                          }
                                      }
                                      pose = &g;
@@ -126,7 +128,7 @@
                                      if (b.paired && !b.conflict) {
                                          prev = b.last.data();
                                          same = true;
-@@ -4025,9 +4067,7 @@
+@@ -4619,9 +4661,7 @@ void exec_bytes(const uint8_t* p, size_t size) {
                                  }
                              }
                          }
@@ -137,7 +139,7 @@
                          if (rigid && !pose) {
                              // Changing owner or an ambiguous pass must not
                              // inherit a row just because its slot survived.
-@@ -5315,6 +5355,9 @@
+@@ -5947,6 +5987,9 @@ void interp_frame_end() {
      fr_cur.segs.clear();
      fr_cur.counts.clear();
      fr_cur.draws.clear();

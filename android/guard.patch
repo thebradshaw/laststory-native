@@ -1,14 +1,16 @@
+diff --git a/runtime/video.cpp b/runtime/video.cpp
+index f860fed..db49c7d 100644
 --- a/runtime/video.cpp
 +++ b/runtime/video.cpp
-@@ -37,6 +37,7 @@
+@@ -38,6 +38,7 @@
  #include "draw_index.h"
  #include "draw_match.h"
  #include "motion.h"
 +#include "motion_guard.h"
  #include <stdexcept>
  #include "rt.h"
- #include <SDL3/SDL.h>
-@@ -290,7 +291,8 @@
+ #include "state.h"
+@@ -308,7 +309,8 @@ constexpr uint32_t XI_POS = 0x100, XI_NRM = 0x60, XI_PRJ = 7, XI_WORDS = XI_POS
  // (vbo_seq: the quarter of the vertex ring its vertices went into, counted from 1 on; 0: not uploaded)
  struct DrawRec { uint64_t key, loose; const uint8_t* vtx; size_t vtx_len; uint64_t vbo_seq; GLint base; uint32_t counts_at; uint32_t view; uint64_t rows; uint32_t owner{}, order{}, loose_order{};
      uint8_t kind{}, primitive{};
@@ -18,16 +20,16 @@
  };
  // A frame's commands: stretches of the game's own record buffers, held as long as the frame is
  // (build 52; a copy of all of them, the vertices tens of megabytes a frame, before)
-@@ -2854,6 +2856,8 @@
+@@ -3388,6 +3390,8 @@ struct TlsSkinDraw {
      }
  };
-
+ 
 +#include "motion_draw.inc"
 +
  // A VC_DRAW's pieces (each n, then n vertices), drawn with one call.
  // n: the vertices of all of them (counted by gx.cpp: a walk through the pieces to add them up was
  // half of this function's own time, every step a wait for memory).
-@@ -2929,6 +2933,7 @@
+@@ -3502,6 +3506,7 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
                  own->kind = (bp[0x41] & 0x18) | (xf[0x1026] ? 1 : 0) |
                      (tags_seen && draw_rows != ~0ull && !(draw_rows & ~row_named) ? 2 : 0);
                  if (xf[0x1026] == 0) own->owner = tls_skin_owner(draw_rows);
@@ -35,7 +37,7 @@
                  if (own->owner) {
                      own->primitive = prim;
                      own->skin_key = tls_skin_key(*own, n, npieces);
-@@ -3185,6 +3190,12 @@
+@@ -3759,6 +3764,12 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
              else placement.check(*own, pieces);
          }
          const uint32_t* pos = lerp_xf ? lerp_xf : &xf[0];
@@ -48,7 +50,7 @@
          const uint32_t* nrm = lerp_xf ? lerp_xf + XI_POS : &xf[0x400];
          uint32_t palette[XI_NRM];
          if (tls_refine_motion && mid_mode && !ghost_mode && !lerp_xf && xf[0x1026] == 0)
-@@ -5306,11 +5317,13 @@
+@@ -5938,11 +5949,13 @@ void interp_frame_end() {
      fr_cur.draws.clear();
      // Keep transform storage at its high-water mark for the next use.
      fr_cur.copies.clear();
@@ -62,7 +64,7 @@
          if (d.owner) prev_skin[d.skin_key].push_back(i);
          prev_by_key[fr_prev.draws[i].key].push_back(i);
          prev_by_loose[fr_prev.draws[i].loose].push_back(i);
-@@ -6923,6 +6936,8 @@
+@@ -7987,6 +8000,8 @@ void video_run(const char* title) {
              if (tls_refine_motion)
                  rt_log("placement: %llu rigid loads, %llu stationary draws protected",
                         scenery_counts.rigid, scenery_counts.held);

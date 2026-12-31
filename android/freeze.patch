@@ -1,9 +1,74 @@
+diff --git a/runtime/audio.cpp b/runtime/audio.cpp
+index 8a74799..6cd1aff 100644
+--- a/runtime/audio.cpp
++++ b/runtime/audio.cpp
+@@ -85,6 +85,15 @@ void close_dump() {
+ 
+ }  // namespace
+ 
++#ifdef TLS_DEVICE_WIIKIT
++void tls_audio_freeze(bool frozen) {
++    // Leave an unprimed stream paused until audio_play reaches its target.
++    if (!stream || !playing) return;
++    if (frozen) SDL_PauseAudioStreamDevice(stream);
++    else SDL_ResumeAudioStreamDevice(stream);
++}
++#endif
++
+ void audio_init(bool enabled) {
+     if (const char* p = std::getenv("WIIKIT_AUDIODUMP")) {
+         dump = std::fopen(p, "wb");
+diff --git a/runtime/hw.cpp b/runtime/hw.cpp
+index f088b3a..cfbbb4d 100644
+--- a/runtime/hw.cpp
++++ b/runtime/hw.cpp
+@@ -882,8 +882,28 @@ void ppc_mmio_write(uint32_t a, uint32_t v, int size) {
+ std::chrono::steady_clock::time_point ar_tick();
+ std::chrono::steady_clock::time_point di_tick();
+ 
++#ifdef TLS_DEVICE_WIIKIT
++bool tls_time_frozen();
++
++// Called under the device lock. Timers expressed in the guest time base
++// already exclude pauses; these deadlines instead use absolute host time.
++void tls_shift_hardware_deadlines(HostClock::duration dt) {
++    if (ai_dma_on) {
++        ai_dma_next += dt;
++        ai_dma_block_start += dt;
++        if (ai_wait_from != HostClock::time_point{}) ai_wait_from += dt;
++        if (aid_acked != HostClock::time_point{}) aid_acked += dt;
++    }
++    if (ar_busy) ar_done += dt;
++    if (di_busy) di_done += dt;
++}
++#endif
++
+ bool hw_external_pending() {
+     std::lock_guard<std::recursive_mutex> lk(g_hw);
++#ifdef TLS_DEVICE_WIIKIT
++    if (tls_time_frozen()) return false;
++#endif
+     ios_tick();
+     ar_tick();
+     di_tick();
+@@ -970,6 +990,9 @@ std::chrono::steady_clock::time_point ai_tick() {
+ 
+ void hw_vi_retrace() {
+     std::lock_guard<std::recursive_mutex> lk(g_hw);
++#ifdef TLS_DEVICE_WIIKIT
++    if (tls_time_frozen()) return;   // queued display flips may still drain
++#endif
+     vi_frame_tb = os_tb_now();
+     bool any = false;
+     for (int i = 0; i < 4; ++i) {
+diff --git a/runtime/os.cpp b/runtime/os.cpp
+index 17afa26..8d3ce68 100644
 --- a/runtime/os.cpp
 +++ b/runtime/os.cpp
-@@ -26,6 +26,11 @@
- #include "vi_sync.h"
+@@ -27,6 +27,11 @@
  #endif
  #include "rt.h"
+ #include "state.h"
 +#ifdef TLS_DEVICE_WIIKIT
 +#include "play_pause.h"
 +void tls_audio_freeze(bool frozen);
@@ -12,7 +77,7 @@
  #include <algorithm>
  #include <chrono>
  #include <condition_variable>
-@@ -256,6 +261,27 @@
+@@ -266,6 +271,27 @@ void hle_leave(PPCContext&) {
  // 40.5 MHz on the GameCube.
  using Clock = std::chrono::steady_clock;
  Clock::time_point g_t0;
@@ -40,7 +105,7 @@
  std::atomic<int64_t> g_tb_offset{0};
  std::mutex g_clock_mx;                           // the decrementer's state
  bool g_dec_armed = false;
-@@ -338,14 +364,20 @@
+@@ -348,14 +374,20 @@ void clock_main() {
      // retraces at the rate VI is programmed for: 59.94 Hz NTSC and EuRGB60,
      // 50 Hz PAL
      auto vi_period = hw_vi_field_period();
@@ -62,7 +127,7 @@
              if (const uint64_t n = g_vi_flips.load(); n != flips) { flips = n; heard = now; }
              if (!g_vi_external.load() || now - heard > std::chrono::milliseconds(100)) hw_vi_retrace();
              vi_period = hw_vi_field_period();
-@@ -356,6 +388,9 @@
+@@ -366,6 +398,9 @@ void clock_main() {
              if (next_vi <= now) next_vi = now + vi_period;
          }
          auto wake = std::min(next_vi, hw_tick());
@@ -72,7 +137,7 @@
          {
              std::lock_guard<std::mutex> lk(g_clock_mx);
              if (g_dec_armed) {
-@@ -365,6 +400,16 @@
+@@ -375,6 +410,16 @@ void clock_main() {
              }
          }
          clock_sleep(wake);
@@ -88,10 +153,10 @@
 +#endif
      }
  }
-
-@@ -439,8 +484,39 @@
+ 
+@@ -449,8 +494,39 @@ void on_crash(int sig, siginfo_t* si, void*) {
  }  // namespace
-
+ 
  // ---- services ----------------------------------------------------------------------------------
 +#ifdef TLS_DEVICE_WIIKIT
 +bool tls_time_frozen() { return g_clock_stamp.load() < 0; }
@@ -128,8 +193,8 @@
 +#endif
      return (uint64_t)(ns / 4000 * g_bus_mhz + ns % 4000 * g_bus_mhz / 4000) + (uint64_t)g_tb_offset.load();
  }
-
-@@ -507,6 +583,9 @@
+ 
+@@ -517,6 +593,9 @@ void ppc_poll(PPCContext& c) {
      if (c.msr & MSR_EE) gx_submit_pending();      // a record kept while interrupts were off
      while (c.msr & MSR_EE) {
          g_ppc_pending.store(0);
@@ -139,62 +204,3 @@
          int exc = hw_external_pending() ? EXC_EXTERNAL : dec_due() ? EXC_DECREMENTER : -1;
          if (exc < 0) return;
          g_ppc_pending.store(1);                // look again after this one
---- a/runtime/hw.cpp
-+++ b/runtime/hw.cpp
-@@ -881,8 +881,28 @@
- std::chrono::steady_clock::time_point ar_tick();
- std::chrono::steady_clock::time_point di_tick();
-
-+#ifdef TLS_DEVICE_WIIKIT
-+bool tls_time_frozen();
-+
-+// Called under the device lock. Timers expressed in the guest time base
-+// already exclude pauses; these deadlines instead use absolute host time.
-+void tls_shift_hardware_deadlines(HostClock::duration dt) {
-+    if (ai_dma_on) {
-+        ai_dma_next += dt;
-+        ai_dma_block_start += dt;
-+        if (ai_wait_from != HostClock::time_point{}) ai_wait_from += dt;
-+        if (aid_acked != HostClock::time_point{}) aid_acked += dt;
-+    }
-+    if (ar_busy) ar_done += dt;
-+    if (di_busy) di_done += dt;
-+}
-+#endif
-+
- bool hw_external_pending() {
-     std::lock_guard<std::recursive_mutex> lk(g_hw);
-+#ifdef TLS_DEVICE_WIIKIT
-+    if (tls_time_frozen()) return false;
-+#endif
-     ios_tick();
-     ar_tick();
-     di_tick();
-@@ -969,6 +989,9 @@
-
- void hw_vi_retrace() {
-     std::lock_guard<std::recursive_mutex> lk(g_hw);
-+#ifdef TLS_DEVICE_WIIKIT
-+    if (tls_time_frozen()) return;   // queued display flips may still drain
-+#endif
-     vi_frame_tb = os_tb_now();
-     bool any = false;
-     for (int i = 0; i < 4; ++i) {
---- a/runtime/audio.cpp
-+++ b/runtime/audio.cpp
-@@ -85,6 +85,15 @@
-
- }  // namespace
-
-+#ifdef TLS_DEVICE_WIIKIT
-+void tls_audio_freeze(bool frozen) {
-+    // Leave an unprimed stream paused until audio_play reaches its target.
-+    if (!stream || !playing) return;
-+    if (frozen) SDL_PauseAudioStreamDevice(stream);
-+    else SDL_ResumeAudioStreamDevice(stream);
-+}
-+#endif
-+
- void audio_init(bool enabled) {
-     if (const char* p = std::getenv("WIIKIT_AUDIODUMP")) {
-         dump = std::fopen(p, "wb");

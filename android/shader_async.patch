@@ -1,7 +1,8 @@
 diff --git a/runtime/video.cpp b/runtime/video.cpp
+index baa5ddb..9e864cb 100644
 --- a/runtime/video.cpp
 +++ b/runtime/video.cpp
-@@ -32,6 +32,7 @@
+@@ -33,6 +33,7 @@
  #include "presentation_time.h"
  #include "presentation_lifecycle.h"
  #include "shader_warmup.h"
@@ -9,7 +10,7 @@ diff --git a/runtime/video.cpp b/runtime/video.cpp
  #endif
  #include "draw_index.h"
  #include "draw_match.h"
-@@ -240,7 +241,9 @@
+@@ -258,7 +259,9 @@ void menu_open(bool open) {
  std::atomic<long> g_snap_frame{[] { const char* e = std::getenv("WIIKIT_SNAP"); return e ? std::atol(e) : -1L; }()};
  uint64_t map_src[8];                               // per map: texture id, or 1 << 32 | EFB copy address
  uint32_t last_xfb = 0;
@@ -20,7 +21,7 @@ diff --git a/runtime/video.cpp b/runtime/video.cpp
  // by the code itself: registers a game rewrites with bits the generator
  // ignores give new keys for the same code, and a link costs milliseconds
  // (Crystal Bearers: 1 160 keys for 396 programs in its title's first minute)
-@@ -264,6 +267,7 @@
+@@ -282,6 +285,7 @@ bool paced = false;
  Clock::duration between_passes{};
  bool phone_prepare = false;
  unsigned phone_links = 0;
@@ -28,8 +29,8 @@ diff --git a/runtime/video.cpp b/runtime/video.cpp
  std::unordered_map<uint32_t, uint64_t> xfb_serial;
  uint64_t last_submitted = 0;
  #endif
-@@ -618,7 +622,11 @@
-
+@@ -641,7 +645,11 @@ GLuint compile(GLenum type, const std::string& desktop) {
+ 
  GLuint link(const std::string& vs, const std::string& fs) {
      GLuint v = compile(GL_VERTEX_SHADER, vs), f = compile(GL_FRAGMENT_SHADER, fs);
 -    if (!v || !f) return 0;
@@ -41,7 +42,7 @@ diff --git a/runtime/video.cpp b/runtime/video.cpp
      GLuint p = glCreateProgram();
      glAttachShader(p, v);
      glAttachShader(p, f);
-@@ -632,6 +640,7 @@
+@@ -655,6 +663,7 @@ GLuint link(const std::string& vs, const std::string& fs) {
          char log[4096];
          glGetProgramInfoLog(p, sizeof log, nullptr, log);
          rt_log("video: program does not link: %s", log);
@@ -49,7 +50,7 @@ diff --git a/runtime/video.cpp b/runtime/video.cpp
          return 0;
      }
      return p;
-@@ -1607,12 +1616,12 @@
+@@ -1973,12 +1982,12 @@ void link_collect() {                                            // programs the
          for (auto it = lj_pending.begin(); it != lj_pending.end();)      // (asked for in play while it was built ahead)
              if (it->second == j.hash) it = lj_pending.erase(it); else ++it;
          if (j.prog) { ++cnt.linked; save_source(j.source); }
@@ -64,10 +65,10 @@ diff --git a/runtime/video.cpp b/runtime/video.cpp
          ++cnt.programs;
      }
  }
-@@ -1641,12 +1650,43 @@
+@@ -2007,12 +2016,43 @@ void standin_start() {
             std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
  }
-
+ 
 +#ifdef TLS_PORTABLE
 +GLuint phone_compile(const std::string& source) {
 +    const auto split = source.find('\0');
@@ -109,7 +110,7 @@ diff --git a/runtime/video.cpp b/runtime/video.cpp
      static std::vector<Known> known(1024);
      uint32_t w[GX_KEY_WORDS + 1];
      const uint32_t n = (uint32_t)gx_shader_words(bp, xf, vflags, w);
-@@ -1659,25 +1699,26 @@
+@@ -2025,17 +2065,18 @@ GLuint program_for(uint8_t vflags) {
          h ^= h >> 32;
      }
      Known& k = known[h & 1023];
@@ -131,9 +132,10 @@ diff --git a/runtime/video.cpp b/runtime/video.cpp
          if (lj_pending.count(key)) { ++(standin ? standin_draws : lj_skipped); return standin; }
      }
      std::string vs, fs;
-     gx_shader_gen(bp, xf, vflags, vs, fs);
+@@ -2043,8 +2084,8 @@ GLuint program_for(uint8_t vflags) {
      std::string source = vs + '\0' + fs;
      if (auto same = programs_by_source.find(source); same != programs_by_source.end()) {
+         use_note(source_hash(source));
 -        programs.emplace(std::move(key), same->second);
 -        return same->second;
 +        programs.emplace(std::move(key), &same->second);
@@ -141,7 +143,7 @@ diff --git a/runtime/video.cpp b/runtime/video.cpp
      }
      // The warm-up already loaded all known sources. On a new material
      // skip ES translation and an attempted driver-binary read in play.
-@@ -1703,8 +1744,8 @@
+@@ -2076,8 +2117,8 @@ GLuint program_for(uint8_t vflags) {
      }
  #ifdef TLS_PORTABLE
      // The general GX shader receives the same registers at draw time.
@@ -152,7 +154,7 @@ diff --git a/runtime/video.cpp b/runtime/video.cpp
      else if (learn) {
          p = standin;
          ++phone_output.learned; ++trace_learned;
-@@ -1712,7 +1753,10 @@
+@@ -2085,7 +2126,10 @@ GLuint program_for(uint8_t vflags) {
  #endif
      else if ((p = link(vs, fs))) { ++cnt.linked; save_program(p, hash); }
      if (p) save_source(source);
@@ -164,7 +166,7 @@ diff --git a/runtime/video.cpp b/runtime/video.cpp
      if (const char* dir = std::getenv("WIIKIT_SHADERDUMP")) {           // debugging: the sources
          std::string path = std::string(dir) + "/prog_" + std::to_string(cnt.programs) + ".glsl";
          if (FILE* f = std::fopen(path.c_str(), "w")) {
-@@ -1721,7 +1765,7 @@
+@@ -2094,7 +2138,7 @@ GLuint program_for(uint8_t vflags) {
          }
          dump_ps = true;
      }
@@ -173,7 +175,7 @@ diff --git a/runtime/video.cpp b/runtime/video.cpp
      ++cnt.programs;
      return p;
  }
-@@ -3628,6 +3672,7 @@
+@@ -4257,6 +4301,7 @@ void exec_bytes(const uint8_t* p, size_t size) {
              }
  #ifdef TLS_PORTABLE
              if (!phone_presenter.active()) phone_queue.completed_frame();
@@ -181,7 +183,7 @@ diff --git a/runtime/video.cpp b/runtime/video.cpp
  #endif
          }
      }
-@@ -5455,6 +5500,11 @@
+@@ -6468,6 +6513,11 @@ void setup() {
  #ifdef __ANDROID__
      if (phone_prepare) tls_shader_progress(-1, false);
  #endif
@@ -192,8 +194,8 @@ diff --git a/runtime/video.cpp b/runtime/video.cpp
 +    }
  #endif
  }
-
-@@ -5885,6 +5935,7 @@
+ 
+@@ -6955,6 +7005,7 @@ void video_run(const char* title) {
  #endif
          if (quit) {
  #ifdef TLS_PORTABLE
@@ -201,7 +203,7 @@ diff --git a/runtime/video.cpp b/runtime/video.cpp
              lifecycle.close();
  #endif
              if (standin) rt_log("video: %llu draws made with the stand-in program", (unsigned long long)standin_draws);
-@@ -5962,6 +6013,11 @@
+@@ -7036,6 +7087,11 @@ void video_run(const char* title) {
              dropped = ist.dropped; behind = ist.busy; cuts = ist.cuts;
              frame_perf.report(s, cnt.frames - frames_then, cnt.draws, cnt.linked, phone_output, phone_queue.take());
              phone_output = {};

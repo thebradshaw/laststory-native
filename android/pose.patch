@@ -1,6 +1,8 @@
+diff --git a/runtime/video.cpp b/runtime/video.cpp
+index 096d0b2..7e003a2 100644
 --- a/runtime/video.cpp
 +++ b/runtime/video.cpp
-@@ -404,6 +404,73 @@
+@@ -422,6 +422,73 @@ struct TlsRoot {
      float xyz[3]{};
      bool operator==(const TlsRoot&) const = default;
  };
@@ -74,7 +76,7 @@
  struct TagRec {
      TlsRoot root_prev, root_cur;
      // A rejected delta is evidence for continuity only on the very next
-@@ -461,7 +528,7 @@
+@@ -481,7 +548,7 @@ uint32_t xf_tag_next = 0;
  TlsRoot xf_root_next;
  // Count paired matrix loads on the renderer thread, never GPU queries.
  // These are continuity decisions. Other guards can still refuse a blend.
@@ -82,17 +84,21 @@
 +struct { unsigned long long pairs{}, anchored{}, rescued{}, snap{}, groups{}, blended{}, affine{}, carried{}, jumps{}; } pose_counts;
  // Build 74: kept display lists (video.h). Their vertices and triangles lie behind the ring's four quarters and
  // behind the quads' indices, in the same two buffers: nothing is bound anew for them.
- constexpr size_t KEPT_VTX = (32u << 20) / sizeof(GVtx), KEPT_IDX = (8u << 20) / 4;
-@@ -1957,6 +2024,8 @@
+ constexpr size_t KEPT_VTX = (32u << 20) / sizeof(GVtx), KEPT_IDX = (8u << 20) / 4;   // (Android: smaller than the PC's 96 and 32 MB)
+@@ -2400,10 +2467,8 @@ bool mtx_halfway(const uint32_t* a, const uint32_t* b, uint32_t* o, bool same =
      for (int i = 0; i < 12; ++i) { std::memcpy(&A[i], &a[i], 4); std::memcpy(&B[i], &b[i], 4); }
      for (float v : A) if (!(v == v) || std::fabs(v) > 1e30f) return false;
      for (float v : B) if (!(v == v) || std::fabs(v) > 1e30f) return false;
+-    if (straight == 2) {
+-        for (int i = 0; i < 12; ++i) o[i] = u32(between(A[i], B[i]));
+-        return true;
+-    }
 +    const bool coherent = root_step && world_tag && !(world_tag & 3) &&
 +                          tls_refine_motion && same && mid_t == .5f;
      // columns' lengths: the scale; what is left, the rotation
      float sa[3], sb[3], ra[9], rb[9];
      for (int c = 0; c < 3; ++c) {
-@@ -2009,7 +2078,7 @@
+@@ -2456,7 +2521,7 @@ bool mtx_halfway(const uint32_t* a, const uint32_t* b, uint32_t* o, bool same =
      float pra[9], psa[9], prb[9], psb[9];
      // Factor out the same model-space reflection at each end of a
      // rigid world-space turn. Linear blending would shorten the blade.
@@ -101,7 +107,7 @@
      if (reflect) {
          for (int i : {0, 4, 8}) { A[i] = -A[i]; B[i] = -B[i]; }
          da = -da; db = -db;
-@@ -2023,6 +2092,34 @@
+@@ -2470,6 +2535,34 @@ bool mtx_halfway(const uint32_t* a, const uint32_t* b, uint32_t* o, bool same =
          quat(pra, qa); quat(prb, qb);
          float d = qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3];
          if (d < 0) { d = -d; for (float& v : qb) v = -v; }
@@ -134,9 +140,9 @@
 +            return true;
 +        }
          if (d < 0.5f) return false;                            // turned more than 120 degrees in a frame
-         float ka = 1, kb = 1;                                  // halfway: slerp at 0.5 is the normalised sum
-         if (mid_t != 0.5f) {
-@@ -3503,6 +3600,9 @@
+         if (straight && d > 0.97f) {                           // (up to 28 degrees)
+             for (int i = 0; i < 12; ++i) o[i] = u32(between(A[i], B[i]));
+@@ -4101,6 +4194,9 @@ void exec_bytes(const uint8_t* p, size_t size) {
                      if (!mid_mode && !ghost_mode) {
                          auto& tr = *tag_find(tag, true);
                          auto& v = tr.cur;
@@ -146,7 +152,7 @@
                          if (v.empty()) tr.root_cur = xf_root_next;
                          else if (tr.root_cur != xf_root_next) tr.root_cur = {};
                          v.emplace_back();
-@@ -3531,7 +3631,35 @@
+@@ -4129,7 +4225,35 @@ void exec_bytes(const uint8_t* p, size_t size) {
                          // pairing matched, the frame before's (W0): worked out once, used again below
                          float W1c[12], W0c[12];
                          bool w1c = false, w0c = false;
@@ -183,7 +189,7 @@
                              const auto& pv = rec->prev;
                              size_t ncur = rec->cur.size();
                              auto& used = rec->used;
-@@ -3664,9 +3792,10 @@
+@@ -4262,9 +4386,10 @@ void exec_bytes(const uint8_t* p, size_t size) {
                              }
                          }
                          float root_step[3];
@@ -197,9 +203,9 @@
                              for (int r=0; r<3; ++r) root_step[r] = rec->root_cur.xyz[r] - rec->root_prev.xyz[r];
                          // Build 47: two pieces of a room made from one model (a dresser and the wall behind
                          // it, at either end of the lantern room) go by one name. Turning, one is culled in
-@@ -3703,7 +3832,8 @@
-                                             : d > 3.0f + 4 * std::max(last, 0.0f) || (!one && rec->cur.size() != rec->prev.size() && t > 0.9f) ||
-                                               (leapt && one && last <= still && d > 0.3f);
+@@ -4312,7 +4437,8 @@ void exec_bytes(const uint8_t* p, size_t size) {
+                                 if (before < 0.0025f * d * d) { leap = false; ++ist.with_eye; }
+                             }
                              const bool old_leap = leap;
 -                            if (tls_refine_motion && one && !rec->queue && (leap || anchored)) {
 +                            if (pose) leap = pose->snap;
@@ -207,7 +213,7 @@
                                  const float depth = std::min(-f32(prev[11]), -f32(xf[a+11]));
                                  if (anchored) {
                                      // view_ok is set by view_pair only for a valid, paired index.
-@@ -3729,7 +3859,7 @@
+@@ -4338,7 +4464,7 @@ void exec_bytes(const uint8_t* p, size_t size) {
                                  pose_counts.rescued += old_leap && !leap;
                                  pose_counts.snap += leap;
                              }
@@ -216,7 +222,7 @@
                              rec->step[1] = std::max(rec->step[1], leap ? 0.01f : std::max(d, t));   // (after a leap: moving, a little)
                              if (leap) {
                                  ++ist.pair_leap;
-@@ -3795,6 +3925,18 @@
+@@ -4404,6 +4530,18 @@ void exec_bytes(const uint8_t* p, size_t size) {
                                  uint32_t w0[12], w1[12], wh[12];
                                  for (int j = 0; j < 12; ++j) { w0[j] = u32(W0[j]); w1[j] = u32(W1[j]); }
                                  ok = mtx_halfway(w0, w1, wh, same, tag, anchored ? root_step : nullptr);
@@ -235,7 +241,7 @@
                                  // A rejected interpolation leaves the output unwritten.
                                  if (ok) {
                                      for (int j = 0; j < 12; ++j) Wh[j] = f32(wh[j]);
-@@ -3809,6 +3951,7 @@
+@@ -4418,6 +4556,7 @@ void exec_bytes(const uint8_t* p, size_t size) {
                                  if (fin) { for (int j = 0; j < 12; ++j) xf[a + j] = u32(Mh[j]); by_view = true; }
                              }
                              if (!by_view) { ++ist.tag_far; prev = nullptr; }
@@ -243,7 +249,7 @@
                          }
                          if (by_view) {}
                          else if (prev && !mtx_halfway(prev, &xf[a], &xf[a], same && !tex)) { ++ist.tag_far; prev = nullptr; }
-@@ -3819,6 +3962,12 @@
+@@ -4428,6 +4567,12 @@ void exec_bytes(const uint8_t* p, size_t size) {
                              float m[12], w[12], dm[12];
                              for (int j = 0; j < 12; ++j) m[j] = f32(xf[a + j]);
                              aff_mul(view_inv_cur, m, w);
@@ -256,7 +262,7 @@
                              aff_mul(view_half, w, dm);
                              for (int j = 0; j < 12; ++j) xf[a + j] = u32(dm[j]);
                              ++ist.view_new;
-@@ -4299,6 +4448,7 @@
+@@ -4928,6 +5073,7 @@ void ghost_pass() {
      std::memcpy(k_post, post_prev, sizeof k_post);
      const uint64_t k_named = row_named, k_rok = row_prev_ok, k_pok = post_prev_ok;
      const uint32_t k_tag = xf_tag_next;
@@ -264,7 +270,7 @@
      static bool gprj_ok = false;                                 // the replay's own halfway projection, pass to pass
      static uint32_t gprj[6];
      if (!ghost_prj_idx) gprj_ok = false;
-@@ -4336,6 +4486,7 @@
+@@ -4965,6 +5111,7 @@ void ghost_pass() {
      std::memcpy(post_prev, k_post, sizeof k_post);
      row_named = k_named; row_prev_ok = k_rok; post_prev_ok = k_pok;
      xf_tag_next = k_tag;
@@ -272,7 +278,7 @@
      }
      ghost_at = end;
      state_save(st_ghost);
-@@ -4726,6 +4877,7 @@
+@@ -5362,6 +5509,7 @@ void interp_frame_end() {
      work_from = Clock::now();
      tex_ups_cur.clear();
      std::swap(fr_prev, fr_cur);
@@ -280,7 +286,7 @@
      bool gone = false;
      for (auto it = tags.begin(); it != tags.end();) {
          auto& r = it->second;
-@@ -6354,6 +6506,10 @@
+@@ -7422,6 +7570,10 @@ void video_run(const char* title) {
              if (pose_counts.pairs)
                  rt_log("motion: %llu pairs, %llu anchored, %llu recovered, %llu snapped",
                         pose_counts.pairs, pose_counts.anchored, pose_counts.rescued, pose_counts.snap);

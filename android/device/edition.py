@@ -25,7 +25,7 @@ LIBRARIES = {"lib" + name + ".so" for name in (
 SCRIPTS = """wiikit/__init__.py wiikit/cw.py wiikit/dol.py wiikit/ppc.py wiikit/rso.py wiikit/runtime/hooks.txt
 wiikit/recomp/__init__.py wiikit/recomp/__main__.py wiikit/recomp/discover.py wiikit/recomp/emit.py
 wiikit/recomp/program.py tools/counters60.py tools/names-manual.tsv tools/names.py tools/speed60.py
-tools/tls-hooks.txt""".split()
+tools/tls-hooks.txt tools/tls-resume.txt tools/cheats.py""".split()
 RUNTIME = {Path(x).name for x in (HERE / "link.txt").read_text().split() if x.endswith(".cpp.o")}
 HEADERS = (HERE / "ndk-headers.txt").read_text().splitlines()
 NDK = {p: "sysroot/usr/lib/aarch64-linux-android/28/" + p for p in
@@ -108,7 +108,7 @@ def verify(apk, *, signed=False, undub_preview=False, motion_test=False):
         require(b"declaration included in build" not in dex, "Compiler stub packaged")
         require(b"Java_org_laststory_nativeport_MainActivity_nativePlayPaused" in
                 z.read(WIIT + "ld/entry.cpp.o"), "Missing pause bridge")
-        require(len(RUNTIME) == 32 and len(HEADERS) == 309, "Check the runtime and header manifests")
+        require(len(RUNTIME) == 36 and len(HEADERS) == 309, "Check the runtime and header manifests")
     info = subprocess.check_output([tool("aapt2"), "dump", "badging", apk], encoding="utf-8")
     package, label = (PREVIEW_PACKAGE, PREVIEW_LABEL) if undub_preview else (PACKAGE, LABEL)
     if motion_test:

@@ -1,6 +1,8 @@
+diff --git a/runtime/video.cpp b/runtime/video.cpp
+index 15010e7..bb518fb 100644
 --- a/runtime/video.cpp
 +++ b/runtime/video.cpp
-@@ -428,6 +428,8 @@
+@@ -446,6 +446,8 @@ struct TlsPose {
      };
      std::unordered_map<uint32_t, Bone> bones;
      Bone single_rigid{};  // consensus of position loads, never normal loads
@@ -9,8 +11,8 @@
      TlsRoot last{}, now{};
      float step[3]{};
      bool seen = false, conflict = false, checked = false, snap = false;
-@@ -455,6 +457,8 @@
-
+@@ -473,6 +475,8 @@ struct TlsPose {
+ 
      void advance() {
          last = conflict ? TlsRoot{} : now;
 +        was_attached = attachment_ok && !snap;
@@ -18,12 +20,10 @@
          single_rigid.paired=single_rigid.seen && !single_rigid.conflict;
          single_rigid.last=single_rigid.now;
          single_rigid.seen=single_rigid.conflict=false;
-@@ -2329,6 +2333,67 @@
-         o[row * 4 + 3] = -(r[row * 3] * m[3] + r[row * 3 + 1] * m[7] + r[row * 3 + 2] * m[11]);
-     }
+@@ -2803,6 +2807,67 @@ bool aff_inv(const float* m, float* o) {
      return true;
-+}
-+
+ }
+ 
 +// The rigid draw names also occur outside the perspective pass. If a
 +// whole instance agrees on a single transform in this view on both ticks,
 +// verify its model-local pivot independently of those global names.
@@ -83,10 +83,12 @@
 +    attachment_ok = radius2 <= 36.f && error2 <= 4.e-6f && turn > 0.f &&
 +                    determinant(object[0])*determinant(object[1]) > 0.f;
 +    return attachment_ok;
- }
-
++}
++
  // The camera's move between the two frames, from the scenery: for each
-@@ -4060,10 +4125,11 @@
+ // draw found in both with the same vertices (a mesh not moved on the CPU),
+ // under a perspective projection, its matrix before times the inverse of
+@@ -4654,10 +4719,11 @@ void exec_bytes(const uint8_t* p, size_t size) {
                                  // The shape-specific name can alternate between
                                  // submeshes. Only a single rigid basis shared by
                                  // every material on both ticks may cross names.

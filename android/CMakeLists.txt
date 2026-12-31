@@ -84,6 +84,15 @@ if(TLS_DEVICE_OBJECTS)
   if(NOT ANDROID OR NOT TLS_PORTABLE OR NOT TLS_PROBE OR TLS_STATIC_GAME)
     message(FATAL_ERROR "The compiler installer must be built with a portable diagnostic")
   endif()
+  # The fonts the messages and the exit menu read in with the assembler (tools/tls.cmake sets these for its
+  # own directory only).
+  set(_fonts "${CMAKE_CURRENT_SOURCE_DIR}/../setup/fonts")
+  set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/../tools/notice.cpp" PROPERTIES
+    COMPILE_DEFINITIONS "NOTICE_FONT=\"${_fonts}/Jura-SemiBold.ttf\""
+    OBJECT_DEPENDS "${_fonts}/Jura-SemiBold.ttf")
+  set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/../tools/exitmenu.cpp" PROPERTIES
+    COMPILE_DEFINITIONS "MENU_FONT_LATIN=\"${_fonts}/Questrial-menu.ttf\";MENU_FONT_TITLE=\"${_fonts}/CormorantSC-SemiBold.ttf\";MENU_FONT_JP=\"${_fonts}/NotoSansJP-Medium-menu.ttf\""
+    OBJECT_DEPENDS "${_fonts}/Questrial-menu.ttf;${_fonts}/CormorantSC-SemiBold.ttf;${_fonts}/NotoSansJP-Medium-menu.ttf")
   foreach(pair IN ITEMS "wiikit_core" "wiikit_hw" "wiiboot")
     set(part "device_${pair}")
     add_library(${part} OBJECT $<TARGET_PROPERTY:${pair},SOURCES>)

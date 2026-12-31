@@ -1,3 +1,5 @@
+diff --git a/runtime/audio.cpp b/runtime/audio.cpp
+index 6cd1aff..9f9b5b1 100644
 --- a/runtime/audio.cpp
 +++ b/runtime/audio.cpp
 @@ -16,6 +16,9 @@
@@ -10,7 +12,7 @@
  #include <SDL3/SDL.h>
  #include <algorithm>
  #include <atomic>
-@@ -100,10 +103,14 @@
+@@ -100,10 +103,14 @@ void audio_init(bool enabled) {
          if (dump) { wav_header(dump, 32000, 0); std::atexit(close_dump); }
      }
      if (!enabled) return;
@@ -25,7 +27,7 @@
      if (!stream) { rt_log("audio: no device: %s", SDL_GetError()); return; }
      SDL_SetAudioStreamGetCallback(stream, device_takes, nullptr);
      stream_rate = 32000;                             // paused until kTarget is queued
-@@ -142,7 +149,23 @@
+@@ -142,7 +149,23 @@ void audio_play(const uint8_t* be_rl, uint32_t frames, uint32_t rate) {
          cushion(0, 0, true);
          if (++underruns <= 5 || underruns % 20 == 1) rt_log("audio: %llu underruns; %.0f ms are kept ready now", (unsigned long long)underruns, kTarget * 1000);
      } else if (playing) cushion((double)queued / (rate * 4.0), (double)frames / rate, false);

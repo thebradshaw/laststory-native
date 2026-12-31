@@ -1,19 +1,10 @@
---- a/runtime/video.h
-+++ b/runtime/video.h
-@@ -61,7 +61,7 @@
- };
-
- enum : uint8_t { VC_BP = 1, VC_XF, VC_DRAW, VC_TEXUP, VC_TEXBIND, VC_TEXEFB, VC_FRAME, VC_DRAWDONE, VC_XFTAG, VC_VIEW, VC_TEXHD,
--               VC_KEPT, VC_KEPTEND };
-+               VC_KEPT, VC_KEPTEND, VC_XFPOSE };
- enum : uint8_t { VTX_COL0 = 1, VTX_COL1 = 2, VTX_NRM = 4, VTX_NBT = 8 };
-
- // video.cpp
+diff --git a/runtime/gx.cpp b/runtime/gx.cpp
+index 3fe8b2c..9c32cf5 100644
 --- a/runtime/gx.cpp
 +++ b/runtime/gx.cpp
-@@ -718,14 +718,18 @@
+@@ -721,14 +721,18 @@ void bp_write(uint32_t v) {
  }
-
+ 
  uint32_t xf_tag_pending = 0;
 +uint32_t xf_pose_pending[4]{}; // model identity and world translation, when supplied
  void xf_load(uint32_t addr, uint32_t n, const uint8_t* src) {
@@ -24,15 +15,14 @@
 -        put<uint8_t>(VC_XFTAG);
 +        put<uint8_t>(xf_pose_pending[0] ? VC_XFPOSE : VC_XFTAG);
          put<uint32_t>(tag);
--    }
 +        if (xf_pose_pending[0])
 +            for (uint32_t w : xf_pose_pending) put<uint32_t>(w);
-+    }
+     }
 +    xf_pose_pending[0] = 0;
      if (addr + n > 0x1058) n = 0x1058 - addr;
      for (uint32_t i = 0; i < n; ++i) xf[addr + i] = be32(src + 4 * i);
      if (FILE* tf = tracing()) {
-@@ -1034,7 +1038,13 @@
+@@ -1037,7 +1041,13 @@ size_t parse(const uint8_t* p, size_t n, bool in_dl) {
          if (n < len) return 0;
          // an XF load to 0x1100 (no such register): the game layer's name for the next
          // position matrix it loads (the same object's matrix has the same name every frame)
@@ -47,9 +37,11 @@
          // an XF load of 12 words to 0x1101: the game's camera (its view matrix), from the game layer
          if (addr == 0x1101 && cnt == 12) {
              if (video) {
+diff --git a/runtime/video.cpp b/runtime/video.cpp
+index 91e7aad..096d0b2 100644
 --- a/runtime/video.cpp
 +++ b/runtime/video.cpp
-@@ -399,7 +399,17 @@
+@@ -417,7 +417,17 @@ struct MtxSet {
      void swap(MtxSet& o) { slot.swap(o.slot); std::swap(n, o.n); }
      void clear() { if (n) std::fill(slot.begin(), slot.end(), 0); n = 0; }
  };
@@ -67,7 +59,7 @@
      std::vector<Mtx12> prev, cur;
      std::vector<uint8_t> used;
      uint32_t occ = 0, gen = 0;
-@@ -417,7 +427,10 @@
+@@ -437,7 +447,10 @@ struct TagRec {
  // Keep the first pose as the new anchor. Motion and ordering belonged to
  // the old shot. Texture history independently identifies light sheets.
  static void advance_tag(TagRec& r, bool cut) {
@@ -78,7 +70,7 @@
          r.step[0] = r.step[1] = r.step[2] = -1.f;
          r.queue = false;
      }
-@@ -445,6 +458,10 @@
+@@ -465,6 +478,10 @@ TagRec* tag_find(uint32_t tag, bool make = false) {
  }
  uint32_t mid_gen = 1;
  uint32_t xf_tag_next = 0;
@@ -88,18 +80,18 @@
 +struct { unsigned long long pairs{}, anchored{}, rescued{}, snap{}; } pose_counts;
  // Build 74: kept display lists (video.h). Their vertices and triangles lie behind the ring's four quarters and
  // behind the quads' indices, in the same two buffers: nothing is bound anew for them.
- constexpr size_t KEPT_VTX = (32u << 20) / sizeof(GVtx), KEPT_IDX = (8u << 20) / 4;
-@@ -1934,7 +1951,8 @@
- // where there is one in-between frame): rotation
- // by quaternion slerp (no shrinking while it turns), scale and translation by lerp. False (o
- // left alone) where the two are too far apart to be one object's move (a teleport, a cut).
+ constexpr size_t KEPT_VTX = (32u << 20) / sizeof(GVtx), KEPT_IDX = (8u << 20) / 4;   // (Android: smaller than the PC's 96 and 32 MB)
+@@ -2377,7 +2394,8 @@ bool moves_on(TagRec& rec, const float* a, const float* b, float d, float depth)
+     return false;
+ }
+ 
 -bool mtx_halfway(const uint32_t* a, const uint32_t* b, uint32_t* o, bool same = false, uint32_t world_tag = 0) {
 +bool mtx_halfway(const uint32_t* a, const uint32_t* b, uint32_t* o, bool same = false,
 +                 uint32_t world_tag = 0, const float* root_step = nullptr) {
      float A[12], B[12];
      for (int i = 0; i < 12; ++i) { std::memcpy(&A[i], &a[i], 4); std::memcpy(&B[i], &b[i], 4); }
      for (float v : A) if (!(v == v) || std::fabs(v) > 1e30f) return false;
-@@ -2027,21 +2045,24 @@
+@@ -2478,21 +2496,24 @@ bool mtx_halfway(const uint32_t* a, const uint32_t* b, uint32_t* o, bool same =
          // Only the shape palette (nonzero tags ending in 00) uses
          // bind-space offsets. Leave cameras, independent props and
          // texture transforms on their original paths.
@@ -128,10 +120,10 @@
              const float k = .5f * weight / (1.f + d);
              for (int r = 0; r < 3; ++r) {
                  const int i = (r+1)%3, j = (r+2)%3;
-@@ -3375,13 +3396,52 @@
+@@ -3972,13 +3993,52 @@ static bool tls_shape_normals() {
      return true;
  }
-
+ 
 +// Test a stable name in world space. Absolute coordinates differ by
 +// orders of magnitude between draws. Use depth at both endpoints as a
 +// second bound for fast near-camera travel, never distance from world zero.
@@ -182,7 +174,7 @@
          case VC_VIEW: {
              std::array<float, 12> v;
              std::memcpy(v.data(), p, 48);
-@@ -3441,7 +3501,10 @@
+@@ -4039,7 +4099,10 @@ void exec_bytes(const uint8_t* p, size_t size) {
                  if (tag && n == 12 && a % 4 == 0) {
                      if (tex) row_named &= ~rows; else row_named |= rows;
                      if (!mid_mode && !ghost_mode) {
@@ -194,7 +186,7 @@
                          v.emplace_back();
                          std::memcpy(v.back().data(), &xf[a], 48);
                      } else if (mid_mode && !ghost_mode && a == 12 && (tag & 3) == 2 &&
-@@ -3504,7 +3567,7 @@
+@@ -4102,7 +4165,7 @@ void exec_bytes(const uint8_t* p, size_t size) {
                              size_t at_w = SIZE_MAX, at_near = SIZE_MAX, partner = SIZE_MAX;
                              bool newcomer = false;
                              const bool world = view_ok && !tex && xf[0x1026] == 0 && g_dbg_var != 6;
@@ -203,7 +195,7 @@
                                                  tls_same_pose(rec->cur) && tls_same_pose(pv);
                              if (world && !copies && (pv.size() > 1 || ncur > 1)) {   // (the search over all of a name's loads only for names of a few: n^2)
                                  float C[12], P[12];
-@@ -3600,6 +3663,11 @@
+@@ -4198,6 +4261,11 @@ void exec_bytes(const uint8_t* p, size_t size) {
                                  else ++ist.tag_refused;
                              }
                          }
@@ -215,7 +207,7 @@
                          // Build 47: two pieces of a room made from one model (a dresser and the wall behind
                          // it, at either end of the lantern room) go by one name. Turning, one is culled in
                          // the very frame the other comes in: one load each, paired as the same thing, drawn
-@@ -3630,10 +3698,37 @@
+@@ -4231,7 +4299,7 @@ void exec_bytes(const uint8_t* p, size_t size) {
                              // Only trust matched slots, never a reordered group.
                              const bool stable = one || (!rec->queue && rec->cur.size() == rec->prev.size() &&
                                                         occ < rec->prev.size() && prev == rec->prev[occ].data());
@@ -224,6 +216,15 @@
                                                (t > 0.6f && !(stable && d <= std::max(still, 0.1f) && tls_rigid_turn(W0, W1c)))
                                              : d > 3.0f + 4 * std::max(last, 0.0f) || (!one && rec->cur.size() != rec->prev.size() && t > 0.9f) ||
                                                (leapt && one && last <= still && d > 0.3f);
+@@ -4243,11 +4311,32 @@ void exec_bytes(const uint8_t* p, size_t size) {
+                                 for (int r = 0; r < 3; ++r) { const float e = f32(prev[r * 4 + 3]) - f32(xf[a + r * 4 + 3]); before += e * e; }
+                                 if (before < 0.0025f * d * d) { leap = false; ++ist.with_eye; }
+                             }
+-                            if (leap && one && !rec->queue && !leap_old &&
+-                                moves_on(*rec, W0, W1c, d, std::min(-f32(prev[11]), -f32(xf[a + 11])))) {
+-                                leap = false;
+-                                ++ist.moved_on;
+-                                if (std::getenv("WIIKIT_LEAPLOG")) rt_log("moves on f%lu %08X: %.2f, turned %.2f, %.1f away", (unsigned long)cnt.frames, tag, d, t, -f32(xf[a + 11]));
 +                            const bool old_leap = leap;
 +                            if (tls_refine_motion && one && !rec->queue && (leap || anchored)) {
 +                                const float depth = std::min(-f32(prev[11]), -f32(xf[a+11]));
@@ -250,11 +251,10 @@
 +                                pose_counts.anchored += anchored;
 +                                pose_counts.rescued += old_leap && !leap;
 +                                pose_counts.snap += leap;
-+                            }
+                             }
                              leapt = leap;
                              rec->step[1] = std::max(rec->step[1], leap ? 0.01f : std::max(d, t));   // (after a leap: moving, a little)
-                             if (leap) {
-@@ -3699,7 +3794,7 @@
+@@ -4314,7 +4403,7 @@ void exec_bytes(const uint8_t* p, size_t size) {
                              else {
                                  uint32_t w0[12], w1[12], wh[12];
                                  for (int j = 0; j < 12; ++j) { w0[j] = u32(W0[j]); w1[j] = u32(W1[j]); }
@@ -263,7 +263,7 @@
                                  // A rejected interpolation leaves the output unwritten.
                                  if (ok) {
                                      for (int j = 0; j < 12; ++j) Wh[j] = f32(wh[j]);
-@@ -6256,6 +6351,9 @@
+@@ -7330,6 +7419,9 @@ void video_run(const char* title) {
              dropped = ist.dropped; behind = ist.busy; cuts = ist.cuts;
              frame_perf.report(s, cnt.frames - frames_then, cnt.draws, cnt.linked, phone_output, phone_queue.take());
              phone_output = {};
@@ -273,3 +273,16 @@
              static unsigned reported = 0;
              if (reported != phone_async.promoted + phone_async.failed) {
                  reported = phone_async.promoted + phone_async.failed;
+diff --git a/runtime/video.h b/runtime/video.h
+index b9e3942..e799e67 100644
+--- a/runtime/video.h
++++ b/runtime/video.h
+@@ -63,7 +63,7 @@ struct KeptMesh {
+ };
+ 
+ enum : uint8_t { VC_BP = 1, VC_XF, VC_DRAW, VC_TEXUP, VC_TEXBIND, VC_TEXEFB, VC_FRAME, VC_DRAWDONE, VC_XFTAG, VC_VIEW, VC_TEXHD,
+-               VC_KEPT, VC_KEPTEND, VC_COPYSET };
++               VC_KEPT, VC_KEPTEND, VC_COPYSET, VC_XFPOSE };
+ enum : uint8_t { VTX_COL0 = 1, VTX_COL1 = 2, VTX_NRM = 4, VTX_NBT = 8 };
+ 
+ // video.cpp

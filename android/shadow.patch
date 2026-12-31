@@ -1,6 +1,8 @@
+diff --git a/runtime/video.cpp b/runtime/video.cpp
+index 4d9a2e3..cabddf6 100644
 --- a/runtime/video.cpp
 +++ b/runtime/video.cpp
-@@ -296,6 +296,7 @@
+@@ -314,6 +314,7 @@ constexpr uint32_t XI_POS = 0x100, XI_NRM = 0x60, XI_PRJ = 7, XI_WORDS = XI_POS
  // (vbo_seq: the quarter of the vertex ring its vertices went into, counted from 1 on; 0: not uploaded)
  struct DrawRec { uint64_t key, loose; const uint8_t* vtx; size_t vtx_len; uint64_t vbo_seq; GLint base; uint32_t counts_at; uint32_t view; uint64_t rows; uint32_t owner{}, order{}, loose_order{};
      uint8_t kind{}, primitive{};
@@ -8,7 +10,7 @@
      uint64_t skin_key{}, spatial{};
      uint32_t actor{}, tag_start{}, vertices{};
  };
-@@ -500,21 +501,24 @@
+@@ -518,21 +519,24 @@ struct TlsPose {
          }
          return travel2>1.e-6f && radius2<=.04f && residual2<=.0025f;
      }
@@ -37,15 +39,15 @@
          checked = true;
      }
  };
-@@ -1293,6 +1297,7 @@
+@@ -1465,6 +1469,7 @@ static void restore_replay_start(bool single) {
  }
  #endif
-
+ 
 +static void shadow_copy(uint32_t dest, bool screen);
  void ghost_pass();
  void efb_copy(uint32_t v) {
      ProfScope prof_(PR_COPY);
-@@ -1317,6 +1322,8 @@
+@@ -1489,6 +1494,8 @@ void efb_copy(uint32_t v) {
      int x = (int)(bp[0x49] & 0x3FF), y = (int)(bp[0x49] >> 10 & 0x3FF);
      int w = (int)(bp[0x4A] & 0x3FF) + 1, h = (int)(bp[0x4A] >> 10 & 0x3FF) + 1;
      uint32_t dest = (bp[0x4B] & 0xFFFFFF) << 5;
@@ -54,15 +56,15 @@
      glDisable(GL_SCISSOR_TEST);
      if (efb_dumping() && !mid_mode) {
          char tag[64];
-@@ -2972,6 +2979,7 @@
-
+@@ -3506,6 +3513,7 @@ struct TlsSkinDraw {
+ 
  #include "weapon_draw.inc"
  #include "motion_draw.inc"
 +#include "shadow.inc"
-
+ 
  // A VC_DRAW's pieces (each n, then n vertices), drawn with one call.
  // n: the vertices of all of them (counted by gx.cpp: a walk through the pieces to add them up was
-@@ -3023,7 +3031,11 @@
+@@ -3596,7 +3604,11 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
          loose = mix64(prim, vflags);
          const uint32_t used = used_maps();
          for (int m = 0; m < 8; ++m)
@@ -75,13 +77,14 @@
          if (n) loose = mix64(loose, reinterpret_cast<const GVtx*>(vtx)->mtx[0]);
          loose = mix64(loose, (uint64_t)n << 32 | npieces);
          // the exact kind: also where its first and last vertices are (a
-@@ -3067,9 +3079,12 @@
+@@ -3640,10 +3652,12 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
              // them; matched by kind they doubled up (two lines of a name's letters)
              ++ist.draws;
              lerp_xf = mid_matrices(nullptr);
 -            // (shadow casters too, drawn from the light: the real frame's poses, as the ground
 -            // that reads the shadow image uses the real frame's light)
 -            std::memcpy(const_cast<uint32_t*>(lerp_xf), xf_real, XI_POS * 4);
+-            if (!ghost_mode && n) flat_halfway(const_cast<uint32_t*>(lerp_xf), loose, pieces, len, npieces);
 +            // Leave the HUD and every unverified offscreen draw on the real pose.
 +            auto* out = const_cast<uint32_t*>(lerp_xf);
 +            std::memcpy(out, xf_real, XI_POS * 4);
@@ -91,7 +94,7 @@
          } else {
              ++ist.draws;
              // every vertex's position matrix loaded by name: already halfway (VC_XF), no matching
-@@ -5463,6 +5478,7 @@
+@@ -6094,6 +6108,7 @@ void interp_frame_end() {
      fr_cur.segs.clear();
      fr_cur.counts.clear();
      fr_cur.draws.clear();
@@ -99,7 +102,7 @@
      spatial_tags.clear();
      spatial_meshes.clear();
      spatial_shared.clear();
-@@ -7147,6 +7163,9 @@
+@@ -8205,6 +8220,9 @@ void video_run(const char* title) {
                  rt_log("poses: %llu groups, %llu jumps, %llu blended, %llu affine, %llu carried",
                         pose_counts.groups, pose_counts.jumps, pose_counts.blended,
                         pose_counts.affine, pose_counts.carried);

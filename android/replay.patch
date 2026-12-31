@@ -1,6 +1,8 @@
+diff --git a/runtime/video.cpp b/runtime/video.cpp
+index 4de22bb..220b3f6 100644
 --- a/runtime/video.cpp
 +++ b/runtime/video.cpp
-@@ -288,7 +288,7 @@
+@@ -306,7 +306,7 @@ bool dump_ps = false;                              // WIIKIT_SHADERDUMP: log the
  // than without (17 ms). The game itself runs exactly as before.
  constexpr uint32_t XI_POS = 0x100, XI_NRM = 0x60, XI_PRJ = 7, XI_WORDS = XI_POS + XI_NRM + XI_PRJ;
  // (vbo_seq: the quarter of the vertex ring its vertices went into, counted from 1 on; 0: not uploaded)
@@ -9,7 +11,7 @@
  // A frame's commands: stretches of the game's own record buffers, held as long as the frame is
  // (build 52; a copy of all of them, the vertices tens of megabytes a frame, before)
  using Buf = std::shared_ptr<const std::vector<uint8_t>>;
-@@ -299,8 +299,19 @@
+@@ -317,8 +317,19 @@ FrameRec fr_prev, fr_cur;
  TlsDrawMap<std::vector<uint32_t>> prev_by_key, prev_by_loose;
  TlsDrawMap<uint32_t> cur_n_key, cur_n_loose;
  std::unordered_map<uint32_t, int> tex_ups, tex_ups_cur;          // texture uploads in the frame, by id   // how many of each kind the current frame draws
@@ -31,7 +33,7 @@
  GXState st_start, st_live;
  // Ghosts: what the frame before drew and this one does not draw at all
  // (the game culls what the new view hides behind a pillar or leaves off
-@@ -399,11 +410,6 @@
+@@ -417,11 +428,6 @@ struct MtxSet {
      void swap(MtxSet& o) { slot.swap(o.slot); std::swap(n, o.n); }
      void clear() { if (n) std::fill(slot.begin(), slot.end(), 0); n = 0; }
  };
@@ -43,7 +45,7 @@
  // One history per instance and perspective view. A tag can also occur in a
  // shadow pass, on another camera or many times on different materials. Only
  // pair identical copies inside this particular pose. The ordinary name
-@@ -660,6 +666,7 @@
+@@ -683,6 +689,7 @@ int g_ghost_kind = std::getenv("WIIKIT_INTERP_NOGHOSTS") ? 2 : 0;
  bool ghost_view_ok = false;
  float ghost_view[12];
  uint32_t ghost_tag[0x40];
@@ -51,10 +53,10 @@
  uint32_t row_tag[0x40];                                  // each position row's name (WIIKIT_AREALOG)
  const bool view_off = std::getenv("WIIKIT_NOVIEW") != nullptr;
  // Build 48: the game's perspective projections as each real frame loaded them, in order, and paired
-@@ -2681,6 +2688,97 @@
+@@ -3215,6 +3222,97 @@ struct TlsStationaryDraw {
      }
  };
-
+ 
 +// Indexed geometry can keep its actual XF slots while the address used to
 +// populate one slot is reused by a different joint. Resolve conflicts from
 +// the matrices that drew this exact mesh. Do not touch the shared pose.
@@ -149,7 +151,7 @@
  // A VC_DRAW's pieces (each n, then n vertices), drawn with one call.
  // n: the vertices of all of them (counted by gx.cpp: a walk through the pieces to add them up was
  // half of this function's own time, every step a wait for memory).
-@@ -2750,6 +2848,7 @@
+@@ -3323,6 +3421,7 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
          if (!mid_mode) {
              fr_cur.draws.push_back({key, loose, pieces, len, 0, 0, 0, uint32_t(views_cur.size()), draw_rows});
              own = &fr_cur.draws.back();
@@ -157,7 +159,7 @@
              // The draw count owns the live range. Each slot is completely
              // overwritten below. Reusing it avoids a 1436-byte zero fill per
              // draw, even on a cut where the midpoint is suppressed.
-@@ -2777,12 +2876,13 @@
+@@ -3351,12 +3450,13 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
              } else {
              const DrawRec* a = nullptr;
              bool full = false;
@@ -174,7 +176,7 @@
                  a = &fr_prev.draws[jt->second[lo]];
              // a match by order whose matrix lands far from where the camera
              // would have taken it is another object of the same kind (the
-@@ -2992,9 +3092,12 @@
+@@ -3566,9 +3666,12 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
          ProfScope prof_u_(PR_UBO, prof_draw);
          uint32_t xb[XB_WORDS];
          TlsStationaryDraw placement;
@@ -189,7 +191,7 @@
          const uint32_t* pos = lerp_xf ? lerp_xf : &xf[0];
          const uint32_t* nrm = lerp_xf ? lerp_xf + XI_POS : &xf[0x400];
          uint32_t palette[XI_NRM];
-@@ -3136,9 +3239,22 @@
+@@ -3710,9 +3813,22 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
                  static const bool by_camera = [] { const char* e = std::getenv("WIIKIT_POSTROW"); return !(e && *e == '0'); }();
                  if (by_camera && g_dbg_var != 20 && (several || (rnamed && (row_prev_ok >> row & 7) != 7)) && view_ok && xf[0x1026] == 0) {
                      const bool copy = copy_tc >> i & 1;
@@ -215,8 +217,8 @@
                      if ((tg >> 7 & 31) == 0 && (copy ? !rnamed : pnamed)) {
                          float V[12], Vp[12], iVh[12], C[12];
                          if (!aff_inv(view_inv_cur, V) || !aff_inv(view_inv_prev, Vp) || !aff_inv(view_half, iVh)) continue;
-@@ -3741,7 +3857,11 @@
-                 bool tex = (tag & 3) == 3;
+@@ -4335,7 +4451,11 @@ void exec_bytes(const uint8_t* p, size_t size) {
+                 const bool bone = (tag & 7) == 5 && !bones_old;  // (a figure's bone: the game layer says so)
                  const bool rigid = tls_refine_motion && a == 0 && (tag & 3) == 2;
                  if (!ghost_mode) moving_rows &= ~rows;
 -                for (uint32_t r = a / 4; r < std::min<uint32_t>(0x40, (a + n + 3) / 4); ++r) row_tag[r] = tag;
@@ -228,9 +230,9 @@
                  if (ghost_mode) for (uint32_t r = a / 4; r < std::min<uint32_t>(0x40, (a + n + 3) / 4); ++r) ghost_tag[r] = tex ? 0 : tag;
                  if (tag && n == 12 && a % 4 == 0) {
                      if (tex) row_named &= ~rows; else row_named |= rows;
-@@ -4515,6 +4635,11 @@
+@@ -5136,6 +5256,11 @@ void exec_again() {
  }
-
+ 
  void state_save(GXState& s) {
 +    std::memcpy(s.real, xf_real, sizeof s.real);
 +    std::memcpy(s.names, row_tag, sizeof s.names);
@@ -240,7 +242,7 @@
      std::memcpy(s.bp, bp, sizeof bp);
      std::memcpy(s.xf, xf, sizeof xf);
      std::memcpy(s.reg, tev_reg, sizeof tev_reg);
-@@ -4522,6 +4647,11 @@
+@@ -5143,6 +5268,11 @@ void state_save(GXState& s) {
      std::memcpy(s.maps, map_src, sizeof map_src);
  }
  void state_load(const GXState& s) {
@@ -252,7 +254,7 @@
      std::memcpy(bp, s.bp, sizeof bp);
      std::memcpy(xf, s.xf, sizeof xf);
      std::memcpy(tev_reg, s.reg, sizeof tev_reg);
-@@ -4633,13 +4763,10 @@
+@@ -5258,13 +5388,10 @@ void ghost_pass() {
      // (and what the halfway frame knows of its own matrices: the replay's loads went into these and
      // stayed, so a light's or shadow's coordinates after a ghost pass were worked out from the frame
      // before's matrices, build 46)
@@ -268,7 +270,7 @@
      static bool gprj_ok = false;                                 // the replay's own halfway projection, pass to pass
      static uint32_t gprj[6];
      if (!ghost_prj_idx) gprj_ok = false;
-@@ -4672,12 +4799,9 @@
+@@ -5297,12 +5424,9 @@ void ghost_pass() {
      std::swap(prj_ok, gprj_ok);
      std::swap(prj_half, gprj);
      if (g_ghost_kind != 1) {
@@ -282,7 +284,7 @@
      }
      ghost_at = end;
      state_save(st_ghost);
-@@ -4825,7 +4949,12 @@
+@@ -5450,7 +5574,12 @@ void interp_frame_end() {
              for (const DrawRec& d : fr_cur.draws) ++cur_n_key[d.key];
          } else {
              cur_n_loose.clear();
@@ -296,17 +298,17 @@
          }
          estimate_camera();
          static const bool keep_cuts = std::getenv("WIIKIT_INTERP_CUTS") != nullptr;
-@@ -4883,9 +5012,7 @@
+@@ -5512,9 +5641,7 @@ void interp_frame_end() {
  #else
              start_back();
  #endif
 -            occ_key.clear();
              prev_used.clear();
 -            occ_loose.clear();
+             flat_at.clear();
              mid_copies_made.clear();                                // the last halfway frame's copies are not this one's
              // ghosts: the frame before's perspective draws of a kind this
-             // frame draws none of, where the passes line up
-@@ -4964,7 +5091,7 @@
+@@ -5594,7 +5721,7 @@ void interp_frame_end() {
                      state_load(st_start);
                      std::swap(efb_fbo, mid_fbo); std::swap(efb_col, mid_col); std::swap(efb_dep, mid_dep);
                      start_back();
@@ -315,16 +317,16 @@
                      ghosts_on = false;
                      mid_mode = true; mid_xfb_made = false;
                      ++mid_gen; row_prev_ok = post_prev_ok = 0; view_idx = 0; view_ok = false; prj_idx = 0; prj_ok = false;
-@@ -5022,7 +5149,7 @@
+@@ -5652,7 +5779,7 @@ void interp_frame_end() {
                          state_load(st_start);
                          std::swap(efb_fbo, mid_fbo); std::swap(efb_col, mid_col); std::swap(efb_dep, mid_dep);
                          start_back();
--                        occ_key.clear(); prev_used.clear(); occ_loose.clear(); mid_copies_made.clear();
-+                        prev_used.clear(); mid_copies_made.clear();
+-                        occ_key.clear(); prev_used.clear(); occ_loose.clear(); flat_at.clear(); mid_copies_made.clear();
++                        prev_used.clear(); flat_at.clear(); mid_copies_made.clear();
                          const uint64_t g0 = ist.ghosts;
                          ghosts_begin();
                          mid_mode = true; mid_xfb_made = false;
-@@ -6707,6 +6834,8 @@
+@@ -7771,6 +7898,8 @@ void video_run(const char* title) {
              if (tls_refine_motion)
                  rt_log("placement: %llu rigid loads, %llu stationary draws protected",
                         scenery_counts.rigid, scenery_counts.held);

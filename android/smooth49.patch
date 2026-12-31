@@ -1,6 +1,8 @@
+diff --git a/runtime/video.cpp b/runtime/video.cpp
+index cabddf6..fb7c9c2 100644
 --- a/runtime/video.cpp
 +++ b/runtime/video.cpp
-@@ -42,6 +42,7 @@
+@@ -43,6 +43,7 @@
  #include "motion.h"
  #include "motion_guard.h"
  #include "weapon_record.h"
@@ -8,7 +10,7 @@
  #include "motion_shared.h"
  #include <stdexcept>
  #include "rt.h"
-@@ -297,6 +298,9 @@
+@@ -315,6 +316,9 @@ constexpr uint32_t XI_POS = 0x100, XI_NRM = 0x60, XI_PRJ = 7, XI_WORDS = XI_POS
  struct DrawRec { uint64_t key, loose; const uint8_t* vtx; size_t vtx_len; uint64_t vbo_seq; GLint base; uint32_t counts_at; uint32_t view; uint64_t rows; uint32_t owner{}, order{}, loose_order{};
      uint8_t kind{}, primitive{};
      bool shadow_source{};
@@ -18,7 +20,7 @@
      uint64_t skin_key{}, spatial{};
      uint32_t actor{}, tag_start{}, vertices{};
  };
-@@ -307,6 +311,10 @@
+@@ -325,6 +329,10 @@ struct Seg { Buf own; const uint8_t *from, *to; };
  struct SegPos { size_t seg; const uint8_t* at; };
  struct FrameRec { std::vector<Seg> segs; std::vector<DrawRec> draws; std::vector<uint32_t> xfs, counts; std::vector<SegPos> copies; };
  FrameRec fr_prev, fr_cur;
@@ -29,7 +31,7 @@
  TlsDrawMap<std::vector<uint32_t>> prev_by_key, prev_by_loose, prev_skin;
  TlsDrawMap<uint32_t> cur_n_key, cur_n_loose;
  std::unordered_map<uint32_t, int> tex_ups, tex_ups_cur;          // texture uploads in the frame, by id   // how many of each kind the current frame draws
-@@ -434,6 +442,7 @@
+@@ -452,6 +460,7 @@ struct TlsPose {
      Bone single_rigid{};  // consensus of position loads, never normal loads
      bool attachment_checked = false, attachment_ok = false, was_attached = false;
      bool attached(const float* prev_eye, const float* cur_eye);
@@ -37,15 +39,15 @@
      TlsRoot last{}, now{};
      float step[3]{};
      bool seen = false, conflict = false, checked = false, snap = false;
-@@ -1298,6 +1307,7 @@
+@@ -1470,6 +1479,7 @@ static void restore_replay_start(bool single) {
  #endif
-
+ 
  static void shadow_copy(uint32_t dest, bool screen);
 +static void shadow_receiver_copy(uint32_t v);
  void ghost_pass();
  void efb_copy(uint32_t v) {
      ProfScope prof_(PR_COPY);
-@@ -1322,8 +1332,10 @@
+@@ -1494,8 +1504,10 @@ void efb_copy(uint32_t v) {
      int x = (int)(bp[0x49] & 0x3FF), y = (int)(bp[0x49] >> 10 & 0x3FF);
      int w = (int)(bp[0x4A] & 0x3FF) + 1, h = (int)(bp[0x4A] >> 10 & 0x3FF) + 1;
      uint32_t dest = (bp[0x4B] & 0xFFFFFF) << 5;
@@ -57,7 +59,7 @@
      glDisable(GL_SCISSOR_TEST);
      if (efb_dumping() && !mid_mode) {
          char tag[64];
-@@ -2359,6 +2371,12 @@
+@@ -2831,6 +2843,12 @@ bool aff_inv(const float* m, float* o) {
  bool TlsPose::attached(const float* prev_eye, const float* cur_eye) {
      if (attachment_checked) return attachment_ok;
      attachment_checked = true;
@@ -70,7 +72,7 @@
      const auto& b = single_rigid;
      if (indexed || last_indexed || !last.model || last.model != now.model ||
          !seen || conflict || !b.paired || !b.seen || b.conflict) return false;
-@@ -2409,9 +2427,8 @@
+@@ -2881,9 +2899,8 @@ bool TlsPose::attached(const float* prev_eye, const float* cur_eye) {
          return m[0]*(m[5]*m[10]-m[6]*m[9]) - m[1]*(m[4]*m[10]-m[6]*m[8]) +
                 m[2]*(m[4]*m[9]-m[5]*m[8]);
      };
@@ -80,9 +82,9 @@
 +    return radius2 <= 36.f && error2 <= 4.e-6f && turn > 0.f &&
 +           determinant(object[0])*determinant(object[1]) > 0.f;
  }
-
+ 
  // The camera's move between the two frames, from the scenery: for each
-@@ -2698,7 +2715,17 @@
+@@ -3232,7 +3249,17 @@ static const uint32_t* tls_palette_normals(const uint32_t* src, uint32_t* tmp) {
      if (!(xf[0x1009] & 3) || !((xf[0x100E] | xf[0x100F] | xf[0x1010] | xf[0x1011]) & 2))
          return src;
      const uint64_t rows = draw_rows & row_named & row_prev_ok;
@@ -101,7 +103,7 @@
      const uint32_t* out = src;
      for (unsigned row = 0; row < 30; row += 3) {
          if (((rows >> row) & 7) != 7) continue;
-@@ -2730,6 +2757,7 @@
+@@ -3264,6 +3291,7 @@ static const uint32_t* tls_palette_normals(const uint32_t* src, uint32_t* tmp) {
          for (int i = 0; i < 12; ++i) ok &= std::isfinite(direct ? m[i] : inv[i]);
          if (!ok) continue;
          if (out == src) { std::memcpy(tmp, src, XI_NRM * 4); out = tmp; }
@@ -109,10 +111,10 @@
          for (int r = 0; r < 3; ++r)
              for (int c = 0; c < 3; ++c)
                  tmp[3*row+3*r+c] = u32(direct ? m[4*r+c] : inv[4*c+r]);
-@@ -2875,6 +2903,47 @@
+@@ -3409,6 +3437,47 @@ static uint64_t tls_skin_diff(uint64_t rows, const uint32_t* a, const uint32_t*
      return different;
  }
-
+ 
 +// Both lit and shadow draws consult the same previous camera meshes.
 +// A matching name by itself cannot distinguish a recycled palette slot.
 +static bool tls_skin_history(const DrawRec& cur, const uint32_t* row_prev,
@@ -157,7 +159,7 @@
  static unsigned long long skin_repairs;
  struct TlsSkinDraw {
      struct Change { unsigned at; Mtx12 mid, prev; };
-@@ -2885,43 +2954,9 @@
+@@ -3419,43 +3488,9 @@ struct TlsSkinDraw {
      void check(const DrawRec& cur, const uint8_t* pieces) {
          if (!cur.owner || cur.view != view_idx || cur.rows != draw_rows || cur.vtx != pieces ||
              !(draw_rows & row_prev_ok) || mid_t != .5f) return;
@@ -202,17 +204,17 @@
          const auto it = tls_poses.find(tls_pose_key(cur.owner, view_idx));
          if (it == tls_poses.end() || !it->second.checked || it->second.snap ||
              !it->second.indexed || !it->second.last_indexed) return;
-@@ -2980,6 +3015,9 @@
+@@ -3514,6 +3549,9 @@ struct TlsSkinDraw {
  #include "weapon_draw.inc"
  #include "motion_draw.inc"
  #include "shadow.inc"
 +#include "shadow_receivers.inc"
 +#include "shadow_replay.inc"
 +#include "smooth49.inc"
-
+ 
  // A VC_DRAW's pieces (each n, then n vertices), drawn with one call.
  // n: the vertices of all of them (counted by gx.cpp: a walk through the pieces to add them up was
-@@ -3004,6 +3042,7 @@
+@@ -3577,6 +3615,7 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
      // the real frame's record of this very draw
      camera_draws += xf[0x1026] == 0;
      DrawRec* own = mid_mode && !ghost_mode && mid_draw < fr_cur.draws.size() ? &fr_cur.draws[mid_draw++] : nullptr;
@@ -220,7 +222,7 @@
      const bool as_before = g_ghost_kind == 7;                  // (debugging: nothing taken over from it, as before build 52)
      if (ghost_mode) {
          uint32_t i = ghost_draw++;
-@@ -3025,6 +3064,7 @@
+@@ -3598,6 +3637,7 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
      } else if (opt.interpolate) {
          static_draw = false;
          size_t len = (size_t)n * sizeof(GVtx) + 4 * npieces;
@@ -228,7 +230,7 @@
          uint64_t loose, key;
          if (own && !as_before) { loose = own->loose; key = own->key; }
          else {
-@@ -3033,8 +3073,8 @@
+@@ -3606,8 +3646,8 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
          for (int m = 0; m < 8; ++m)
              if (used >> m & 1) {
                  loose = mix64(loose, map_src[m] + (uint64_t)m * 0x9E37);
@@ -239,7 +241,7 @@
              }
          if (n) loose = mix64(loose, reinterpret_cast<const GVtx*>(vtx)->mtx[0]);
          loose = mix64(loose, (uint64_t)n << 32 | npieces);
-@@ -3060,6 +3100,12 @@
+@@ -3633,6 +3673,12 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
                  own->kind = (bp[0x41] & 0x18) | (xf[0x1026] ? 1 : 0) |
                      (tags_seen && draw_rows != ~0ull && !(draw_rows & ~row_named) ? 2 : 0);
                  if (xf[0x1026] == 0) own->owner = tls_skin_owner(draw_rows);
@@ -252,7 +254,7 @@
                  spatial_index(*own, prim, n, npieces);
                  if (own->owner) {
                      own->primitive = prim;
-@@ -3084,7 +3130,7 @@
+@@ -3657,7 +3703,7 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
              std::memcpy(out, xf_real, XI_POS * 4);
              if (tls_refine_motion && tls_shadow_motion && mid_t == .5f && own && n &&
                  own->shadow_source && own->vtx == pieces && own->rows == draw_rows)
@@ -261,7 +263,7 @@
          } else {
              ++ist.draws;
              // every vertex's position matrix loaded by name: already halfway (VC_XF), no matching
-@@ -3171,6 +3217,7 @@
+@@ -3744,6 +3790,7 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
                  }
              }
              static std::vector<uint8_t> moved;
@@ -269,7 +271,7 @@
              if (a && static_draw && full) {
                  ++ist.matched;
                  ++ist.camera;
-@@ -3326,6 +3373,7 @@
+@@ -3899,6 +3946,7 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
              else placement.check(*own, pieces);
          }
          const uint32_t* pos = lerp_xf ? lerp_xf : &xf[0];
@@ -277,7 +279,7 @@
          TlsSpatialGuard guard;
          if (tls_refine_motion && mid_mode && !ghost_mode && own && own->spatial &&
              pieces == own->vtx && xf[0x1026] == 0) {
-@@ -3334,6 +3382,17 @@
+@@ -3907,6 +3955,17 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
          }
          if (tracking && mid_mode)
              weapon_mid(*own,pos,prj_ok ? prj_half : lerp_xf ? lerp_xf+XI_POS+XI_NRM : xf+0x1020);
@@ -295,7 +297,7 @@
          const uint32_t* nrm = lerp_xf ? lerp_xf + XI_POS : &xf[0x400];
          uint32_t palette[XI_NRM];
          if (tls_refine_motion && mid_mode && !ghost_mode && !lerp_xf && xf[0x1026] == 0)
-@@ -3342,6 +3401,8 @@
+@@ -3915,6 +3974,8 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
          if (mid_mode) {
              std::memcpy(xb, &xf[0x500], 0x180 * 4);
              std::memcpy(xb + 0x180, &xf[0x1000], 0x58 * 4);
@@ -304,7 +306,7 @@
          }
          // the halfway frame: a texture projected from the view (shadows, light falling on the
          // ground): its coordinates come from the position through a named (halfway) matrix, then
-@@ -3389,7 +3450,7 @@
+@@ -3962,7 +4023,7 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
              // the texture coordinates that sample an EFB copy (a shadow map, drawn this frame from the
              // real frame's casters): those keep the real frame's coordinates, or the shadow lands off
              // by the light's own move (Chris's build 31 video: shadows jumping about)
@@ -313,7 +315,7 @@
              // Build 45: but a full-size colour copy this halfway frame made itself is the halfway
              // picture (the scene as the in-between camera sees it, which light shafts and glows
              // sample): read at the real frame's coordinates it was off by half the camera's turn,
-@@ -3412,6 +3473,8 @@
+@@ -3985,6 +4046,8 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
                  int ntev = (int)(gen >> 10 & 15) + 1, nind = (int)(gen >> 16 & 7);
                  for (int st = 0; st < ntev; ++st) {
                      uint32_t t = bp[0x28 + st / 2] >> (12 * (st & 1));
@@ -322,7 +324,7 @@
                      if ((t & 0x40) && (map_src[t & 7] >> 32) && g_dbg_var != 3) {
                          if (scene_copy(map_src[t & 7])) scene_tc |= 1u << (t >> 3 & 7);
                          else if (mirrors && mirror_copies.count((uint32_t)map_src[t & 7]) && mid_copies_made.count((uint32_t)map_src[t & 7])) mirror_tc |= 1u << (t >> 3 & 7);
-@@ -3420,6 +3483,8 @@
+@@ -3993,6 +4056,8 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
                  }
                  for (int k = 0; k < nind && k < 4; ++k) {
                      uint32_t mi = bp[0x27] >> (6 * k) & 7, ci = bp[0x27] >> (6 * k + 3) & 7;
@@ -331,7 +333,7 @@
                      if ((map_src[mi] >> 32) && g_dbg_var != 3) {
                          if (scene_copy(map_src[mi])) scene_tc |= 1u << ci;
                          else copy_tc |= 1u << ci;
-@@ -3461,6 +3526,46 @@
+@@ -4034,6 +4099,46 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
                      ++ist.mirrors;
                      continue;
                  }
@@ -378,7 +380,7 @@
                  bool pnamed = (post_prev_ok >> pm & 7) == 7;
                  bool rnamed = (tg >> 7 & 31) == 0 && xf[0x1026] == 0 && row + 2 < 64 && (row_named >> row & 7) == 7;
                  float P[12], Q[12];
-@@ -3569,6 +3674,10 @@
+@@ -4142,6 +4247,10 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces,
          }
          if (mid_mode && lerp_xf) std::memcpy(xb + 0x180 + 0x20, lerp_xf + XI_POS + XI_NRM, XI_PRJ * 4);
          if (mid_mode && prj_ok && xf[0x1026] == 0) std::memcpy(xb + 0x180 + 0x20, prj_half, sizeof prj_half);
@@ -389,7 +391,7 @@
          for (int pass = 0; pass < 2; ++pass) {                 // again if a put moved to the next quarter
              if (xa_epoch != ubo_epoch || std::memcmp(pos, xa_last, XI_POS * 4) || std::memcmp(nrm, xa_last + XI_POS, XI_NRM * 4)) {
                  xa_epoch = ubo_epoch;
-@@ -4039,6 +4148,18 @@
+@@ -4631,6 +4740,18 @@ void exec_bytes(const uint8_t* p, size_t size) {
              std::array<float, 12> v;
              std::memcpy(v.data(), p, 48);
              p += 48;
@@ -408,7 +410,7 @@
              if (ghost_mode) {
                  uint32_t k = ghost_view_idx++;
                  ghost_view_ok = false;
-@@ -4101,6 +4222,8 @@
+@@ -4694,6 +4815,8 @@ void exec_bytes(const uint8_t* p, size_t size) {
                      row_tag[r] = tag;
                      row_owner[r] = owner;
                  }
@@ -417,7 +419,7 @@
                  if (ghost_mode) for (uint32_t r = a / 4; r < std::min<uint32_t>(0x40, (a + n + 3) / 4); ++r) ghost_tag[r] = tex ? 0 : tag;
                  if (tag && n == 12 && a % 4 == 0) {
                      if (tex) row_named &= ~rows; else row_named |= rows;
-@@ -5446,6 +5569,11 @@
+@@ -6076,6 +6199,11 @@ void interp_frame_end() {
      work_ms = 0;
      work_from = Clock::now();
      tex_ups_cur.clear();
@@ -429,7 +431,7 @@
      std::swap(fr_prev, fr_cur);
      if (tls_weapon::writer) {
          bool mark=false;
-@@ -5479,6 +5607,7 @@
+@@ -6109,6 +6237,7 @@ void interp_frame_end() {
      fr_cur.counts.clear();
      fr_cur.draws.clear();
      shadow_reset();
@@ -437,7 +439,7 @@
      spatial_tags.clear();
      spatial_meshes.clear();
      spatial_shared.clear();
-@@ -7163,9 +7292,17 @@
+@@ -8220,9 +8349,17 @@ void video_run(const char* title) {
                  rt_log("poses: %llu groups, %llu jumps, %llu blended, %llu affine, %llu carried",
                         pose_counts.groups, pose_counts.jumps, pose_counts.blended,
                         pose_counts.affine, pose_counts.carried);
