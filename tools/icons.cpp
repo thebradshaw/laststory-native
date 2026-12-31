@@ -1,8 +1,9 @@
-// The Last Story — Xbox button icons.
+// The Last Story — Xbox and PlayStation button icons.
 //
 // The game's button pictures are cells of a few sheets, letters in rings. As a sheet is uploaded
 // (gx_set_tex_filter) its Classic Controller cells are drawn again here with what the same button is
-// called on an Xbox pad: larger, so they stay sharp at 4K, from strokes of our own. The sheets are
+// called on an Xbox pad, or the mark it has on a PlayStation (DualSense) pad: larger, so they stay sharp
+// at 4K, from strokes of our own, in the game's own white on black and black on white. The sheets are
 // known by their bytes' hash; nothing of the game's art is in this file.
 #include "icons.h"
 #include "rt.h"
@@ -19,9 +20,10 @@ struct P { float x, y; };
 using Stroke = std::vector<P>;                       // a line through its points
 struct Glyph { float w; std::vector<Stroke> s; };    // the capital height is 1, y down
 
-void arc(Stroke& s, float cx, float cy, float rx, float ry) {   // the right half of an ellipse, top to bottom
-    for (int i = 0; i <= 16; ++i) {
-        const float a = (float)M_PI * ((float)i / 16 - 0.5f);
+void arc(Stroke& s, float cx, float cy, float rx, float ry, float from = -0.5f, float to = 0.5f) {   // (in half turns, y down)
+    const int n = std::max(4, (int)std::lround(std::fabs(to - from) * 32));   // the right half of an ellipse, top to bottom
+    for (int i = 0; i <= n; ++i) {
+        const float a = (float)M_PI * (from + (to - from) * (float)i / (float)n);
         s.push_back({cx + rx * std::cos(a), cy + ry * std::sin(a)});
     }
 }
@@ -49,6 +51,24 @@ Glyph glyph(char c) {
     case 'M': return {1.0f, {{{0, 0.15f}, {1, 0.15f}}, {{0, 0.5f}, {1, 0.5f}}, {{0, 0.85f}, {1, 0.85f}}}};   // Menu: three lines
     case 'V': return {1.0f, {{{0.36f, 0.34f}, {1, 0.34f}, {1, 0.94f}, {0.36f, 0.94f}, {0.36f, 0.34f}},     // View: two windows
                              {{0.18f, 0.66f}, {0, 0.66f}, {0, 0.06f}, {0.64f, 0.06f}, {0.64f, 0.16f}}}};
+    case '1': return {0.40f, {{{0.04f, 0.22f}, {0.32f, 0}, {0.32f, 1}}}};
+    case '2': {
+        Stroke s;
+        arc(s, 0.29f, 0.29f, 0.28f, 0.28f, 1, 2.2f);
+        s.push_back({0, 1});
+        s.push_back({0.62f, 1});
+        return {0.62f, {s}};
+    }
+    // the PlayStation's marks, a little smaller than a capital and as wide as high
+    case 'c': return {0.92f, {{{0.04f, 0.04f}, {0.88f, 0.96f}}, {{0.88f, 0.04f}, {0.04f, 0.96f}}}};      // cross
+    case 'o': {                                                                                      // circle
+        Stroke s;
+        arc(s, 0.5f, 0.5f, 0.48f, 0.48f, 0, 2);
+        return {1.0f, {s}};
+    }
+    case 's': return {0.92f, {{{0.03f, 0.04f}, {0.89f, 0.04f}, {0.89f, 0.96f}, {0.03f, 0.96f}, {0.03f, 0.04f}}}};   // square
+    case 't': return {1.10f, {{{0.55f, 0}, {1.09f, 0.94f}, {0.01f, 0.94f}, {0.55f, 0}}}};             // triangle
+    case 'C': return {0.90f, {{{0.45f, 0}, {0.45f, 0.62f}}, {{0.04f, 0.24f}, {0.26f, 0.80f}}, {{0.86f, 0.24f}, {0.64f, 0.80f}}}};   // Create: three rays
     }
     return {0, {}};
 }
@@ -175,9 +195,24 @@ Sheet enlarge(int w, int h, const uint8_t* src, int k) {
 Icons mode = Icons::Original;
 bool shoot_r = false;                                // R and ZR shoot the crossbow, A looks closer
 
-// The Classic's buttons by the letters on it, as they are named on the Xbox pad (config/keys-confirm-*.txt).
+bool play() { return mode == Icons::PlayLabel || mode == Icons::PlayPosition; }
+// The Classic's buttons by the letters on it, as they are named on the Xbox pad (config/keys-confirm-*.txt),
+// or, for a PlayStation pad, the same place's mark: c, o, s, t the cross, circle, square and triangle, M the
+// Options button's three lines, C the Create button's rays.
 const char* xbox(char classic) {
-    const bool swap = mode == Icons::XboxPosition;
+    const bool swap = mode == Icons::XboxPosition || mode == Icons::PlayPosition;
+    if (play()) switch (classic) {
+        case 'a': return swap ? "o" : "c";
+        case 'b': return swap ? "c" : "o";
+        case 'x': return "t";
+        case 'y': return "s";
+        case 'L': return "L1";
+        case 'R': return "R1";
+        case 'l': return "L2";
+        case 'r': return "R2";
+        case '+': return "M";
+        case '-': return "C";
+        }
     switch (classic) {
     case 'a': return swap ? "B" : "A";
     case 'b': return swap ? "A" : "B";
@@ -192,6 +227,11 @@ const char* xbox(char classic) {
     }
     return "";
 }
+// LB, RB, LT, RT, L1, R1, L2, R2: shoulder buttons, with a shape of their own; a trigger the second row
+bool shoulder(const char* t) { return t[0] && t[1] && (t[0] == 'L' || t[0] == 'R'); }
+bool trigger(const char* t) { return t[1] == 'T' || t[1] == '2'; }
+bool mark(const char* t) { return t[0] && !t[1] && std::string_view("MVcostC").find(t[0]) != std::string_view::npos; }
+
 // The Wii Remote's and Nunchuk's buttons as the Classic's, as the game's own table of button marks
 // pairs them (8073CE90: two pictures for each mark).
 char classic(char remote) {
@@ -219,7 +259,7 @@ Sheet prompts(const uint8_t* src, uint32_t variant) {
     const float cell = 32 * kP;
     auto put = [&](int col, int row, const char* t) {
         s.fill(col * cell, row * cell, (col + 1) * cell, (row + 1) * cell, 0);
-        const bool two = t[0] && t[1], sign = *t == 'M' || *t == 'V';
+        const bool two = t[0] && t[1], sign = mark(t);
         s.write(t, (col + 0.5f) * cell, (row + 0.5f) * cell, cell * (two ? 0.45f : sign ? 0.50f : 0.66f), cell * (two ? 0.10f : sign ? 0.085f : 0.125f), 255);
     };
     if (mode != Icons::Original) {
@@ -250,9 +290,9 @@ Sheet tutorial(const uint8_t* src) {
         {'A', 32, 160, 160, 22, 256, 28}, {'B', 96, 160, 0, 0, 0, 17}, {'C', 160, 160, 160, 16, 256, 17}, {'Z', 224, 160, 0, 0, 0, 19},
         {'+', 160, 224, 224, 22, 256, 20}, {'-', 224, 224, 224, 22, 256, 20}};
     for (const auto& a : at) {
-        if (const char* t = xbox(classic(a.c)); t[1]) {      // LB, RB, LT, RT: a shape of their own
+        if (const char* t = xbox(classic(a.c)); shoulder(t)) {      // LB, RB, LT, RT: a shape of their own
             const float x = std::floor(a.x / 64) * 64 + 32, y = std::floor(a.y / 64) * 64 + 32;
-            const bool trigger = t[1] == 'T', left = t[0] == 'L';
+            const bool trigger = ::trigger(t), left = t[0] == 'L';
             s.fill((x - 32) * K, (y - 32) * K, (x + 32) * K, (y + 32) * K, 0);
             if (trigger) s.shoulder(true, left, (x - 24) * K, (y - 27) * K, (x + 24) * K, (y + 25) * K, 3.2f * K, 255, 60);
             else s.shoulder(false, left, (x - 29) * K, (y - 17) * K, (x + 29) * K, (y + 17) * K, 3.2f * K, 255, 60);
@@ -262,7 +302,8 @@ Sheet tutorial(const uint8_t* src) {
         if (a.r > 0) s.disc(a.x * K, a.disc_y * K, a.r * K, a.bottom * K, 255);
         else s.fill((a.x - 17) * K, (a.y - 18) * K, (a.x + 17) * K, (a.y + 15) * K, 255);
         const char* t = xbox(classic(a.c));
-        s.write(t, a.x * K, a.y * K, a.high * K, (t[1] ? 3.2f : 3.9f) * K, 24);
+        if (mark(t) && *t != 'M' && *t != 'V' && a.high > 24) s.write(t, a.x * K, a.y * K, 23 * K, 3.4f * K, 24);   // (the face buttons' marks)
+        else s.write(t, a.x * K, a.y * K, a.high * K, (t[1] ? 3.2f : 3.9f) * K, 24);
     }
     return s;
 }
@@ -294,8 +335,8 @@ bool icons_shape(int col, int row, IconShape& s, uint32_t variant) {
     const char* t = "";
     for (const auto& a : kPromptCells) if (a.col == col && a.row == row) t = xbox(classic(a.c));
     if (variant == kIconsAiming && col == 0 && (row == 0 || row == 2)) t = xbox('r');
-    if (!t[0] || !t[1]) return false;
-    s.trigger = t[1] == 'T';
+    if (!shoulder(t)) return false;
+    s.trigger = trigger(t);
     s.left = t[0] == 'L';
     s.high = s.trigger ? 0.08f : 0.02f;
     s.wide = s.trigger ? 0.92f : 1.28f;
@@ -337,13 +378,24 @@ bool icons_text(uint32_t id, std::u16string& t) {
         swap(u"Stick directionnel", u"Stick gauche");
         swap(u"palanca de control", u"palanca izquierda");
         swap(u"\u30B3\u30F3\u30C8\u30ED\u30FC\u30EB\u30B9\u30C6\u30A3\u30C3\u30AF", u"\u5DE6\u30B9\u30C6\u30A3\u30C3\u30AF");  // コントロールスティック: 左スティック
-        swap(u"Classic Controller", u"Xbox Controller");
-        swap(u"Manette classique", u"Manette Xbox");
-        swap(u"manette classique", u"manette Xbox");
-        swap(u"Mando cl\u00E1sico", u"Mando Xbox");
-        swap(u"mando cl\u00E1sico", u"mando Xbox");
-        swap(u"Controller tradizionale", u"Controller Xbox");
-        swap(u"\u30AF\u30E9\u30B7\u30C3\u30AF\u30B3\u30F3\u30C8\u30ED\u30FC\u30E9", u"Xbox\u30B3\u30F3\u30C8\u30ED\u30FC\u30E9");  // クラシックコントローラ
+        // The pad's name: never longer than the game's own, whose place it takes. The third is the other pad's, which a
+        // save state taken with that one's pictures holds.
+        struct Pad { const char16_t *wii, *xbox, *play; };
+        static const Pad pads[] = {
+            {u"Classic Controller", u"Xbox Controller", u"DualSense"},
+            {u"Manette classique", u"Manette Xbox", u"Manette DualSense"},
+            {u"manette classique", u"manette Xbox", u"manette DualSense"},
+            {u"Controller tradizionale", u"Controller Xbox", u"Controller DualSense"},
+            {u"Mando cl\u00E1sico", u"Mando Xbox", u"DualSense"},
+            {u"mando cl\u00E1sico", u"mando Xbox", u"DualSense"},
+            {u"\u30AF\u30E9\u30B7\u30C3\u30AF\u30B3\u30F3\u30C8\u30ED\u30FC\u30E9", u"Xbox\u30B3\u30F3\u30C8\u30ED\u30FC\u30E9", u"DualSense"},  // クラシックコントローラ
+        };
+        for (const Pad& p : pads) {
+            swap(p.wii, play() ? p.play : p.xbox);
+            if (play()) swap(p.xbox, p.play);
+            else if (std::u16string_view(p.play) != u"DualSense") swap(p.play, p.xbox);
+        }
+        if (!play()) swap(u"DualSense", u"Xbox pad");       // (which language's it was can't be told any more)
     }
     // aiming: Z seeks, A shoots, B (the Classic's R) zooms
     if (id == 8006201 && shoot_r) {
@@ -359,6 +411,17 @@ bool icons_text(uint32_t id, std::u16string& t) {
     }
     if (t.size() > was.size()) t = was;              // (written back where it was)
     return t != was;
+}
+
+Icons icons_mode(const char* e) {
+    if (!e) return Icons::Original;
+    switch (*e) {
+    case 'a': return Icons::XboxLabel;
+    case 'b': return Icons::XboxPosition;
+    case 'p': return Icons::PlayLabel;
+    case 'q': return Icons::PlayPosition;
+    }
+    return Icons::Original;
 }
 
 void icons_install(Icons m, bool r) {

@@ -981,3 +981,18 @@ starts.
   lines are loaded.
 - Left alone: the characters' battle cries (their own code starts them, 803E3BE8), lines without a voice, and a line
   that was cut short the first time.
+
+## PlayStation buttons
+
+ICONS=playstation (TLS_ICONS=p, or q with CONFIRM=B: the circle confirms). The same sheets, texts and films as build 57.
+
+- **Pictures.** icons.cpp's xbox() gives, for each Classic button, the PlayStation pad's mark at the same place: c, o, s, t
+  (cross, circle, square, triangle: strokes of our own), L1/R1 in the bumper shapes, L2/R2 in the trigger shapes, Options
+  as three lines, Create as three rays. Monochrome, as the game's own marks are.
+- **Texts.** "Classic Controller" becomes "DualSense" (a text may not grow). A save state keeps texts as they were put
+  right, so each mode also turns the other's name into its own ("Xbox Controller" to "DualSense", "DualSense" to "Xbox pad").
+- **Films.** padfilm.cpp's draw_play: a DualSense seen from above in the films' cream and pen (shell, L1 over L2, touchpad,
+  Create and Options, four arrows, two sticks, the four marks); the cross lights blue, the circle red. Its points are our
+  own, the proportions from a CC0 photo (README).
+- **SETUP.** The ICONS setting has Xbox, PlayStation and Wii; with PlayStation the pages' own button hints show the
+  marks, L1/R1, and the save-state buttons are named Cross, R1, Options and so on (pad_text).

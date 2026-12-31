@@ -416,8 +416,8 @@ const std::vector<Setting> kSettings = {
     {"GODRAYS", "Light shafts", "The rays through windows and cracks.", {{"1", "As on the Wii"}, {"half", "Half"}}, 1},
     {"GRADING", "Color grading", "Off gives a less tinted picture.", {{"1", "As on the Wii"}, {"0", "Off"}}, 1},
 
-    {"CONFIRM", "Confirm button", "A: the bottom button confirms, as on Xbox. B: the right button does, as on the Wii.", {{"A", "A"}, {"B", "B"}}, 2},
-    {"ICONS", "Button pictures", "Which buttons the game's prompts and tutorials show.", {{"xbox", "Xbox"}, {"original", "Wii"}}, 2},
+    {"CONFIRM", "Confirm button", "Bottom: the bottom button confirms (A on Xbox, the cross on PlayStation). Right: the right button does (B, the circle), as on the Wii.", {{"A", "Bottom (A, cross)"}, {"B", "Right (B, circle)"}}, 2},
+    {"ICONS", "Button pictures", "Which buttons the game's prompts, tutorials and these pages show.", {{"xbox", "Xbox"}, {"playstation", "PlayStation"}, {"original", "Wii"}}, 2},
     {"CROSSBOW", "Crossbow", "Which button fires while aiming. The other one looks closer.", {{"R", "RT fires"}, {"A", "A fires, as on the Wii"}}, 2},
     {"AIM", "Aiming camera", "Smooth eases the camera into and out of aiming.", {{"smooth", "Smooth"}, {"original", "As on the Wii"}}, 2},
     {"SAVE_PAD", "Save state on the controller", "A save state keeps the game exactly where it is. F5 on the keyboard takes one. For the controller, choose this and hold the buttons you want for it, two or three together.", {{"off", "Off"}}, 2, true},
@@ -707,6 +707,7 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
     if (is("PROFILE", "1")) set("WIIKIT_PROFILE", "1");
     if (is("AIM", "original")) set("TLS_AIM_RAW", "1");
     if (is("ICONS", "xbox")) set("TLS_ICONS", is("CONFIRM", "B") ? "b" : "a");
+    if (is("ICONS", "playstation")) set("TLS_ICONS", is("CONFIRM", "B") ? "q" : "p");
     if (is("CROSSBOW", "A")) set("TLS_CROSSBOW_A", "1");
     if (is("SLOWMO", "1")) set("TLS_SLOWMO60", "1");
     if (is("SHADOWS", "1")) set("TLS_SHADOWS_HQ", "1");
