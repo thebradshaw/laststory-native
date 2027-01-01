@@ -10,7 +10,7 @@ find_package(Threads REQUIRED)
 # WIN32 so that no console window opens with it. The file is "The Last Story Launcher[.exe]", not SETUP: Windows
 # treats programs named setup or install as installers, and virus scanners look harder at them (its first page
 # still says SETUP).
-add_executable(SETUP WIN32 main.cpp work.cpp fonts.c music.c)
+add_executable(SETUP WIN32 main.cpp work.cpp soundtrack.cpp fonts.c music.c)
 set_target_properties(SETUP PROPERTIES OUTPUT_NAME "The Last Story Launcher")
 if(CMAKE_BUILD_TYPE STREQUAL Release)
   target_link_options(SETUP PRIVATE -s)    # no debugging data in the file the player gets
