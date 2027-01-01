@@ -4043,7 +4043,7 @@ index 0000000..aa623be
 +// What to tell the player, and for how long still (seconds); empty: nothing.
 +std::string state_message(double& left);
 diff --git a/runtime/video.cpp b/runtime/video.cpp
-index 80d48fd..bddec97 100644
+index 80d48fd..bd1a8d8 100644
 --- a/runtime/video.cpp
 +++ b/runtime/video.cpp
 @@ -13,31 +13,66 @@
@@ -4380,7 +4380,7 @@ index 80d48fd..bddec97 100644
 +const uint8_t* rec_from = nullptr;
 +size_t mid_draw = 0;                               // the halfway frame's draw, as counted in the real one
 +GLuint mid_fbo, mid_col, mid_dep, start_fbo, start_col, start_dep;
-+struct InterpStats { uint64_t on_bone, same_as, moved_on, tex_pair, sky, alt_cams, with_eye, flat, frames, draws, matched, loose, vtx, repeats, dropped, shown, camera, busy, by_place, refused, cuts, ghosts, tagged, tag_new, tag_far, tag_refused, tag_texwrap, cam_known, post_named, post_moving, post_used, post_norow, post_copy, view_frames, view_static, view_moving, view_new, view_repaired, flashes, scene_tc, ghost_still, ghost_noview, pair_near, pair_newcomer, pair_leap, post_still, post_other, post_camera, mirrors; } ist;
++struct InterpStats { uint64_t sparks, on_bone, same_as, moved_on, tex_pair, sky, alt_cams, with_eye, flat, frames, draws, matched, loose, vtx, repeats, dropped, shown, camera, busy, by_place, refused, cuts, ghosts, tagged, tag_new, tag_far, tag_refused, tag_texwrap, cam_known, post_named, post_moving, post_used, post_norow, post_copy, view_frames, view_static, view_moving, view_new, view_repaired, flashes, scene_tc, ghost_still, ghost_noview, pair_near, pair_newcomer, pair_leap, post_still, post_other, post_camera, mirrors; } ist;
 +// Named matrices (VC_XFTAG, from the game layer): each position matrix the game loads by name,
 +// as the frame before and this frame had it; in the halfway frame a named matrix goes halfway
 +// between its two, and a draw whose matrices are all named needs no matching
@@ -5981,7 +5981,7 @@ index 80d48fd..bddec97 100644
          for (int i = 0; i < 12; ++i) {
              int j = i < 10 ? i : 9;
              u.fogk[i / 4][i % 4] = (float)(bp[0xE9 + j / 2] >> (12 * (j & 1)) & 0xFFF) / 256.0f;
-@@ -481,54 +2056,1687 @@ void set_ps_uniforms() {
+@@ -481,54 +2056,1799 @@ void set_ps_uniforms() {
          for (int i = 0; i < 6; ++i) t += " im" + std::to_string(i) + "(" + std::to_string(u.indmtx[i][0]) + "," + std::to_string(u.indmtx[i][1]) + "," + std::to_string(u.indmtx[i][2]) + "," + std::to_string(u.indmtx[i][3]) + ")";
          rt_log("%s", t.c_str());
      }
@@ -6303,10 +6303,9 @@ index 80d48fd..bddec97 100644
 +        for (uint32_t i = p; i < p + 6; ++i) {
 +            rs = std::max(rs, std::fabs(f32(b[i])));
 +            dr = std::max(dr, std::fabs(f32(a[i]) - f32(b[i])));
-         }
--        glBindSampler(m, samplers[m]);
++        }
 +        if (dr <= 0.25f * rs) for (uint32_t i = p; i < p + 6; ++i) lerp(i);
-     }
++    }
 +    return out;
 +}
 +
@@ -6484,17 +6483,31 @@ index 80d48fd..bddec97 100644
 +// moved half as often as the scene under it and so shook against it (issue 15). Told apart by their kind and their
 +// texture's corners, and only where both frames draw as many of that kind, in the same size; a longer way than a tenth
 +// of the screen is a jump (a list's next line), not a movement.
-+struct Flat { float x, y, w, h; uint32_t row; bool ok; };
-+Flat flat_of(const uint32_t* m, const uint8_t* pieces, size_t len) {
++// (x, y: its first corner; w, h: from there to the corner furthest off each way, which are bx and by, in bytes)
++struct Flat { float x, y, w, h; uint32_t row; bool ok; size_t bx, by; };
++Flat flat_of(const uint32_t* m, const uint8_t* pieces, size_t len, const Flat* like = nullptr) {
 +    const GVtx* a = reinterpret_cast<const GVtx*>(pieces + 4);
 +    const GVtx* b = reinterpret_cast<const GVtx*>(pieces + len - sizeof(GVtx));
 +    const uint32_t row = a->mtx[0], at = row * 4;
-+    if (at + 12 > XI_POS || b->mtx[0] != row) return {0, 0, 0, 0, row, false};
++    if (at + 12 > XI_POS || b->mtx[0] != row) return {0, 0, 0, 0, row, false, 0, 0};
 +    const auto on = [&](const GVtx* v, int r) {
 +        return f32(m[at + r * 4]) * v->pos[0] + f32(m[at + r * 4 + 1]) * v->pos[1] + f32(m[at + r * 4 + 2]) * v->pos[2] + f32(m[at + r * 4 + 3]);
 +    };
 +    const float x = on(a, 0), y = on(a, 1);
-+    return {x, y, on(b, 0) - x, on(b, 1) - y, row, true};
++    static const bool size_old = std::getenv("WIIKIT_FLAT_SIZE_OLD") != nullptr;
++    size_t bx = len - sizeof(GVtx), by = bx;
++    if (like) { bx = like->bx; by = like->by; }
++    else if (!size_old) {
++        // (a picture's last corner may lie right below its first: no width by that one)
++        uint32_t n;
++        std::memcpy(&n, pieces, 4);
++        float fx_ = std::fabs(on(b, 0) - x), fy_ = std::fabs(on(b, 1) - y);
++        for (uint32_t i = 1; i < std::min<uint32_t>(n, 64); ++i) {
++            if (fx_ < std::fabs(on(a + i, 0) - x) - 0.01f) { fx_ = std::fabs(on(a + i, 0) - x); bx = 4 + i * sizeof(GVtx); }
++            if (fy_ < std::fabs(on(a + i, 1) - y) - 0.01f) { fy_ = std::fabs(on(a + i, 1) - y); by = 4 + i * sizeof(GVtx); }
++        }
++    }
++    return {x, y, on(reinterpret_cast<const GVtx*>(pieces + bx), 0) - x, on(reinterpret_cast<const GVtx*>(pieces + by), 1) - y, row, true, bx, by};
 +}
 +uint64_t flat_key(uint64_t loose, const uint8_t* pieces, size_t len) {
 +    uint32_t w[4];
@@ -6569,7 +6582,7 @@ index 80d48fd..bddec97 100644
 +    const auto& old = a->second;
 +    size_t at = k;
 +    Flat f{};
-+    auto take = [&](size_t i) { const DrawRec& d = fr_prev.draws[old[i]]; if (d.vtx_len != len) return false; f = flat_of(&fr_prev.xfs[(size_t)old[i] * XI_WORDS], d.vtx, len); return f.ok && f.row == t.row; };
++    auto take = [&](size_t i) { const DrawRec& d = fr_prev.draws[old[i]]; if (d.vtx_len != len) return false; f = flat_of(&fr_prev.xfs[(size_t)old[i] * XI_WORDS], d.vtx, len, &t); return f.ok && f.row == t.row; };
 +    auto apart = [&] { return std::hypot(f.x + f.w / 2 - t.x - t.w / 2, f.y + f.h / 2 - t.y - t.h / 2); };
 +    if (old.size() != b->second.size()) {
 +        if (near_old || old.size() > 64) return;
@@ -6606,8 +6619,31 @@ index 80d48fd..bddec97 100644
 +    }
 +    // (one that grows and shrinks, as the markers do, goes by its middle)
 +    const float dx = sized ? f.x + f.w / 2 - t.x - t.w / 2 : f.x - t.x, dy = sized ? f.y + f.h / 2 - t.y - t.h / 2 : f.y - t.y;
-+    if ((dx == 0 && dy == 0) || dx * dx + dy * dy > 48.f * 48.f) return;
++    if ((dx == 0 && dy == 0 && !sized) || dx * dx + dy * dy > 48.f * 48.f) return;
 +    const float part = 1 - mid_t;
++    // Its size goes part of the way with it (the title's letters, growing as the camera flies through them, moved in
++    // every frame shown but grew in every second only: they shook)
++    static const bool size_old = std::getenv("WIIKIT_FLAT_SIZE_OLD") != nullptr;
++    if (sized && !size_old) {
++        const float was[2] = {f.x, f.y}, is[2] = {t.x, t.y}, ws[2] = {f.w, f.h}, wi[2] = {t.w, t.h};
++        float by[2] = {1, 1};
++        bool fit = true;
++        for (int r = 0; r < 2; ++r) {
++            if (std::fabs(wi[r]) < 1 || std::fabs(ws[r] - wi[r]) < 1e-3f) { fit = fit && std::fabs(ws[r] - wi[r]) < 1; continue; }
++            by[r] = ws[r] / wi[r];
++            fit = fit && by[r] > 0.5f && by[r] < 2;
++        }
++        if (fit) {
++            for (int r = 0; r < 2; ++r) {
++                const float k = 1 + part * (by[r] - 1), to = is[r] + part * (was[r] - is[r]);
++                uint32_t* q = m + t.row * 4 + r * 4;
++                for (int j = 0; j < 4; ++j) q[j] = u32(f32(q[j]) * k);
++                q[3] = u32(f32(q[3]) + to - is[r] * k);
++            }
++            ++ist.flat;
++            return;
++        }
++    }
 +    m[t.row * 4 + 3] = u32(f32(m[t.row * 4 + 3]) + dx * part);
 +    m[t.row * 4 + 7] = u32(f32(m[t.row * 4 + 7]) + dy * part);
 +    ++ist.flat;
@@ -6663,6 +6699,51 @@ index 80d48fd..bddec97 100644
 +                for (int c = 0; c < 4; ++c) vo->col[k][c] = (uint8_t)((va->col[k][c] * (4 - q4) + vo->col[k][c] * q4 + 2) / 4);
 +        }
 +    }
++    return true;
++}
++
++// A glowing spark in the air before the camera (one quad, its corners worked out by the game anew each frame) that
++// flies along with it: with its corners as this frame has them and the camera part of the way, it stood off its place in
++// every in-between frame and came back to it in the next: two sparks for one, trembling (the title, as its camera flies
++// from page to page). So its corners go part of the way too. Only one that moved much less before the eye than in the world.
++bool spark_halfway(uint64_t loose, const uint8_t* pieces, std::vector<uint8_t>& out) {
++    static const bool off = std::getenv("WIIKIT_SPARK_OLD") != nullptr;
++    if (off) return false;
++    const auto it = prev_by_loose.find(loose);
++    if (it == prev_by_loose.end() || it->second.size() > 128) return false;
++    const GVtx* b = reinterpret_cast<const GVtx*>(pieces + 4);
++    const uint32_t r = b->mtx[0] * 4;
++    if (r + 12 > XI_POS) return false;
++    const auto eye = [&](const uint32_t* m, const GVtx& v, float* o) {
++        for (int k = 0; k < 3; ++k) o[k] = f32(m[r + k * 4]) * v.pos[0] + f32(m[r + k * 4 + 1]) * v.pos[1] + f32(m[r + k * 4 + 2]) * v.pos[2] + f32(m[r + k * 4 + 3]);
++    };
++    float eb[3];
++    eye(xf_real, *b, eb);
++    const GVtx* a = nullptr;
++    const uint32_t* am = nullptr;
++    float best = 1e30f;
++    for (const uint32_t i : it->second) {                      // (the nearest before the eye: their order changes as they come and go)
++        const DrawRec& d = fr_prev.draws[i];
++        if (d.vtx_len != 4 + 4 * sizeof(GVtx)) continue;
++        const GVtx* v = reinterpret_cast<const GVtx*>(d.vtx + 4);
++        if (std::memcmp(v->mtx, b->mtx, sizeof b->mtx)) continue;
++        const uint32_t* m = &fr_prev.xfs[(size_t)i * XI_WORDS];
++        float ea[3], d2 = 0;
++        eye(m, *v, ea);
++        for (int k = 0; k < 3; ++k) d2 += (ea[k] - eb[k]) * (ea[k] - eb[k]);
++        if (d2 < best) { best = d2; a = v; am = m; }
++    }
++    if (!a) return false;
++    for (int c = 0; c < 4; ++c) {
++        float ea[3], ec[3], de = 0, dw = 0;
++        eye(am, a[c], ea);
++        eye(xf_real, b[c], ec);
++        for (int k = 0; k < 3; ++k) { de += (ea[k] - ec[k]) * (ea[k] - ec[k]); dw += (a[c].pos[k] - b[c].pos[k]) * (a[c].pos[k] - b[c].pos[k]); }
++        if (dw < 1e-4f || de > 0.1f * dw) return false;        // (under a third of the way)
++    }
++    out.assign(pieces, pieces + 4 + 4 * sizeof(GVtx));
++    GVtx* o = reinterpret_cast<GVtx*>(out.data() + 4);
++    for (int c = 0; c < 4; ++c) for (int k = 0; k < 3; ++k) o[c].pos[k] = between(a[c].pos[k], b[c].pos[k]);
 +    return true;
 +}
 +
@@ -6999,9 +7080,33 @@ index 80d48fd..bddec97 100644
 +                for (size_t i = 0; i < pv.size(); ++i)
 +                    if (!used[i]) { float d = apart(i); if (d < best) { best = d; bi = i; } }
 +                const float own = occ < pv.size() && !used[occ] ? apart(occ) : 1e30f;
++                // (A sword drawn twice in a frame, held by someone who stood and breathed, was taken for such a queue
++                // for good: from then on it was "new" in every frame it moved in, and shook against the hand. It
++                // must be another's place that one comes to, and the rest of a queue stands still as one joins.)
++                static const bool queue_old = std::getenv("WIIKIT_QUEUE_OLD") != nullptr;
++                auto others_stand = [&] {
++                    if (ncur > 64) return true;
++                    for (size_t j = 0; j < ncur; ++j) {
++                        if (j == occ) continue;
++                        float at[3];
++                        const uint32_t* q = rec->cur[j].data();
++                        for (int r = 0; r < 3; ++r) at[r] = V.inv_cur[r * 4] * f32(q[3]) + V.inv_cur[r * 4 + 1] * f32(q[7]) + V.inv_cur[r * 4 + 2] * f32(q[11]) + V.inv_cur[r * 4 + 3];
++                        for (const Mtx12& p : pv) {
++                            float d = 0;
++                            for (int r = 0; r < 3; ++r) {
++                                const float t = V.inv_prev[r * 4] * f32(p[3]) + V.inv_prev[r * 4 + 1] * f32(p[7]) + V.inv_prev[r * 4 + 2] * f32(p[11]) + V.inv_prev[r * 4 + 3];
++                                d += (t - at[r]) * (t - at[r]);
++                            }
++                            if (d <= (0.002f + 1e-4f * mag) * (0.002f + 1e-4f * mag)) return true;
++                        }
++                    }
++                    return false;
++                };
 +                const float alike = 0.002f + 1e-4f * mag;
-+                if (bi != SIZE_MAX && best <= alike && own > 0.02f) { at_near = bi; rec->queue = true; }
-+                else if (rec->queue && own > 0.1f) newcomer = true;
++                if (bi != SIZE_MAX && best <= alike && own > 0.02f) { at_near = bi; if (bi != occ || queue_old) rec->queue = true; }
++                else if (rec->queue && own > 0.1f) newcomer = queue_old || (std::max(ncur, pv.size()) > 2 && others_stand());
++                if (static const bool nl = std::getenv("WIIKIT_NEWLOG") != nullptr; nl && (newcomer || at_near != SIZE_MAX))
++                    rt_log("newlog f%lu %08X occ %u n %zu/%zu own %.3f best %.4f (%zd) new %d away %.1f", (unsigned long)cnt.frames, tag, occ, ncur, pv.size(), own, best, (ptrdiff_t)bi, (int)newcomer, -f32(m[11]));
 +                static const char* pl = std::getenv("WIIKIT_PAIRLOG");
 +                static const long pl0 = pl ? std::atol(pl) : -1, pl1 = pl && std::strchr(pl, ',') ? std::atol(std::strchr(pl, ',') + 1) : -1;
 +                if (pl && (long)cnt.frames >= pl0 && (long)cnt.frames <= pl1 && own > 0.5f)
@@ -7271,13 +7376,14 @@ index 80d48fd..bddec97 100644
 +            const Plan::View& U = plan.views[R.view];
 +            aff_mul(U.inv_cur, C, W); aff_mul(U.half[k], W, M);
 +            if (!(L.m[3] << 1 || L.m[7] << 1 || L.m[11] << 1)) M[3] = M[7] = M[11] = 0;      // (round the eye still)
-+        }
+         }
+-        glBindSampler(m, samplers[m]);
 +        else if (how == Plan::NEW_BY_GUESS) aff_mul(cam_part[std::lround((1 - plan.t[k]) * 4) - 1], C, M);
 +        else { std::memcpy(O.m, L.m, 48); continue; }
 +        std::memcpy(O.m, M, 48);
-+    }
-+}
-+
+     }
+ }
+ 
 +// What is drawn twice with one matrix stays one thing. A speaker's eyes in a conversation are drawn first into the depth
 +// only, then in colour where the depth is that very one. A last digit's difference between the two was enough: the
 +// second went nowhere, and the sea behind showed through the eyes, in every in-between frame (Chris, 1.3 test 4; most
@@ -7419,8 +7525,8 @@ index 80d48fd..bddec97 100644
 +    while (plan.placed.load(std::memory_order_acquire) < plan.parts) if (!plan_step(true)) std::this_thread::yield();
 +    { std::lock_guard<std::mutex> lk(plan.mx); plan.open = false; }
 +    while (plan.inside.load(std::memory_order_acquire)) std::this_thread::yield();
- }
- 
++}
++
  // A VC_DRAW's pieces (each n, then n vertices), drawn with one call.
 -void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces) {
 -    uint32_t n = 0;
@@ -7549,9 +7655,15 @@ index 80d48fd..bddec97 100644
 +            ++ist.draws;
 +            // every vertex's position matrix loaded by name: already halfway (VC_XF), no matching
 +            // (the rows its vertices use come with the draw, gathered on the game thread)
++            static std::vector<uint8_t> sparked;
 +            bool named = tags_seen && n && xf[0x1026] == 0 && draw_rows != ~0ull && !(draw_rows & ~row_named);
 +            if (named) {
 +                ++ist.tagged;                                  // (XF as it stands, then)
++                if (n == 4 && npieces == 1 && !ghost_mode && (bp[0x41] & 1) && !prev_by_key.count(key) && spark_halfway(loose, pieces, sparked)) {
++                    ++ist.sparks;
++                    pieces = sparked.data();
++                    vtx = pieces + 4;
++                }
 +                if (as_before) lerp_xf = mid_matrices(nullptr);
 +            } else {
 +            const DrawRec* a = nullptr;
@@ -7695,7 +7807,7 @@ index 80d48fd..bddec97 100644
      }
      uint32_t cull = bp[0x00] >> 14 & 3;
      bool tri = prim < 0xA8;
-@@ -536,69 +3744,372 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
+@@ -536,69 +3856,372 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
      GLuint prog = program_for(vflags);
      if (!prog) return;
      ++cnt.draws;
@@ -8101,7 +8213,7 @@ index 80d48fd..bddec97 100644
      if (efb_dumping() && std::getenv("WIIKIT_DRAWLOG")) {         // debugging: where each draw lands
          static FILE* lf = std::fopen("drawlog.txt", "w");
          const GVtx& v0 = *reinterpret_cast<const GVtx*>(vtx);
-@@ -612,18 +4123,52 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
+@@ -612,18 +4235,52 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
          else { c[0] = fx(0x1020) * pos[0] + fx(0x1021); c[1] = fx(0x1022) * pos[1] + fx(0x1023);
                 c[2] = fx(0x1024) * pos[2] + fx(0x1025); c[3] = 1; }
          std::fprintf(lf, "%ld prim %02X n %u zm %X cm %X pix %X at %X ztex %X fog %X | vp %g %g %g %g %g %g | proj%u %g %g %g %g %g %g | "
@@ -8158,7 +8270,7 @@ index 80d48fd..bddec97 100644
          q = (q + 1) % 4;
          vbo_off = (q * VBO_QUARTER + sizeof(GVtx) - 1) / sizeof(GVtx) * sizeof(GVtx);
          if (vbo_fence[q]) {
-@@ -632,13 +4177,20 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
+@@ -632,13 +4289,20 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
              vbo_fence[q] = nullptr;
          }
      }
@@ -8181,7 +8293,7 @@ index 80d48fd..bddec97 100644
          std::memcpy(&k, pieces, 4);
          std::memcpy(vbo_ptr + vbo_off + (size_t)at * sizeof(GVtx), pieces + 4, (size_t)k * sizeof(GVtx));
          firsts.push_back(base + (GLint)at);
-@@ -646,17 +4198,33 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
+@@ -646,17 +4310,33 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
          pieces += 4 + (size_t)k * sizeof(GVtx);
          at += k;
      }
@@ -8218,7 +8330,7 @@ index 80d48fd..bddec97 100644
      case 0x90: mode = GL_TRIANGLES; break;
      case 0x98: mode = GL_TRIANGLE_STRIP; break;
      case 0xA0: mode = GL_TRIANGLE_FAN; break;
-@@ -664,6 +4232,17 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
+@@ -664,6 +4344,17 @@ void draw(uint8_t prim, uint8_t vflags, const uint8_t* pieces, uint32_t npieces)
      case 0xB0: mode = GL_LINE_STRIP; break;
      default: mode = GL_POINTS; break;
      }
@@ -8236,7 +8348,7 @@ index 80d48fd..bddec97 100644
      if (mode && npieces == 1) glDrawArrays(mode, base, counts[0]);
      else if (mode) glMultiDrawArrays(mode, firsts.data(), counts.data(), (GLsizei)npieces);
      if (efb_dump_every && efb_dumping()) {
-@@ -682,7 +4261,7 @@ template <class T> T rd(const uint8_t*& p) { T v; std::memcpy(&v, p, sizeof v);
+@@ -682,7 +4373,7 @@ template <class T> T rd(const uint8_t*& p) { T v; std::memcpy(&v, p, sizeof v);
  // The EFB at its native size: the pixel at each native position's top-left
  // sample of the scaled EFB (rows from the top, as the EFB copies read it).
  void efb_readback() {
@@ -8245,7 +8357,7 @@ index 80d48fd..bddec97 100644
      std::vector<uint8_t> px((size_t)W * H * 4);
      std::vector<float> dz((size_t)W * H);
      glBindFramebuffer(GL_READ_FRAMEBUFFER, efb_fbo);
-@@ -694,7 +4273,7 @@ void efb_readback() {
+@@ -694,7 +4385,7 @@ void efb_readback() {
      rb_z->resize((size_t)EFB_W * EFB_H);
      for (int y = 0; y < EFB_H; ++y)
          for (int x = 0; x < EFB_W; ++x) {
@@ -8254,7 +8366,7 @@ index 80d48fd..bddec97 100644
              const uint8_t* c = &px[s * 4];
              (*rb_argb)[d] = (uint32_t)c[3] << 24 | (uint32_t)c[0] << 16 | (uint32_t)c[1] << 8 | c[2];
              (*rb_z)[d] = (uint32_t)(std::clamp(dz[s], 0.0f, 1.0f) * 16777215.0f);
-@@ -703,35 +4282,260 @@ void efb_readback() {
+@@ -703,35 +4394,260 @@ void efb_readback() {
      rb_cv.notify_all();
  }
  
@@ -8529,7 +8641,7 @@ index 80d48fd..bddec97 100644
              xf_lo = std::min<uint32_t>(xf_lo, a);
              xf_hi = std::max<uint32_t>(xf_hi, a + n);
              break;
-@@ -739,34 +4543,774 @@ void exec(const std::vector<uint8_t>& data) {
+@@ -739,34 +4655,774 @@ void exec(const std::vector<uint8_t>& data) {
          case VC_DRAW: {
              uint8_t prim = rd<uint8_t>(p), fl = rd<uint8_t>(p);
              uint32_t pieces = rd<uint32_t>(p);
@@ -9313,7 +9425,7 @@ index 80d48fd..bddec97 100644
  }
  
  // ---- presenting -----------------------------------------------------------------------------------
-@@ -862,6 +5406,7 @@ constexpr uint32_t kStick = 1u << 16;               // L up, down, left, right,
+@@ -862,6 +5518,7 @@ constexpr uint32_t kStick = 1u << 16;               // L up, down, left, right,
  std::vector<Binding> bindings;
  int keys_input = INPUT_MODE_AUTO;                        // the key file's Input
  bool face_by_label = false;                         // the key file's Face Buttons = Label
@@ -9321,7 +9433,7 @@ index 80d48fd..bddec97 100644
  float dead_zone = 0.15f;                            // the key file's Dead Zone: of the sticks' travel, radial
  
  const char* DEFAULT_KEYS =
-@@ -890,7 +5435,8 @@ const char* DEFAULT_KEYS =
+@@ -890,7 +5547,8 @@ const char* DEFAULT_KEYS =
      "# wiiboot --input says the same).\n"
      "# The pad: its triggers are ZL and ZR, its shoulders L and R, Start +, Back -, its guide button Home.\n"
      "# Face Buttons = Position: the right one is A, the bottom one B, the top one X, the left one Y (the\n"
@@ -9331,7 +9443,7 @@ index 80d48fd..bddec97 100644
      "# Dead Zone: how far the pad's sticks move before they count, of their travel.\n"
      "Input        = Auto\n"
      "Face Buttons = Position\n"
-@@ -978,9 +5524,10 @@ bool parse_keys(const std::string& text, const std::string& path, bool remote, b
+@@ -978,9 +5636,10 @@ bool parse_keys(const std::string& text, const std::string& path, bool remote, b
                  continue;
              }
              if (SDL_strcasecmp(lhs.c_str(), "Face Buttons") == 0) {
@@ -9345,7 +9457,7 @@ index 80d48fd..bddec97 100644
                  continue;
              }
              if (SDL_strcasecmp(lhs.c_str(), "Dead Zone") == 0) {
-@@ -1089,24 +5636,65 @@ void stick(SDL_Gamepad* g, SDL_GamepadAxis ax, SDL_GamepadAxis ay, float& x, flo
+@@ -1089,24 +5748,65 @@ void stick(SDL_Gamepad* g, SDL_GamepadAxis ax, SDL_GamepadAxis ay, float& x, flo
      y *= k;
  }
  
@@ -9413,7 +9525,7 @@ index 80d48fd..bddec97 100644
          if (face_by_label) switch (SDL_GetGamepadButtonLabel(g, f.b)) {
              case SDL_GAMEPAD_BUTTON_LABEL_A: case SDL_GAMEPAD_BUTTON_LABEL_CROSS: bit = CL_A; break;
              case SDL_GAMEPAD_BUTTON_LABEL_B: case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE: bit = CL_B; break;
-@@ -1118,10 +5706,15 @@ ClassicState classic_from_pad(SDL_Gamepad* g) {
+@@ -1118,10 +5818,15 @@ ClassicState classic_from_pad(SDL_Gamepad* g) {
      }
      // the triggers are ZL and ZR (the Classic Controller Pro's place for
      // them); L and R, digital on the Pro, report their analog value full
@@ -9431,7 +9543,7 @@ index 80d48fd..bddec97 100644
      stick(g, SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, s.lx, s.ly);
      stick(g, SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY, s.rx, s.ry);
      return s;
-@@ -1156,6 +5749,68 @@ void update_rumble() {
+@@ -1156,6 +5861,68 @@ void update_rumble() {
      }
  }
  
@@ -9500,7 +9612,7 @@ index 80d48fd..bddec97 100644
  void update_pad() {
      const bool* ks = SDL_GetKeyboardState(nullptr);
      PadState p;
-@@ -1220,16 +5875,40 @@ void update_pad() {
+@@ -1220,16 +5987,40 @@ void update_pad() {
          hidden = p.pointer;
          if (hidden) SDL_HideCursor(); else SDL_ShowCursor();
      }
@@ -9545,7 +9657,7 @@ index 80d48fd..bddec97 100644
          for (const char* q = script; *q;) {
              char* e;
              double at = std::strtod(q, &e);
-@@ -1239,8 +5918,26 @@ void update_pad() {
+@@ -1239,8 +6030,26 @@ void update_pad() {
                  float x = std::strtof(q + 1, &e), y = std::strtof(e + 1, &e);
                  if (t >= at) { sx = x; sy = y; spointer = true; }
                  q = e;
@@ -9572,7 +9684,7 @@ index 80d48fd..bddec97 100644
                      static const char names[] = "AB12+-HUDLR";
                      static const uint32_t bits[] = {0x0800, 0x0400, 0x0200, 0x0100, 0x0010, 0x1000,
                                                      0x8000, 0x0008, 0x0004, 0x0001, 0x0002};
-@@ -1251,6 +5948,7 @@ void update_pad() {
+@@ -1251,6 +6060,7 @@ void update_pad() {
              }
              while (*q == ' ') ++q;
          }
@@ -9580,7 +9692,7 @@ index 80d48fd..bddec97 100644
          if (spointer && !p.pointer) { p.x = sx; p.y = sy; p.pointer = true; }
      }
      p.buttons |= scripted;
-@@ -1265,6 +5963,7 @@ void update_pad() {
+@@ -1265,6 +6075,7 @@ void update_pad() {
                                                    {0x0008, CL_UP}, {0x0004, CL_DOWN}, {0x0001, CL_LEFT}, {0x0002, CL_RIGHT}};
          for (auto& m : from_remote)
              if (scripted & m[0]) cl |= m[1];
@@ -9588,7 +9700,7 @@ index 80d48fd..bddec97 100644
          ClassicState& k = c[0];
          k.connected = true;
          k.buttons = cl & 0xFFFF;
-@@ -1275,47 +5974,625 @@ void update_pad() {
+@@ -1275,47 +6086,625 @@ void update_pad() {
          k.ry = dir(4) - dir(5);
          if (k.lx && k.ly) { k.lx *= 0.7071f; k.ly *= 0.7071f; }
          if (k.rx && k.ry) { k.rx *= 0.7071f; k.ry *= 0.7071f; }
@@ -10223,7 +10335,7 @@ index 80d48fd..bddec97 100644
  }
  
  void setup() {
-@@ -1325,9 +6602,9 @@ void setup() {
+@@ -1325,9 +6714,9 @@ void setup() {
      glPixelStorei(GL_PACK_ALIGNMENT, 1);
  
      glCreateTextures(GL_TEXTURE_2D, 1, &efb_col);
@@ -10235,7 +10347,7 @@ index 80d48fd..bddec97 100644
      for (GLuint t : {efb_col, efb_dep}) {
          glTextureParameteri(t, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
          glTextureParameteri(t, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-@@ -1337,6 +6614,23 @@ void setup() {
+@@ -1337,6 +6726,23 @@ void setup() {
      glNamedFramebufferTexture(efb_fbo, GL_DEPTH_ATTACHMENT, efb_dep, 0);
      if (glCheckNamedFramebufferStatus(efb_fbo, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
          rt_die("video: the EFB framebuffer is incomplete");
@@ -10259,7 +10371,7 @@ index 80d48fd..bddec97 100644
      glCreateFramebuffers(1, &copy_fbo);
      glBindFramebuffer(GL_FRAMEBUFFER, efb_fbo);
      glClearColor(0, 0, 0, 1);
-@@ -1344,19 +6638,32 @@ void setup() {
+@@ -1344,19 +6750,32 @@ void setup() {
      glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
  
      glCreateBuffers(1, &vbo);
@@ -10296,7 +10408,7 @@ index 80d48fd..bddec97 100644
      struct A { GLuint loc; int n; GLenum type; bool norm, integer; size_t off; };
      const A attrs[] = {{0, 3, GL_FLOAT, false, false, offsetof(GVtx, pos)},
                         {1, 3, GL_FLOAT, false, false, offsetof(GVtx, nrm)},
-@@ -1379,25 +6686,46 @@ void setup() {
+@@ -1379,25 +6798,46 @@ void setup() {
      }
      glBindVertexArray(vao);
  
@@ -10351,7 +10463,7 @@ index 80d48fd..bddec97 100644
  
  VideoPerf g_vperf;
  bool g_vperf_on = std::getenv("WIIKIT_PERF") != nullptr;
-@@ -1412,7 +6740,7 @@ bool video_submit(std::vector<uint8_t>& rec, int frames, int wait_ms) {
+@@ -1412,7 +6852,7 @@ bool video_submit(std::vector<uint8_t>& rec, int frames, int wait_ms) {
      bool ok = true;
      if (wait_ms < 0) q_space.wait(lk, room);
      else ok = q_space.wait_for(lk, std::chrono::milliseconds(wait_ms), room);
@@ -10360,7 +10472,7 @@ index 80d48fd..bddec97 100644
      if (!ok) return false;
      q.push_back(Chunk{std::move(rec), frames});
      q_frames += frames;
-@@ -1454,15 +6782,19 @@ bool video_efb_read(std::vector<uint32_t>& argb, std::vector<uint32_t>& z) {
+@@ -1454,15 +6894,19 @@ bool video_efb_read(std::vector<uint32_t>& argb, std::vector<uint32_t>& z) {
  }
  
  bool video_copy_read(uint32_t addr, int w, int h, std::vector<uint8_t>& rgba) {
@@ -10384,7 +10496,7 @@ index 80d48fd..bddec97 100644
      }
      if (wake) SDL_SignalSemaphore(wake);
      while (!rb_ready) {                              // taking interrupts meanwhile, as video_efb_read
-@@ -1482,6 +6814,7 @@ std::atomic<bool> want_relative{false};
+@@ -1482,6 +6926,7 @@ std::atomic<bool> want_relative{false};
  std::mutex motion_mx;
  float motion_x = 0, motion_y = 0;
  void video_set_relative_mouse(bool on) { want_relative = on; }
@@ -10392,7 +10504,7 @@ index 80d48fd..bddec97 100644
  void video_take_mouse_motion(float& dx, float& dy) {
      std::lock_guard<std::mutex> lk(motion_mx);
      dx = motion_x; dy = motion_y;
-@@ -1504,29 +6837,162 @@ void video_retrace() {
+@@ -1504,29 +6949,162 @@ void video_retrace() {
      if (wake) SDL_SignalSemaphore(wake);
  }
  
@@ -10565,7 +10677,7 @@ index 80d48fd..bddec97 100644
      if (debug) {
          glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
          glDebugMessageCallback(gl_debug, nullptr);
-@@ -1540,21 +7006,60 @@ void video_run(const char* title) {
+@@ -1540,21 +7118,60 @@ void video_run(const char* title) {
          SDL_GetWindowSizeInPixels(win, &ww, &wh);
          float aspect = opt.widescreen ? 16.0f / 9 : 4.0f / 3;
          float sh = std::min((float)wh, (float)ww / aspect);
@@ -10629,7 +10741,7 @@ index 80d48fd..bddec97 100644
              if (e.type == SDL_EVENT_GAMEPAD_REMOVED) pad_removed(e.gdevice.which);
              // F11 or Alt+Enter: fullscreen and back
              if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat &&
-@@ -1562,13 +7067,48 @@ void video_run(const char* title) {
+@@ -1562,13 +7179,48 @@ void video_run(const char* title) {
                   ((e.key.scancode == SDL_SCANCODE_RETURN || e.key.scancode == SDL_SCANCODE_KP_ENTER) &&
                    (e.key.mod & SDL_KMOD_ALT))))
                  SDL_SetWindowFullscreen(win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN));
@@ -10682,7 +10794,7 @@ index 80d48fd..bddec97 100644
                  const SDL_MessageBoxButtonData buttons[] = {
                      {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Resume"},
                      {0, 1, "Quit"}};
-@@ -1579,20 +7119,45 @@ void video_run(const char* title) {
+@@ -1579,20 +7231,45 @@ void video_run(const char* title) {
                  if (SDL_ShowMessageBox(&box, &choice) && choice == 1) quit = true;
              }
          }
@@ -10716,7 +10828,7 @@ index 80d48fd..bddec97 100644
 +                if (ist.sky || ist.tex_pair) rt_log("video: %llu skies turned with the camera, %llu shines paired by how they are turned", (unsigned long long)ist.sky, (unsigned long long)ist.tex_pair);
 +                if (ist.same_as || ist.alt_cams || ist.on_bone) rt_log("video: %llu things taken where another of the same matrix went, %llu with the bone they hang on, %llu times a camera the game did not name", (unsigned long long)ist.same_as, (unsigned long long)ist.on_bone, (unsigned long long)ist.alt_cams);
 +                if (ist.moved_on || ist.with_eye) rt_log("video: %llu fast movements known for what they are, %llu things that go along with the eye", (unsigned long long)ist.moved_on, (unsigned long long)ist.with_eye);
-+                if (ist.flat) rt_log("video: %llu flat pictures went part of the way too", (unsigned long long)ist.flat);
++                if (ist.flat) rt_log("video: %llu flat pictures went part of the way too, %llu sparks", (unsigned long long)ist.flat, (unsigned long long)ist.sparks);
 +                if (ist.post_still) rt_log("video: of the post matrices %llu stood still, %llu were another piece's; %llu draws of bodies by the camera, %llu reflections", (unsigned long long)ist.post_still, (unsigned long long)ist.post_other, (unsigned long long)ist.post_camera, (unsigned long long)ist.mirrors);
              gx_report();
              std::fflush(stdout);
@@ -10729,7 +10841,7 @@ index 80d48fd..bddec97 100644
              if (rel != SDL_GetWindowRelativeMouseMode(win)) SDL_SetWindowRelativeMouseMode(win, rel);
              float dx = 0, dy = 0;
              SDL_GetRelativeMouseState(&dx, &dy);
-@@ -1604,21 +7169,75 @@ void video_run(const char* title) {
+@@ -1604,21 +7281,75 @@ void video_run(const char* title) {
          if (now - t_title >= std::chrono::seconds(1)) {
              double s = std::chrono::duration<double>(now - t_title).count();
              char buf[256];
@@ -10812,7 +10924,7 @@ index 80d48fd..bddec97 100644
              Chunk c;
              {
                  std::lock_guard<std::mutex> lk(qmx);
-@@ -1626,28 +7245,83 @@ void video_run(const char* title) {
+@@ -1626,28 +7357,83 @@ void video_run(const char* title) {
                  c = std::move(q.front());
                  q.pop_front();
              }

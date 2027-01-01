@@ -1052,3 +1052,15 @@ itself a few of its pixels apart; at our size it held detail finer than those st
 320x224 and 160x112), are now made at the Wii's own size, each pixel the mean of ours (efb_copy, `own_size`; WIIKIT_GLOW_OLD=1: as before). Seen in a
 bedroom of the tavern at three times the Wii's resolution: no grid, and round the window as bright as at the Wii's own (116 against 113 of 255; without
 bloom 84).
+
+## 1.3 test 7: the sword in the hand, the title's flights
+
+- **The sword still shook now and then** (Chris's snap: Dagran runs, and in every in-between frame the sword lies some 25 pixels off the hand). A drawn
+  sword is loaded twice a frame under one name. The rule for a queue of light sheets (build 46) took it for one as its holder stood and breathed: a move of
+  0.02 to 0.002 + 1e-4 of its place's coordinates, so only some way off a place's middle. From then on it was "new", without a pair, whenever it moved. Now
+  only what comes to another one's place is a queue, and a queue has more than two (WIIKIT_QUEUE_OLD=1: as before; WIIKIT_NEWLOG=1 tells).
+- **The title's letters** grow as the camera flies through them. In-between frames moved them but never resized them, so their right end went 10 pixels
+  back and 24 forward in turn. A flat picture's size now goes part of the way too (`flat_halfway`; WIIKIT_FLAT_SIZE_OLD=1). Measured on the letters
+  at 120: -1.6 and +1.5 pixels a step at their ends, evenly.
+- **The title's sparks** fly along with the camera, their corners worked out anew by the game each frame. They were left where the newest frame has them
+  while the camera went part of the way: each showed twice. Now they go part of the way too (`spark_halfway`; WIIKIT_SPARK_OLD=1).
