@@ -55,3 +55,17 @@ Not checked: HDR; cards other than the one below.
   driver) and the stand-in, a heavy program, drew. It came back only when the chip was done within 5 ms of the last command; 5 to
   7 was usual. Up to 10 counts now where the chip's own time leaves room (for 120: for all three in-between frames).
 - Two to four threads build pipelines now, those waited for first.
+
+Test 2 on the Ally: 120 held for long stretches (the renderer 15 to 28 ms of 33), 60 in heavy places (1,500 draws a pass and more).
+Chris found test 1, steady at 60, more fluid in some way. The log: 13 falls from 120 to 60 in 200 seconds of play, and the screen's
+refresh learnt while the game loaded, as 100.5 Hz, so frames went by the clock and not with the screen. Test 3:
+- Back to 120 only after 4 seconds with clear room, and later each time it did not hold (up to 30 s). On that log's numbers: 6 changes.
+- A refresh that does not fit what the screen says is learnt again after 10 s, then later; the quicker third of the flips counts.
+  Locked to the screen, flips a little late add up and the game gets the retrace it is owed, so it keeps its speed.
+- Handing work to the card stops the renderer 1 to 4 ms a game frame at 120, 13 at worst. A thread of its own can do it
+  (WIIKIT_VK_SUBMITTER=1), but 5 of 62 starts crashed inside Mesa's software driver with it and none of 62 without: off.
+- "Shimmering in the edges where it's blurred", in first person: the game's depth of field picks the blurred or the sharp picture a
+  pixel at a time by the depth, so a thing near the camera was soft inside and cut hard at its outline, and the cut crept as the view
+  turned. Its blur now reaches three of the game's pixels past the outline, fading (gxshader.cpp, `blur_past`; WIIKIT_SOFTBLUR=0: as
+  before). Seen here in the town's aiming view, not on the ship.
+The list of states from this play (475) is in the package's.

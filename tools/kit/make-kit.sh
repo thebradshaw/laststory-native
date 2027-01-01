@@ -97,5 +97,5 @@ n=$({ llvm-nm-18 --defined-only "$OUT"/lib/*.cpp.o* 2>/dev/null || true; } | gre
 [ "$n" = 0 ] || { echo "recompiled code in the kit: $n functions" >&2; exit 1; }
 # By this SETUP knows whether a program was built with this kit
 sum=$(cd "$OUT" && find build-game.py lib tools wiikit -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-12)
-echo "${VERSION:-1.3 test 2} $sum" > "$OUT/version.txt"
+echo "${VERSION:-1.3 test 3} $sum" > "$OUT/version.txt"
 du -sh "$OUT"
