@@ -1005,3 +1005,20 @@ are worked out once per game frame, by one or two other threads, 64 loads at a t
 not ready. Here, in the town with 3,730 loads a game frame: 11.3 ms to 3.3 of the renderer's, the helper's own work 1.8 ms. Checked by a hash of
 each in-between frame's matrices in and out against 1.2's: 526 of 526 frames the same in the town, 456 of 456 in the first dungeon.
 WIIKIT_PLANTHREADS=N: so many helpers (0: none).
+
+## 1.3 test 4: a sky that stood still, a shine on the wrong head
+
+Both from Chris's snapshot of the ship.
+
+- **The sky, looking around in first person.** From the real frame to the first in-between one it went its whole step, then stood still for
+  three pictures, while the sea and the masts moved evenly: the horizon shimmered. Its matrix was left as the real frame had it, which is done
+  with a matrix at 0, 0, 0 or one loaded before the camera, when it has no pair (on the camera itself, as far as anyone could tell). Now
+  (`Plan::TURNS`) such a matrix is turned with the camera when it stands still in the world: turned there as the frame before had it, or square to
+  the world's axes. We have no save on the ship. Tried in the town with its sky made to be one of these (WIIKIT_SKYTEST=names): without the fix
+  it stood still in the same way, with it the pictures are those of the untouched sky (0.03 of 255 apart). WIIKIT_SKY_OLD=1: as before. A snapshot
+  now writes each matrix left as it is to log.txt ("snap: ... left as it is"), should it be yet another kind.
+- **A pirate's headscarf lighting up for one frame.** The shine on cloth and metal is a small picture of the light, read through a texture
+  matrix turned with the head and the camera. Several people share its name. When their number changed (a third pirate came into view), each
+  matrix took the nearest of the frame before's by place, and these all have the same place: so simply the first, another head's. In the town,
+  over 110 frames, 145 were paired with one turned quite another way; now none. Paired by how they are turned, and only if each is the other's best
+  (WIIKIT_SHINE_OLD=1: as before; WIIKIT_SHINELOG=1 lists those that turn far).

@@ -1,4 +1,4 @@
-The Last Story - native PC port, version 1.3 test 3
+The Last Story - native PC port, version 1.3 test 4
 ============================================
 
 An unofficial port of the Wii game, for the USA disc (SLSEXJ) or the European
