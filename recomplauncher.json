@@ -1,0 +1,490 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "The Last Story: Native PC Port",
+  "repo": "thebradshaw/laststory-native",
+  "inputs": [
+    {
+      "id": "game",
+      "role": "game",
+      "label": "Your disc image of The Last Story, USA (SLSEXJ) or Europe (SLSP01, experimental)",
+      "help": "The Japanese disc (SLSJ01) is not supported yet. Setting up takes a few minutes and 7 GB.",
+      "formats": [{ "type": "file", "extensions": ["wbfs", "iso", "rvz", "gcz", "wia", "ciso"] }],
+      "check": { "ids": ["SLSEXJ", "SLSP01"] },
+      "dumps": [
+        { "name": "USA", "size": 8511160320, "crc32": "930b68b4" },
+        { "name": "Europe", "size": 8511160320, "crc32": "aaf574d4" }
+      ]
+    },
+    {
+      "id": "undub",
+      "role": "other",
+      "optional": true,
+      "label": "Japanese voices: the undub patch v1.2",
+      "help": "The patch's .7z file, or its unpacked folder with \"PatchIt!\" and \"data\" in it. Takes about 2.5 GB more. Switch the voices on and off in the settings.",
+      "formats": [{ "type": "file", "extensions": ["7z"] }, { "type": "folder" }]
+    },
+    {
+      "id": "textures",
+      "role": "other",
+      "optional": true,
+      "label": "HD textures (Beta): a texture pack made for Dolphin, the DDS version",
+      "help": "A .7z, .zip or .rar file is unpacked into the game's folder. A folder is read where it is, so keep it there: without it the game plays with the disc's own textures.",
+      "formats": [{ "type": "file", "extensions": ["7z", "zip", "rar", "001"] }, { "type": "folder" }]
+    }
+  ],
+  "prepare": {
+    "program": ["The Last Story Launcher.exe", "The Last Story Launcher"],
+    "args": ["--prepare", "--data={data}", "--game={input:game}", "--undub={input:undub}", "--textures={input:textures}"],
+    "label": "Your disc is unpacked and the game is built from it on this PC. That takes a few minutes, once",
+    "done": ["{data}/bin/built.txt", "{data}/bin/symbols.tsv", "{data}/game/sys/main.dol"],
+    "keeps_copy": true
+  },
+  "start": {
+    "program": ["The Last Story Launcher.exe", "The Last Story Launcher"],
+    "args": ["--play", "--data={data}"],
+    "opens": "game"
+  },
+  "saves": [
+    "{data}/nand/title/00010000/534c5345/data",
+    "{data}/nand/title/00010000/534c5350/data"
+  ],
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [{ "path": "{data}/settings.txt" }],
+      "ensure": { "ICONS": "{pad}" }
+    }
+  ],
+  "folders": {
+    "game": [{ "path": "{data}/game" }],
+    "saves": [{ "path": "{data}/nand" }],
+    "states": [{ "path": "{data}/states" }],
+    "logs": [{ "path": "{data}/logs" }]
+  },
+  "actions": [
+    { "id": "saves", "label": "Open Saves Folder", "help": "The Wii's memory as a folder, with the game's own saves.", "open": "saves" },
+    { "id": "logs", "label": "Open Logs Folder", "help": "What the game and the build said, for a report.", "open": "logs" }
+  ],
+  "exit_codes": {
+    "21": "The game is not built yet, or its program is gone. Press Set Up Again. If your virus scanner removed it, allow the game's folder first."
+  },
+  "system": {
+    "windows": {
+      "version": "10",
+      "graphics": { "opengl": "4.5" },
+      "minimum": { "os": "64-bit Windows 10 or 11", "gpu": "A graphics card with OpenGL 4.5" }
+    },
+    "linux": {
+      "glibc": "2.35",
+      "graphics": { "opengl": "4.5" },
+      "minimum": {
+        "os": "A 64-bit system from 2022 or later (glibc 2.35)",
+        "gpu": "A graphics driver with OpenGL 4.5 (Mesa or NVIDIA's)"
+      }
+    },
+    "minimum": { "storage": "7 GB free" },
+    "notes": "The Linux and Steam Deck version is experimental. Very large texture packs need a fast drive and a graphics card with plenty of memory."
+  },
+  "groups": [{ "id": "Testing", "advanced": true }],
+  "settings": [
+    {
+      "id": "fps", "label": "Frame rate", "group": "Picture",
+      "help": "How smooth the picture moves. The game plays at the same speed with each. Automatic goes by your screen. 120 is experimental: it needs a 120 Hz screen, and drops to 60 where the PC falls behind.",
+      "choices": [
+        { "label": "Automatic", "set": { "FPS": "auto" } },
+        { "label": "60", "set": { "FPS": "60" } },
+        { "label": "120 (experimental)", "set": { "FPS": "120" } },
+        { "label": "30, as on the Wii", "set": { "FPS": "30" } },
+        { "label": "60 by the game (experimental)", "set": { "FPS": "native" } }
+      ],
+      "defaults": { "FPS": "auto" }
+    },
+    {
+      "id": "scale", "label": "Resolution", "group": "Picture",
+      "help": "Automatic matches your screen, up to 4K, and gives way in small steps while playing where the graphics card can't keep up. The others stay as they are.",
+      "choices": [
+        { "label": "Automatic", "set": { "SCALE": "0" } },
+        { "label": "Wii", "set": { "SCALE": "1" } },
+        { "label": "900p", "set": { "SCALE": "1.75" } },
+        { "label": "1080p", "set": { "SCALE": "2" } },
+        { "label": "1440p", "set": { "SCALE": "3" } },
+        { "label": "4K", "set": { "SCALE": "4" } }
+      ],
+      "defaults": { "SCALE": "0" }
+    },
+    {
+      "id": "hdtex", "label": "HD Textures (Beta)", "group": "Picture",
+      "help": "Sharpens menus, text, maps, skies and more with the texture pack you added in Easy Setup. Still being tried out.",
+      "choices": [
+        { "label": "Off", "set": { "HDTEX": "0" } },
+        { "label": "Your own pack", "set": { "HDTEX": "own" } }
+      ],
+      "defaults": { "HDTEX": "0" }
+    },
+    {
+      "id": "fullscreen", "label": "Full screen", "group": "Picture",
+      "help": "F11 also switches it while playing.",
+      "choices": [
+        { "label": "On", "set": { "FULLSCREEN": "1" } },
+        { "label": "Off", "set": { "FULLSCREEN": "0" } }
+      ],
+      "defaults": { "FULLSCREEN": "1" }
+    },
+    {
+      "id": "showfps", "label": "Frame rate in the title bar", "group": "Picture",
+      "help": "Shows the frames per second in the window's title bar. F10 also switches it while playing.",
+      "choices": [
+        { "label": "Off", "set": { "SHOWFPS": "0" } },
+        { "label": "On", "set": { "SHOWFPS": "1" } }
+      ],
+      "defaults": { "SHOWFPS": "0" }
+    },
+    {
+      "id": "vsync", "label": "Wait for the screen", "group": "Picture",
+      "help": "Holds each frame for the screen's refresh. Leave it off if the game slows down.",
+      "choices": [
+        { "label": "Off", "set": { "VSYNC": "0" } },
+        { "label": "On", "set": { "VSYNC": "1" } }
+      ],
+      "defaults": { "VSYNC": "0" }
+    },
+    {
+      "id": "hdr", "label": "HDR (experimental)", "group": "Picture",
+      "help": "Windows only, on an HDR screen: lamps, sun and glow shine brighter than white. Switch HDR on in Windows' display settings first.",
+      "choices": [
+        { "label": "Off", "set": { "HDR": "0" } },
+        { "label": "Soft", "set": { "HDR": "2" } },
+        { "label": "Bright", "set": { "HDR": "4" } }
+      ],
+      "defaults": { "HDR": "0" }
+    },
+    {
+      "id": "edges", "label": "Smooth edges", "group": "Effects",
+      "help": "Takes the jagged look off edges when the game draws fewer lines than your screen has. Costs next to nothing.",
+      "choices": [
+        { "label": "On", "set": { "EDGES": "1" } },
+        { "label": "Off", "set": { "EDGES": "0" } }
+      ],
+      "defaults": { "EDGES": "1" }
+    },
+    {
+      "id": "bloom", "label": "Bloom", "group": "Effects",
+      "help": "The glow around bright things.",
+      "choices": [
+        { "label": "100%, as on the Wii", "set": { "BLOOM": "100" } },
+        { "label": "75%", "set": { "BLOOM": "75" } },
+        { "label": "50%", "set": { "BLOOM": "50" } },
+        { "label": "25%", "set": { "BLOOM": "25" } },
+        { "label": "Off", "set": { "BLOOM": "0" } }
+      ],
+      "defaults": { "BLOOM": "100" }
+    },
+    {
+      "id": "shadows", "label": "Shadows", "group": "Effects",
+      "help": "High always uses the detailed shadows, never the blocky simple ones.",
+      "choices": [
+        { "label": "As on the Wii", "set": { "SHADOWS": "0" } },
+        { "label": "High", "set": { "SHADOWS": "1" } }
+      ],
+      "defaults": { "SHADOWS": "0" }
+    },
+    {
+      "id": "dof", "label": "Depth of field", "group": "Effects",
+      "help": "How blurred the distance is.",
+      "choices": [
+        { "label": "As on the Wii", "set": { "DOF": "1" } },
+        { "label": "A quarter", "set": { "DOF": "soft" } }
+      ],
+      "defaults": { "DOF": "1" }
+    },
+    {
+      "id": "godrays", "label": "Light shafts", "group": "Effects",
+      "help": "The rays through windows and cracks.",
+      "choices": [
+        { "label": "As on the Wii", "set": { "GODRAYS": "1" } },
+        { "label": "Half", "set": { "GODRAYS": "half" } }
+      ],
+      "defaults": { "GODRAYS": "1" }
+    },
+    {
+      "id": "grading", "label": "Color grading", "group": "Effects",
+      "help": "Off gives a less tinted picture.",
+      "choices": [
+        { "label": "As on the Wii", "set": { "GRADING": "1" } },
+        { "label": "Off", "set": { "GRADING": "0" } }
+      ],
+      "defaults": { "GRADING": "1" }
+    },
+    {
+      "id": "confirm", "label": "Confirm button", "group": "Controls",
+      "help": "Bottom: the bottom button confirms (A on Xbox, the cross on PlayStation). Right: the right button does (B, the circle), as on the Wii.",
+      "choices": [
+        { "label": "Bottom (A, cross)", "set": { "CONFIRM": "A" } },
+        { "label": "Right (B, circle)", "set": { "CONFIRM": "B" } }
+      ],
+      "defaults": { "CONFIRM": "A" }
+    },
+    {
+      "id": "icons", "label": "Button pictures", "group": "Controls",
+      "help": "Which buttons the game's prompts and tutorials show.",
+      "choices": [
+        { "label": "Xbox", "set": { "ICONS": "xbox" } },
+        { "label": "PlayStation", "set": { "ICONS": "playstation" } },
+        { "label": "Wii", "set": { "ICONS": "original" } }
+      ],
+      "defaults": { "ICONS": "xbox" }
+    },
+    {
+      "id": "crossbow", "label": "Crossbow", "group": "Controls",
+      "help": "Which button fires while aiming. The other one looks closer.",
+      "choices": [
+        { "label": "RT fires", "set": { "CROSSBOW": "R" } },
+        { "label": "A fires, as on the Wii", "set": { "CROSSBOW": "A" } }
+      ],
+      "defaults": { "CROSSBOW": "R" }
+    },
+    {
+      "id": "aim", "label": "Aiming camera", "group": "Controls",
+      "help": "Smooth eases the camera into and out of aiming.",
+      "choices": [
+        { "label": "Smooth", "set": { "AIM": "smooth" } },
+        { "label": "As on the Wii", "set": { "AIM": "original" } }
+      ],
+      "defaults": { "AIM": "smooth" }
+    },
+    {
+      "id": "save-pad", "label": "Save state on the controller", "group": "Controls",
+      "help": "A save state keeps the game exactly where it is. F5 on the keyboard takes one. LS: press the left stick in.",
+      "choices": [
+        { "label": "Off", "set": { "SAVE_PAD": "off" } },
+        { "label": "LS + RB", "set": { "SAVE_PAD": "leftstick+rightshoulder" } }
+      ],
+      "defaults": { "SAVE_PAD": "off" }
+    },
+    {
+      "id": "load-pad", "label": "Load state on the controller", "group": "Controls",
+      "help": "Goes back to the last save state, also after closing the game. F8 on the keyboard does it; Shift and F8 go to the one before.",
+      "choices": [
+        { "label": "Off", "set": { "LOAD_PAD": "off" } },
+        { "label": "LS + LB", "set": { "LOAD_PAD": "leftstick+leftshoulder" } }
+      ],
+      "defaults": { "LOAD_PAD": "off" }
+    },
+    {
+      "id": "undub", "label": "Japanese voices", "group": "Extras",
+      "help": "Needs the undub patch: add it in Easy Setup first.",
+      "choices": [
+        { "label": "Off", "set": { "UNDUB": "0" } },
+        { "label": "On", "set": { "UNDUB": "1" } }
+      ],
+      "defaults": { "UNDUB": "0" }
+    },
+    {
+      "id": "copyright", "label": "Title's copyright line", "group": "Extras",
+      "help": "Its size on the title screen.",
+      "choices": [
+        { "label": "Small", "set": { "COPYRIGHT": "60" } },
+        { "label": "As on the Wii", "set": { "COPYRIGHT": "100" } },
+        { "label": "Hidden", "set": { "COPYRIGHT": "0" } }
+      ],
+      "defaults": { "COPYRIGHT": "60" }
+    },
+    {
+      "id": "battlestart", "label": "BATTLE START label", "group": "Extras",
+      "help": "Its size over the button.",
+      "choices": [
+        { "label": "Small", "set": { "BATTLESTART": "70" } },
+        { "label": "As on the Wii", "set": { "BATTLESTART": "100" } }
+      ],
+      "defaults": { "BATTLESTART": "70" }
+    },
+    {
+      "id": "language", "label": "Game language", "group": "Extras",
+      "help": "The language of the game's texts, menus and their pictures. All six are on the disc. The voices stay as they are.",
+      "choices": [
+        { "label": "English", "set": { "LANGUAGE": "en" } },
+        { "label": "Français", "set": { "LANGUAGE": "fr" } },
+        { "label": "Español", "set": { "LANGUAGE": "es" } },
+        { "label": "Deutsch", "set": { "LANGUAGE": "de" } },
+        { "label": "Italiano", "set": { "LANGUAGE": "it" } },
+        { "label": "Japanese", "set": { "LANGUAGE": "ja" } }
+      ],
+      "defaults": { "LANGUAGE": "en" }
+    },
+    {
+      "id": "hints", "label": "Spoken battle hints", "group": "Extras",
+      "help": "Some hints are said over and over until you act on them. Once per battle: after the first time, that hint stays quiet until the next battle.",
+      "choices": [
+        { "label": "Repeated, as on the Wii", "set": { "HINTS": "repeat" } },
+        { "label": "Once per battle", "set": { "HINTS": "once" } }
+      ],
+      "defaults": { "HINTS": "repeat" }
+    },
+    {
+      "id": "strap", "label": "Wrist strap screen", "group": "Extras",
+      "help": "The Wii's reminder before the title.",
+      "choices": [
+        { "label": "Off", "set": { "STRAP": "0" } },
+        { "label": "On", "set": { "STRAP": "1" } }
+      ],
+      "defaults": { "STRAP": "0" }
+    },
+    {
+      "id": "loading", "label": "Loading notice", "group": "Extras",
+      "help": "The notice while the game changes scenes.",
+      "choices": [
+        { "label": "Off", "set": { "LOADING": "0" } },
+        { "label": "On", "set": { "LOADING": "1" } }
+      ],
+      "defaults": { "LOADING": "0" }
+    },
+    {
+      "id": "profile", "label": "Busy code in the log", "group": "Testing",
+      "help": "Lists what the game is busy with every 10 seconds in its log. For finding slow spots.",
+      "choices": [
+        { "label": "Off", "set": { "PROFILE": "0" } },
+        { "label": "On", "set": { "PROFILE": "1" } }
+      ],
+      "defaults": { "PROFILE": "0" }
+    },
+    {
+      "id": "present", "label": "Frame timing", "group": "Testing",
+      "help": "Old: the game's own timer, as in build 27.",
+      "choices": [
+        { "label": "New", "set": { "PRESENT": "new" } },
+        { "label": "Old", "set": { "PRESENT": "old" } }
+      ],
+      "defaults": { "PRESENT": "new" }
+    },
+    {
+      "id": "camera", "label": "In-between camera", "group": "Testing",
+      "help": "Old: as in build 36.",
+      "choices": [
+        { "label": "The game's", "set": { "CAMERA": "game" } },
+        { "label": "Old", "set": { "CAMERA": "old" } }
+      ],
+      "defaults": { "CAMERA": "game" }
+    },
+    {
+      "id": "projfix", "label": "Moving floor light", "group": "Testing",
+      "help": "Old: as in build 29.",
+      "choices": [
+        { "label": "New", "set": { "PROJFIX": "new" } },
+        { "label": "Old", "set": { "PROJFIX": "old" } }
+      ],
+      "defaults": { "PROJFIX": "new" }
+    },
+    {
+      "id": "flashguard", "label": "Hold back flashes", "group": "Testing",
+      "help": "Leaves out an in-between frame that flashes. Costs smoothness.",
+      "choices": [
+        { "label": "Off", "set": { "FLASHGUARD": "0" } },
+        { "label": "On", "set": { "FLASHGUARD": "1" } }
+      ],
+      "defaults": { "FLASHGUARD": "0" }
+    },
+    {
+      "id": "strips", "label": "Join drawing calls", "group": "Testing",
+      "help": "Gives the graphics card many short strips of triangles in one go. May help where there is much to draw.",
+      "choices": [
+        { "label": "Off", "set": { "STRIPS": "0" } },
+        { "label": "On", "set": { "STRIPS": "1" } }
+      ],
+      "defaults": { "STRIPS": "0" }
+    },
+    {
+      "id": "flashfix", "label": "Repair flashes", "group": "Testing",
+      "help": "Build 45's repair. Dulls bright areas.",
+      "choices": [
+        { "label": "Off", "set": { "FLASHFIX": "0" } },
+        { "label": "On", "set": { "FLASHFIX": "1" } }
+      ],
+      "defaults": { "FLASHFIX": "0" }
+    },
+    {
+      "id": "cheat-health", "label": "Full health", "group": "Cheats",
+      "help": "Your party's health stays full, whatever hits them.",
+      "choices": [
+        { "label": "Off", "set": { "CHEAT_HEALTH": "0" } },
+        { "label": "On", "set": { "CHEAT_HEALTH": "1" } }
+      ],
+      "defaults": { "CHEAT_HEALTH": "0" }
+    },
+    {
+      "id": "cheat-lives", "label": "Endless lives", "group": "Cheats",
+      "help": "A fallen party member never uses up a life, so a battle can't be lost to running out of them.",
+      "choices": [
+        { "label": "Off", "set": { "CHEAT_LIVES": "0" } },
+        { "label": "On", "set": { "CHEAT_LIVES": "1" } }
+      ],
+      "defaults": { "CHEAT_LIVES": "0" }
+    },
+    {
+      "id": "cheat-skill", "label": "Skill gauge fills at once", "group": "Cheats",
+      "help": "The skill gauge goes straight to full as soon as it starts to fill, so Arts and commands are ready.",
+      "choices": [
+        { "label": "Off", "set": { "CHEAT_SKILL": "0" } },
+        { "label": "On", "set": { "CHEAT_SKILL": "1" } }
+      ],
+      "defaults": { "CHEAT_SKILL": "0" }
+    },
+    {
+      "id": "cheat-arrows", "label": "Endless arrows", "group": "Cheats",
+      "help": "The crossbow never runs out of arrows.",
+      "choices": [
+        { "label": "Off", "set": { "CHEAT_ARROWS": "0" } },
+        { "label": "On", "set": { "CHEAT_ARROWS": "1" } }
+      ],
+      "defaults": { "CHEAT_ARROWS": "0" }
+    },
+    {
+      "id": "cheat-exp", "label": "Experience", "group": "Cheats",
+      "help": "How much experience battles give.",
+      "choices": [
+        { "label": "As on the Wii", "set": { "CHEAT_EXP": "1" } },
+        { "label": "Double", "set": { "CHEAT_EXP": "2" } },
+        { "label": "Four times", "set": { "CHEAT_EXP": "4" } },
+        { "label": "Ten times", "set": { "CHEAT_EXP": "10" } }
+      ],
+      "defaults": { "CHEAT_EXP": "1" }
+    },
+    {
+      "id": "cheat-gold", "label": "Full purse", "group": "Cheats",
+      "help": "Any money you get, from a chest, a sale or a battle, fills your purse to 999,999.",
+      "choices": [
+        { "label": "Off", "set": { "CHEAT_GOLD": "0" } },
+        { "label": "On", "set": { "CHEAT_GOLD": "1" } }
+      ],
+      "defaults": { "CHEAT_GOLD": "0" }
+    },
+    {
+      "id": "cheat-spells", "label": "Fast spells", "group": "Cheats",
+      "help": "Spells are cast about four times as fast. Enemies' spells may be quicker too.",
+      "choices": [
+        { "label": "Off", "set": { "CHEAT_SPELLS": "0" } },
+        { "label": "On", "set": { "CHEAT_SPELLS": "1" } }
+      ],
+      "defaults": { "CHEAT_SPELLS": "0" }
+    },
+    {
+      "id": "cheat-run", "label": "Run faster", "group": "Cheats",
+      "help": "Your party moves about twice as fast.",
+      "choices": [
+        { "label": "Off", "set": { "CHEAT_RUN": "0" } },
+        { "label": "On", "set": { "CHEAT_RUN": "1" } }
+      ],
+      "defaults": { "CHEAT_RUN": "0" }
+    },
+    {
+      "id": "cheat-steal", "label": "Steal with every attack", "group": "Cheats",
+      "help": "Each attack can take an item from the enemy, as the steal skill does.",
+      "choices": [
+        { "label": "Off", "set": { "CHEAT_STEAL": "0" } },
+        { "label": "On", "set": { "CHEAT_STEAL": "1" } }
+      ],
+      "defaults": { "CHEAT_STEAL": "0" }
+    }
+  ]
+}
