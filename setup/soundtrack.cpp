@@ -10,7 +10,6 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
-#include <mutex>
 #include <thread>
 namespace fs = std::filesystem;
 
@@ -188,7 +187,12 @@ std::shared_ptr<Pcm> decode(const fs::path& file) {
 
 std::vector<Track> list;
 SDL_AudioStream* out;
-std::mutex lock;                                     // the sound, and where it is in it: the device's thread reads them
+// The sound and where it is in it are the device's thread's too: they are kept under the stream's own lock, which
+// SDL holds while it asks for more (a lock of our own beside it would deadlock against SDL's calls).
+struct Locked {
+    Locked();
+    ~Locked();
+};
 std::shared_ptr<Pcm> now;
 uint64_t at = 0;                                     // samples of it played
 bool ended = false;                                  // played to its end: the next one follows
@@ -202,8 +206,7 @@ std::shared_ptr<Pcm> job_done, ready;                // decoded; waiting for the
 int ready_for = -1;
 
 void SDLCALL more(void*, SDL_AudioStream* to, int need, int) {
-    float b[2048];
-    std::lock_guard<std::mutex> l(lock);
+    float b[2048];                                   // (SDL holds the stream's lock here)
     if (!now) return;
     const Head& h = now->h;
     const uint64_t round = h.samples - h.loop_start, fade_from = now->length - (uint64_t)(h.rate * kFade);
@@ -223,6 +226,8 @@ void SDLCALL more(void*, SDL_AudioStream* to, int need, int) {
         need -= n * 2 * (int)sizeof(float);
     }
 }
+Locked::Locked() { SDL_LockAudioStream(out); }
+Locked::~Locked() { SDL_UnlockAudioStream(out); }
 void set_gain() { if (out) SDL_SetAudioStreamGain(out, 0.5f * loud * loud); }
 }  // namespace
 
@@ -274,14 +279,16 @@ void stop() { going = true; asked = -1; }
 void pause(bool p) { if (current >= 0) held = p; }
 bool paused() { return held; }
 void seek(float seconds) {
-    std::lock_guard<std::mutex> l(lock);
+    if (!out) return;
+    Locked l;
     if (!now) return;
     at = (uint64_t)std::clamp((double)at + (double)seconds * now->h.rate, 0.0, (double)now->length - 1);
     SDL_ClearAudioStream(out);
 }
 int playing() { return current; }
 float position() {
-    std::lock_guard<std::mutex> l(lock);
+    if (!out) return 0;
+    Locked l;
     if (!now) return 0;
     const int queued = SDL_GetAudioStreamQueued(out) / (int)(2 * sizeof(float));
     return (float)std::max<int64_t>(0, (int64_t)at - queued) / (float)now->h.rate;
@@ -299,7 +306,7 @@ void tick(float dt) {
     }
     if (ready && asked != ready_for) { ready = nullptr; ready_for = -1; }
     if (ready && (current < 0 || loud <= 0)) {       // in place of the old one, once that has faded out
-        std::lock_guard<std::mutex> l(lock);
+        Locked l;
         SDL_ClearAudioStream(out);
         const SDL_AudioSpec spec{SDL_AUDIO_F32, 2, ready->h.rate};
         SDL_SetAudioStreamFormat(out, &spec, nullptr);
@@ -312,14 +319,14 @@ void tick(float dt) {
         loud = 1;
     }
     bool done;
-    { std::lock_guard<std::mutex> l(lock); done = ended; }
+    { Locked l; done = ended; }
     const bool fade = going || held || ready;
     loud = fade ? std::max(0.0f, loud - dt / (going ? 1.2f : 0.3f)) : current >= 0 ? std::min(1.0f, loud + dt / 0.3f) : loud;
     set_gain();
     if (loud > 0 && current >= 0) SDL_ResumeAudioStreamDevice(out);
     else SDL_PauseAudioStreamDevice(out);
     if (going && loud <= 0) {
-        std::lock_guard<std::mutex> l(lock);
+        Locked l;
         now = nullptr;
         current = -1;
         going = false;
