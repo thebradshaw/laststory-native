@@ -740,7 +740,7 @@ with the title screen. Chris heard three: strings and no tune ("too much string 
 piano"), and the background alone, harp in front. Both programs recorded through a hand-over: the title music begins
 5.6 s before the picture here, so SETUP fades out and waits a second in silence before it starts the game.
 
-## Build 65: HD textures and 120 fps (experimental)
+## Build 65: HD textures and 120 fps
 
 **HD textures** (`HDTEX=1`, `WIIKIT_HDTEX=folder`; wiikit's hdtex.cpp). A pack in Dolphin's custom texture layout:
 `tex1_WxH[_m]_HASH_FORMAT.dds`, HASH the XXH64 of the texture's largest level as it lies in memory. Written for Matrix2525's
@@ -996,3 +996,71 @@ ICONS=playstation (TLS_ICONS=p, or q with CONFIRM=B: the circle confirms). The s
   own, the proportions from a CC0 photo (README).
 - **SETUP.** The ICONS setting has Xbox, PlayStation and Wii; with PlayStation the pages' own button hints show the
   marks, L1/R1, and the save-state buttons are named Cross, R1, Options and so on (pad_text).
+
+## After 1.2: the in-between matrices on other cores
+
+At 120 the busiest scene of the last Ally log spent 10 of the renderer's 24 ms a game frame pairing the named matrices with the frame before's
+and setting them between the two, anew for each of the three in-between frames. Now (video.cpp, `Plan`) the pairing and the turn between the two
+are worked out once per game frame, by one or two other threads, 64 loads at a time; the renderer only copies the results, and helps where one is
+not ready. Here, in the town with 3,730 loads a game frame: 11.3 ms to 3.3 of the renderer's, the helper's own work 1.8 ms. Checked by a hash of
+each in-between frame's matrices in and out against 1.2's: 526 of 526 frames the same in the town, 456 of 456 in the first dungeon.
+WIIKIT_PLANTHREADS=N: so many helpers (0: none).
+
+## 1.3 test 4: a sky that stood still, a shine on the wrong head
+
+Both from Chris's snapshot of the ship.
+
+- **The sky, looking around in first person.** From the real frame to the first in-between one it went its whole step, then stood still for
+  three pictures, while the sea and the masts moved evenly: the horizon shimmered. Its matrix was left as the real frame had it, which is done
+  with a matrix at 0, 0, 0 or one loaded before the camera, when it has no pair (on the camera itself, as far as anyone could tell). Now
+  (`Plan::TURNS`) such a matrix is turned with the camera when it stands still in the world: turned there as the frame before had it, or square to
+  the world's axes. We have no save on the ship. Tried in the town with its sky made to be one of these (WIIKIT_SKYTEST=names): without the fix
+  it stood still in the same way, with it the pictures are those of the untouched sky (0.03 of 255 apart). WIIKIT_SKY_OLD=1: as before. A snapshot
+  now writes each matrix left as it is to log.txt ("snap: ... left as it is"), should it be yet another kind.
+- **A pirate's headscarf lighting up for one frame.** The shine on cloth and metal is a small picture of the light, read through a texture
+  matrix turned with the head and the camera. Several people share its name. When their number changed (a third pirate came into view), each
+  matrix took the nearest of the frame before's by place, and these all have the same place: so simply the first, another head's. In the town,
+  over 110 frames, 145 were paired with one turned quite another way; now none. Paired by how they are turned, and only if each is the other's best
+  (WIIKIT_SHINE_OLD=1: as before; WIIKIT_SHINELOG=1 lists those that turn far).
+
+## 1.3 test 5: eyes, menus, the small map, belt and sword
+
+- **Eyes that flash in a conversation** (Chris, test 4; snapshot of Dagran on the ship). A speaker is drawn in two steps, first the depth alone,
+  then the colour only where the depth is exactly that. The first piece of the second step, the eyes, comes right after a full-screen pass: its
+  matrix was loaded before its projection, so it was taken for a flat one and set between the frames in the eye's space, not in the world's. A
+  ten-thousandth apart, and the colour was refused everywhere: the sea showed through. Now a projection also counts for the matrices loaded since the
+  last draw (WIIKIT_PERSP_OLD=1: as before), and two loads of one frame with the same matrix, to the bit, go to the same place (`plan_like`,
+  WIIKIT_SAME_OLD=1). WIIKIT_TWICELOG=frame writes twice.txt: what is drawn, where, and with which depth test.
+- **Menu pages** (issue 40). They hang in a 3D room, and the view flies from one to the next. The camera the game names there is the town's, standing
+  still, so each panel was a "leap": no in-between frame, 30 pictures a second for the length of each flight. Where nearly all that is not still
+  has moved by one and the same step, that step is taken for the camera's (`find_alts`; WIIKIT_ALTCAM_OLD=1, WIIKIT_ALTLOG=1). Through all
+  pages: 18,583 leaps before, 772 now. It stays out of ordinary play.
+- **Small map** (issue 40). The markers went part of the way, the ground under them (the place's meshes seen from above) stayed with the real frame:
+  they shook against it. The ground now moves along (`from_above`; WIIKIT_ABOVE_OLD=1).
+- **Belt and sword** (issues 15, 17, 40). What stood still and is suddenly more than 0.6 away was taken for another thing (the copies of a room's
+  piece, build 47). A figure's first running step is 0.63: the body was drawn a frame early, the belt and the sword, which moved less, were not. For bones and
+  for things there is only one of, the limit is now 3 (WIIKIT_START_OLD=1). And what hangs on a bone goes straight across with it in a turn of more than 28
+  degrees a frame, not round the curve (`on_bone`, WIIKIT_ONBONE_OLD=1).
+- **White window on an Intel card** (issue 42; OpenGL, version 1.2). The log shows the game running with only the title's background drawn. With OpenGL on
+  an Intel driver under Windows, vertices, indices and matrices now go by glNamedBufferSubData, not by memory mapped for good (WIIKIT_PLAIN_BUFFERS=0/1).
+  Same pictures here; not proven on such a card. 1.3 uses Vulkan there unless told otherwise.
+
+## 1.3 test 6: bloom without a grid
+
+A tester's pictures: with BLOOM=100 a window's bars stood repeated all over the wall and the beams round it. The glow is the picture at 80x56, drawn over
+itself a few of its pixels apart; at our size it held detail finer than those steps. The 80x56 pictures, and those of the rays of light (one channel,
+320x224 and 160x112), are now made at the Wii's own size, each pixel the mean of ours (efb_copy, `own_size`; WIIKIT_GLOW_OLD=1: as before). Seen in a
+bedroom of the tavern at three times the Wii's resolution: no grid, and round the window as bright as at the Wii's own (116 against 113 of 255; without
+bloom 84).
+
+## 1.3 test 7: the sword in the hand, the title's flights
+
+- **The sword still shook now and then** (Chris's snap: Dagran runs, and in every in-between frame the sword lies some 25 pixels off the hand). A drawn
+  sword is loaded twice a frame under one name. The rule for a queue of light sheets (build 46) took it for one as its holder stood and breathed: a move of
+  0.02 to 0.002 + 1e-4 of its place's coordinates, so only some way off a place's middle. From then on it was "new", without a pair, whenever it moved. Now
+  only what comes to another one's place is a queue, and a queue has more than two (WIIKIT_QUEUE_OLD=1: as before; WIIKIT_NEWLOG=1 tells).
+- **The title's letters** grow as the camera flies through them. In-between frames moved them but never resized them, so their right end went 10 pixels
+  back and 24 forward in turn. A flat picture's size now goes part of the way too (`flat_halfway`; WIIKIT_FLAT_SIZE_OLD=1). Measured on the letters
+  at 120: -1.6 and +1.5 pixels a step at their ends, evenly.
+- **The title's sparks** fly along with the camera, their corners worked out anew by the game each frame. They were left where the newest frame has them
+  while the camera went part of the way: each showed twice. Now they go part of the way too (`spark_halfway`; WIIKIT_SPARK_OLD=1).

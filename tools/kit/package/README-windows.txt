@@ -1,4 +1,4 @@
-The Last Story - native PC port, version 1.2
+The Last Story - native PC port, version 1.3 test 7
 ============================================
 
 An unofficial port of the Wii game, for the USA disc (SLSEXJ) or the European
@@ -73,7 +73,7 @@ All of these are in SETUP, under Settings. They are kept in settings.txt:
 
   FPS=auto       auto: 120 on a screen set to 120 Hz or more, otherwise 60.
                  60: smooth motion at the game's original speed.
-                 120: EXPERIMENTAL. Needs a screen of 120 Hz or more and a
+                 120: twice as smooth. Needs a screen of 120 Hz or more and a
                  fast PC; it drops to 60 on a slower screen and for a while
                  where the PC can't keep up (log.txt says when).
                  30: as on the Wii.
@@ -109,6 +109,10 @@ All of these are in SETUP, under Settings. They are kept in settings.txt:
                  closer. A: the game's own way round, A fires.
   PROFILE=0      1: every 10 seconds, log.txt lists which code the game is
                  busy in. For finding slow spots; leave it at 0 otherwise.
+  RENDERER=vulkan  how the game talks to the graphics card. Vulkan is new in
+                 this version and asks less of the processor. opengl: as before.
+                 Where Vulkan is missing the game takes OpenGL by itself, and
+                 log.txt says why.
   VSYNC=0        1 makes each frame wait for your screen's refresh. It
                  slowed the game down in build 5, so it is off by default.
   SHADOWS=0      1: always the high-quality shadows (no blocky simplified ones).

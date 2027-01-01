@@ -13,6 +13,9 @@ lib/ on Windows      the mingw-w64 runtime and its import libraries (MINGW-W64.t
 lib/ on Linux        the GNU C Library 2.35 to link against (LGPL-2.1 or later, GLIBC.txt), unchanged from Ubuntu 22.04:
                      https://launchpad.net/ubuntu/+source/glibc
 SDL 3.2.24           SDL3-LICENSE.txt, https://libsdl.org
+glslang 15.1.0       turns the game's shaders into Vulkan's form (glslang-LICENSE.txt), https://github.com/KhronosGroup/glslang
+                     Built with the Vulkan headers 1.3.296 (Apache License 2.0 or MIT), https://github.com/KhronosGroup/Vulkan-Headers
+shadercache/vulkan-states-known.txt    which blending each shader is drawn with, from test play: hashes and settings only
 
 fonts/font_western.bin, font_japanese.bin    Dolphin's free boot fonts, made from Droid Sans (Google, Apache License 2.0)
 fonts/dsp_coef.bin   Dolphin's free resampling table (Dolphin Emulator, GPL-2.0 or later), https://dolphin-emu.org

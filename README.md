@@ -1,6 +1,6 @@
 <h1 align="center">The Last Story: Native PC Port</h1>
 
-<p align="center">Mistwalker's 2012 Wii JRPG, running natively on Windows at 60 fps (120 experimental), up to 4K, with Xbox controls, HD textures and a new launcher.<br>Made by Vibe Slop Studios.</p>
+<p align="center">Mistwalker's 2012 Wii JRPG, running natively on Windows at 60 or 120 fps, up to 4K, with Xbox controls, HD textures and a new launcher.<br>Made by Vibe Slop Studios.</p>
 
 <p align="center">
   <a href="https://github.com/thebradshaw/laststory-native/releases/download/v1.2/TheLastStory-1.2-windows-x64.zip"><img alt="Download for Windows" src="https://img.shields.io/badge/Download-Windows%20(x64)-8a6d3b?style=for-the-badge&logo=windows&logoColor=white" height="44"></a>
@@ -33,7 +33,7 @@ Needs 64-bit Windows 10 or 11 and a graphics card with OpenGL 4.5. The programs 
 **Picture**
 
 - **Smooth 60 frames a second**, with the game's original speed and timing unchanged.
-- **120 fps (experimental)** on screens of 120 Hz or more. *Automatic* picks 60 or 120 to suit your screen.
+- **120 fps** on screens of 120 Hz or more. *Automatic* picks 60 or 120 to suit your screen.
 - **Up to 4K.** The internal resolution follows your screen and gives way in small steps where the graphics card can't keep up, so the frame rate stays steady on handhelds such as the ROG Ally. AMD FidelityFX upscaling and edge smoothing when the picture is smaller than the screen.
 - **Bloom control:** the glow around bright things at 100%, 50% or off.
 - **The Dolphin wiki's visual fixes as settings:** high-quality shadows everywhere, colour grading off, softer depth of field, half-strength light shafts.
@@ -100,7 +100,7 @@ JS-linger (GPLv3, itself built on this port): smoother fast movement, materials 
 
 How the release packages are made: `docs/release.md`. To build by hand:
 
-Python 3.8+, CMake, Ninja, clang and SDL3; OpenGL 4.5 to run.
+Python 3.8+, CMake, Ninja, clang and SDL3; OpenGL 4.5 to run, or Vulkan 1.3 (`docs/vulkan.md`: needs glslang to build).
 
 ```sh
 git clone --recursive https://github.com/thebradshaw/laststory-native
