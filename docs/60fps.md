@@ -1022,3 +1022,25 @@ Both from Chris's snapshot of the ship.
   matrix took the nearest of the frame before's by place, and these all have the same place: so simply the first, another head's. In the town,
   over 110 frames, 145 were paired with one turned quite another way; now none. Paired by how they are turned, and only if each is the other's best
   (WIIKIT_SHINE_OLD=1: as before; WIIKIT_SHINELOG=1 lists those that turn far).
+
+## 1.3 test 5: eyes, menus, the small map, belt and sword
+
+- **Eyes that flash in a conversation** (Chris, test 4; snapshot of Dagran on the ship). A speaker is drawn in two steps, first the depth alone,
+  then the colour only where the depth is exactly that. The first piece of the second step, the eyes, comes right after a full-screen pass: its
+  matrix was loaded before its projection, so it was taken for a flat one and set between the frames in the eye's space, not in the world's. A
+  ten-thousandth apart, and the colour was refused everywhere: the sea showed through. Now a projection also counts for the matrices loaded since the
+  last draw (WIIKIT_PERSP_OLD=1: as before), and two loads of one frame with the same matrix, to the bit, go to the same place (`plan_like`,
+  WIIKIT_SAME_OLD=1). WIIKIT_TWICELOG=frame writes twice.txt: what is drawn, where, and with which depth test.
+- **Menu pages** (issue 40). They hang in a 3D room, and the view flies from one to the next. The camera the game names there is the town's, standing
+  still, so each panel was a "leap": no in-between frame, 30 pictures a second for the length of each flight. Where nearly all that is not still
+  has moved by one and the same step, that step is taken for the camera's (`find_alts`; WIIKIT_ALTCAM_OLD=1, WIIKIT_ALTLOG=1). Through all
+  pages: 18,583 leaps before, 772 now. It stays out of ordinary play.
+- **Small map** (issue 40). The markers went part of the way, the ground under them (the place's meshes seen from above) stayed with the real frame:
+  they shook against it. The ground now moves along (`from_above`; WIIKIT_ABOVE_OLD=1).
+- **Belt and sword** (issues 15, 17, 40). What stood still and is suddenly more than 0.6 away was taken for another thing (the copies of a room's
+  piece, build 47). A figure's first running step is 0.63: the body was drawn a frame early, the belt and the sword, which moved less, were not. For bones and
+  for things there is only one of, the limit is now 3 (WIIKIT_START_OLD=1). And what hangs on a bone goes straight across with it in a turn of more than 28
+  degrees a frame, not round the curve (`on_bone`, WIIKIT_ONBONE_OLD=1).
+- **White window on an Intel card** (issue 42; OpenGL, version 1.2). The log shows the game running with only the title's background drawn. With OpenGL on
+  an Intel driver under Windows, vertices, indices and matrices now go by glNamedBufferSubData, not by memory mapped for good (WIIKIT_PLAIN_BUFFERS=0/1).
+  Same pictures here; not proven on such a card. 1.3 uses Vulkan there unless told otherwise.
