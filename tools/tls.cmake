@@ -1,6 +1,20 @@
 # The port's targets, included by the generated build with
 # -DWIIKIT_EXTRA=<this file>: the game's own layer linked into wiiboot.
-target_sources(wiiboot PRIVATE ${CMAKE_CURRENT_LIST_DIR}/tls.cpp ${CMAKE_CURRENT_LIST_DIR}/natives.cpp ${CMAKE_CURRENT_LIST_DIR}/icons.cpp ${CMAKE_CURRENT_LIST_DIR}/padfilm.cpp ${CMAKE_CURRENT_LIST_DIR}/notice.cpp ${CMAKE_CURRENT_LIST_DIR}/cheats.cpp ${CMAKE_CURRENT_LIST_DIR}/exitmenu.cpp)
+target_sources(wiiboot PRIVATE ${CMAKE_CURRENT_LIST_DIR}/tls.cpp ${CMAKE_CURRENT_LIST_DIR}/natives.cpp ${CMAKE_CURRENT_LIST_DIR}/icons.cpp ${CMAKE_CURRENT_LIST_DIR}/padfilm.cpp ${CMAKE_CURRENT_LIST_DIR}/notice.cpp ${CMAKE_CURRENT_LIST_DIR}/cheats.cpp ${CMAKE_CURRENT_LIST_DIR}/exitmenu.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/achievements.cpp ${CMAKE_CURRENT_LIST_DIR}/http.cpp)
+enable_language(C)                  # (rcheevos is C; the generated project names C++ only)
+# RetroAchievements: rcheevos (MIT, the rcheevos submodule), its client and runtime; the disc's hash is made by the
+# launcher (tools/rahash), so rhash is left out but for its MD5
+file(GLOB RCHEEVOS_SOURCES ${CMAKE_CURRENT_LIST_DIR}/../rcheevos/src/rcheevos/*.c ${CMAKE_CURRENT_LIST_DIR}/../rcheevos/src/rapi/*.c)
+list(APPEND RCHEEVOS_SOURCES ${CMAKE_CURRENT_LIST_DIR}/../rcheevos/src/rc_client.c ${CMAKE_CURRENT_LIST_DIR}/../rcheevos/src/rc_compat.c
+  ${CMAKE_CURRENT_LIST_DIR}/../rcheevos/src/rc_util.c ${CMAKE_CURRENT_LIST_DIR}/../rcheevos/src/rc_version.c
+  ${CMAKE_CURRENT_LIST_DIR}/../rcheevos/src/rhash/md5.c)
+target_sources(wiiboot PRIVATE ${RCHEEVOS_SOURCES})
+target_include_directories(wiiboot PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../rcheevos/include)
+set_source_files_properties(${RCHEEVOS_SOURCES} PROPERTIES COMPILE_DEFINITIONS "RC_DISABLE_LUA" COMPILE_OPTIONS "-w")
+if(WIN32)
+  target_link_libraries(wiiboot PRIVATE winhttp)
+endif()
 # (the messages' font is read into notice.cpp by the assembler)
 set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/notice.cpp PROPERTIES
   COMPILE_DEFINITIONS "NOTICE_FONT=\"${CMAKE_CURRENT_LIST_DIR}/../setup/fonts/Jura-SemiBold.ttf\""

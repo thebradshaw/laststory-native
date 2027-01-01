@@ -1,5 +1,6 @@
 // SETUP: checking and unpacking the disc image, the undub patch, settings.txt, and starting the game.
 #include "work.h"
+#include "retro.h"
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <cstdio>
@@ -169,8 +170,48 @@ void unpack(Job& job, const fs::path& image) {
     fs::rename(kPart, kGame, e);
     if (e) { job.problem = "The unpacked files could not be moved into place: " + e.message(); return; }
     fs::remove_all(kOld, e);
+    std::string why;                                 // RetroAchievements knows discs by this (it does not stop the rest)
+    if (hash_disc(image, why).empty()) SDL_Log("no RetroAchievements hash: %s", why.c_str());
     job.done = 1;
 }
+
+// ---- RetroAchievements: the disc's hash, as rcheevos makes it, by tools/rahash (it reads every format nodtool does)
+const fs::path kDiscHash = "disc-hash.txt";
+}  // namespace
+std::string disc_hash() {
+    std::ifstream f(kDiscHash);
+    std::string h;
+    std::getline(f, h);
+    while (!h.empty() && (h.back() == '\r' || h.back() == ' ')) h.pop_back();
+    return h.size() == 32 ? h : std::string();
+}
+std::string hash_disc(const fs::path& image, std::string& problem) {
+    std::error_code e;
+    fs::remove(kDiscHash, e);
+    Job job;
+    std::string said;
+    const char* out = "disc-hash.log";
+    const int code = run({utf8(fs::path("tools") / (std::string("rahash") + kExe)), utf8(image)}, job, nullptr, &said, out);
+    std::string h;
+    {
+        std::ifstream f(out);
+        for (std::string l; std::getline(f, l);) {
+            while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
+            if (l.size() == 32 && l.find_first_not_of("0123456789abcdef") == std::string::npos) h = l;
+            else if (!l.empty()) problem = l;
+        }
+    }
+    fs::remove(out, e);
+    if (code != 0 || h.empty()) {
+        if (!said.empty()) problem = "tools/rahash could not be started: " + said;
+        else if (problem.empty()) problem = "tools/rahash said nothing";
+        return {};
+    }
+    std::ofstream f(kDiscHash, std::ios::binary);
+    f << h << "\r\n";
+    return f.flush() ? h : std::string();
+}
+namespace {
 
 // The game's program: kit/build-game.py translates the disc's to C++ and compiles that, and tells how far it is in
 // lines of "0 to 1, a tab, what". What was done is kept if it is stopped.
@@ -429,6 +470,9 @@ const std::vector<Setting> kSettings = {
     {"BATTLESTART", "BATTLE START label", "Its size over the button.", {{"70", "Small"}, {"100", "As on the Wii"}}, 3},
     {"LANGUAGE", "Game language", "The language of the game's texts, menus and their pictures: all six are on the disc. The voices stay as they are (Japanese voices are a choice of their own), and so does this program.", {{"en", "English"}, {"fr", "Français"}, {"es", "Español"}, {"de", "Deutsch"}, {"it", "Italiano"}, {"ja", "Japanese"}}, 3},
     {"HINTS", "Spoken battle hints", "Some hints are said over and over until you act on them. Once per battle: after the first time, that hint stays quiet until the next battle.", {{"repeat", "Repeated, as on the Wii"}, {"once", "Once per battle"}}, 3},
+    // (on the RetroAchievements page, not the settings' pages)
+    {"ACHIEVEMENTS", "Achievements", "", {{"1", "On"}, {"0", "Off"}}, -1},
+    {"RA_MESSAGES", "Unlock messages", "", {{"1", "On"}, {"0", "Off"}}, -1},
     {"STRAP", "Wrist strap screen", "The Wii's reminder before the title.", {{"0", "Off"}, {"1", "On"}}, 3},
     {"LOADING", "Loading notice", "The notice while the game changes scenes.", {{"0", "Off"}, {"1", "On"}}, 3},
 
@@ -737,6 +781,19 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
         }
         if (!is("CHEAT_EXP", "1")) on += (on.empty() ? "exp=" : ",exp=") + s.get("CHEAT_EXP");
         if (!on.empty()) set("TLS_CHEATS", on);
+    }
+    {                                                // RetroAchievements (retro.h): casual mode, the game signs in with the token
+        RetroAccount ra;
+        ra.load();
+        const std::string hash = disc_hash();
+        // (not where the game's own frame counts are changed: its achievements count frames as the Wii has them)
+        if (ra.signed_in() && !hash.empty() && is("ACHIEVEMENTS", "1") && !is("FPS", "native") && !is("SLOWMO", "1")) {
+            set("TLS_RA_USER", ra.user);
+            set("TLS_RA_TOKEN", ra.token);
+            set("TLS_RA_HASH", hash);
+            if (is("RA_MESSAGES", "0")) set("TLS_RA_MESSAGES", "0");
+            if (const char* h = SDL_getenv("SETUP_RA_HOST"); h && *h) set("TLS_RA_HOST", h);
+        }
     }
     if (is("UNDUB", "1") && undub_ready()) set("WIIKIT_OVERLAY", "undub");
     if (!is("HDTEX", "0") && hd_ready()) set("WIIKIT_HDTEX", "hdtextures");
