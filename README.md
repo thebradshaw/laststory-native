@@ -8,6 +8,7 @@
   <a href="https://github.com/thebradshaw/laststory-native/releases/download/v1.2/TheLastStory-1.2-linux-x64-experimental.tar.gz"><img alt="Download for Linux and Steam Deck (experimental)" src="https://img.shields.io/badge/Download-Linux%20%26%20Steam%20Deck%20(experimental)-555555?style=for-the-badge&logo=linux&logoColor=white" height="44"></a>
 </p>
 <p align="center"><a href="https://github.com/thebradshaw/laststory-native/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/thebradshaw/laststory-native?label=latest%20release&style=flat-square"></a></p>
+<p align="center"><a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a></p>
 
 <p align="center"><img alt="The title screen: a purple night sky with shooting stars" src="docs/screenshots/title-night-sky.jpg" width="820"></p>
 
