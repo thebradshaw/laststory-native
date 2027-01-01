@@ -10,6 +10,22 @@
 #include <vector>
 struct SDL_Process;
 
+// ---- folders. Without set_folders' argument all is beside the launcher. With one, all that is written goes there (and
+// the process works there), while the download's own files stay where they are.
+bool set_folders(const std::string& data);
+bool has_own_folder();
+std::filesystem::path shipped(const char* name);     // a file of the download
+bool bring_libraries();
+void bring_effects(const std::filesystem::path& to);
+std::string with_log_names(std::string what);        // a message, with the logs' names in such a folder
+std::string kit_version();
+bool room_to_set_up();                               // for the unpacked disc and the build together
+
+// ---- without a window (headless.cpp)
+extern bool headless;
+int prepare(const std::string& game, const std::string& undub, const std::string& textures);
+int play();
+
 // ---- the programs it starts
 bool has_ended(SDL_Process* p, int& code);           // and with which exit code
 void forget(SDL_Process* p);                         // it may go on

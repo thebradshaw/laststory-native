@@ -334,7 +334,7 @@ int next_sel;
 void turn(Screen s, int at = 0) { if (turning <= 0) { next = s; next_sel = at; turning = 1; } }
 void turn_tab(int to) { if (to == tab_next) return; tab_next = to; if (tab_turning <= 0) tab_turning = std::max(0.01f, 1 + tab_turning); }    // from as far as the page had come
 float ease(float t) { return t * t * (3 - 2 * t); }
-void say(const std::string& title, const std::string& what, Screen then) { message_title = title; message = what; after = then; turn(Message); }
+void say(const std::string& title, const std::string& what, Screen then) { message_title = title; message = with_log_names(what); after = then; turn(Message); }
 
 // Files come from a dialog (answered on any thread), or are dropped on the window.
 std::mutex picked_lock;
@@ -355,7 +355,8 @@ void open_page() {
 void fetch() {
     page_opened = false;
     watch = std::make_unique<Watch>();
-    watch_downloads(*watch);
+    if (has_own_folder()) watch->looked = true;      // (RecompLauncher: the Downloads folder is not looked into)
+    else watch_downloads(*watch);
     turn(Fetch);
 }
 std::string found_pack(bool& before) {
@@ -725,7 +726,7 @@ void draw_page() {
         }
         if (screen == Pack) {
             static const char* const names[] = {"Get the UHD pack", "Choose a folder"};
-            static const char* const notes[] = {"Opens its page on the Dolphin forum. SETUP does the rest once you have downloaded it.", "A pack made for Dolphin that you have already, or drop it on this window"};
+            const char* const notes[] = {has_own_folder() ? "Opens its page on the Dolphin forum. Then choose the file you downloaded." : "Opens its page on the Dolphin forum. SETUP does the rest once you have downloaded it.", "A pack made for Dolphin that you have already, or drop it on this window"};
             for (int i = 0; i < 2; ++i) {
                 const float y = 462 + 74 * (float)i;
                 const bool on = i == sel;
@@ -747,8 +748,9 @@ void draw_page() {
         } else {
             paragraph(20, watch && watch->png ? "That download has PNG pictures. The port needs the DDS version: please take that one."
                                               : "Download the pack in your browser, the DDS version, and leave SETUP open.", 640, 452, 640, 29, kInk);
-            paragraph(15, "Once it is in your Downloads folder, SETUP unpacks it into its own folder and switches it on. If you save it elsewhere, choose the file here or drop it on this window.", 640, 526, 640, 22, kGrey);
-            write(Sans, 15, coming ? "Downloading: " + size_text(coming) + " so far" : watch && watch->stuck ? "A file has arrived that can't be read yet. Is it complete, with all its parts?" : "Waiting for the download", 640, 612, kInk, Mid, 0.65f + 0.35f * (float)std::sin(now * 2.2));
+            paragraph(15, has_own_folder() ? "Then choose the file here, or drop it on this window. SETUP unpacks it into its own folder and switches it on."
+                                           : "Once it is in your Downloads folder, SETUP unpacks it into its own folder and switches it on. If you save it elsewhere, choose the file here or drop it on this window.", 640, 526, 640, 22, kGrey);
+            if (!has_own_folder()) write(Sans, 15, coming ? "Downloading: " + size_text(coming) + " so far" : watch && watch->stuck ? "A file has arrived that can't be read yet. Is it complete, with all its parts?" : "Waiting for the download", 640, 612, kInk, Mid, 0.65f + 0.35f * (float)std::sin(now * 2.2));
         }
         button("A", "Enter", !f.empty() && before ? "Add it" : "Choose file", hx, hy, Yes);
         button("X", "R", "Open the page", hx, hy, Reset);
@@ -1049,13 +1051,30 @@ void run_script() {
     else if (k.starts_with("drop")) { e.type = SDL_EVENT_DROP_FILE; e.drop.data = k.c_str() + 4; event(e); }
     else if (const SDL_Keycode c = SDL_GetKeyFromName(k.c_str())) { e.type = SDL_EVENT_KEY_DOWN; e.key.key = c; event(e); }
 }
+std::string absolute_path(const std::string& p) {
+    std::error_code e;
+    const auto a = std::filesystem::absolute(std::filesystem::path((const char8_t*)p.c_str()), e).u8string();
+    return {a.begin(), a.end()};
+}
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (const char* base = SDL_GetBasePath()) {      // its own folder, wherever it is started from
-        std::error_code e;
-        std::filesystem::current_path(std::filesystem::path((const char8_t*)base), e);
+    // --data FOLDER (or RECOMPLAUNCHER_DATA): where all that is written goes. --prepare and --play: without this window
+    const char* given = SDL_getenv("RECOMPLAUNCHER_DATA");
+    std::string data = given ? given : "", mode, disc, undub, textures;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        for (auto [name, to] : {std::pair{"--data", &data}, {"--game", &disc}, {"--undub", &undub}, {"--textures", &textures}}) {
+            const std::string n = name;
+            if (a.starts_with(n + "=")) *to = a.substr(n.size() + 1);
+            else if (a == n && i + 1 < argc) *to = argv[++i];
+        }
+        if (a == "--prepare" || a == "--play") mode = a;
     }
+    for (std::string* f : {&disc, &undub, &textures}) if (!f->empty()) *f = absolute_path(*f);      // (the folder changes now)
+    if (!set_folders(data)) { SDL_Log("%s can't be used as the data folder", data.c_str()); return 1; }
+    if (mode == "--prepare") return prepare(disc, undub, textures);
+    if (mode == "--play") return play();
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
     SDL_SetAppMetadata("The Last Story SETUP", "1.2", "laststory-native");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SETUP", SDL_GetError(), nullptr); return 1; }
@@ -1069,7 +1088,7 @@ int main(int argc, char** argv) {
     }
     SDL_SetWindowMinimumSize(window, 640, 360);
 #ifndef _WIN32                                       // (Windows takes the program's own, from icon.rc)
-    if (SDL_Surface* icon = SDL_LoadBMP("bin/icon.bmp")) { SDL_SetWindowIcon(window, icon); SDL_DestroySurface(icon); }
+    if (SDL_Surface* icon = SDL_LoadBMP(shipped("bin/icon.bmp").string().c_str())) { SDL_SetWindowIcon(window, icon); SDL_DestroySurface(icon); }
 #endif
     if (!SDL_SetRenderVSync(ren, 1)) SDL_Log("no vsync: %s", SDL_GetError());
     stbtt_InitFont(&fonts[Serif], setup_serif, 0);
@@ -1080,7 +1099,7 @@ int main(int argc, char** argv) {
     start_music();
     read_script();
     SDL_ShowWindow(window);
-    if (argc > 1) { screen = Disc; take(argv[1]); }  // a disc image dropped on the program itself
+    if (argc > 1 && !std::string(argv[1]).starts_with("--")) { screen = Disc; take(argv[1]); }  // a disc image dropped on the program itself
 
     double last = 0;
     float white = 1, opening = 0;                    // it starts from white, then the empty page, then its words
