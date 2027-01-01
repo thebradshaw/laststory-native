@@ -1,4 +1,4 @@
-The Last Story - native PC port, version 1.3 test 5
+The Last Story - native PC port, version 1.3 test 6
 ============================================
 
 An unofficial port of the Wii game, for the USA disc (SLSEXJ) or the European
@@ -73,7 +73,7 @@ All of these are in SETUP, under Settings. They are kept in settings.txt:
 
   FPS=auto       auto: 120 on a screen set to 120 Hz or more, otherwise 60.
                  60: smooth motion at the game's original speed.
-                 120: EXPERIMENTAL. Needs a screen of 120 Hz or more and a
+                 120: twice as smooth. Needs a screen of 120 Hz or more and a
                  fast PC; it drops to 60 on a slower screen and for a while
                  where the PC can't keep up (log.txt says when).
                  30: as on the Wii.

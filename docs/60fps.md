@@ -740,7 +740,7 @@ with the title screen. Chris heard three: strings and no tune ("too much string 
 piano"), and the background alone, harp in front. Both programs recorded through a hand-over: the title music begins
 5.6 s before the picture here, so SETUP fades out and waits a second in silence before it starts the game.
 
-## Build 65: HD textures and 120 fps (experimental)
+## Build 65: HD textures and 120 fps
 
 **HD textures** (`HDTEX=1`, `WIIKIT_HDTEX=folder`; wiikit's hdtex.cpp). A pack in Dolphin's custom texture layout:
 `tex1_WxH[_m]_HASH_FORMAT.dds`, HASH the XXH64 of the texture's largest level as it lies in memory. Written for Matrix2525's
@@ -1044,3 +1044,11 @@ Both from Chris's snapshot of the ship.
 - **White window on an Intel card** (issue 42; OpenGL, version 1.2). The log shows the game running with only the title's background drawn. With OpenGL on
   an Intel driver under Windows, vertices, indices and matrices now go by glNamedBufferSubData, not by memory mapped for good (WIIKIT_PLAIN_BUFFERS=0/1).
   Same pictures here; not proven on such a card. 1.3 uses Vulkan there unless told otherwise.
+
+## 1.3 test 6: bloom without a grid
+
+A tester's pictures: with BLOOM=100 a window's bars stood repeated all over the wall and the beams round it. The glow is the picture at 80x56, drawn over
+itself a few of its pixels apart; at our size it held detail finer than those steps. The 80x56 pictures, and those of the rays of light (one channel,
+320x224 and 160x112), are now made at the Wii's own size, each pixel the mean of ours (efb_copy, `own_size`; WIIKIT_GLOW_OLD=1: as before). Seen in a
+bedroom of the tavern at three times the Wii's resolution: no grid, and round the window as bright as at the Wii's own (116 against 113 of 255; without
+bloom 84).
