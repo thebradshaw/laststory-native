@@ -42,4 +42,16 @@ For Windows add `-DCMAKE_CXX_FLAGS=-femulated-tls` (GCC's libstdc++ there keeps 
 Here, on lavapipe with validation on and silent: the town, the first dungeon, the status page, the title, a new game's
 opening, tutorial films, loading and saving, 60 and 120, upscaling, resizing, the exit menu, save states. 126 pictures (real
 and in-between frames) against OpenGL's: at most 0.002% of a picture's points differ by more than 8 of 255.
-Not checked: any real graphics card, so neither the gain nor any driver; HDR; real full screen.
+Not checked: HDR; cards other than the one below.
+
+## On the ROG Ally (Chris, 1.3 test 1)
+
+"Easily the best modification to the game so far." AMD driver 26.9.2, half an hour of play. The log:
+
+- The renderer took 14 ms of a game frame's 33 in the busy places with one in-between frame; a pass about 4.6 ms.
+- 120 was asked for, but 60 shown nearly all the time: the three in-between frames came to 27 to 29 ms, the limit was 27, and every
+  try ended after a second. The limit is 31 now, one late frame no longer ends it, and a try waits until it should fit.
+- The resolution went from 1080p to its least in the first minute, while one thread built the pipelines (some 250 ms each with this
+  driver) and the stand-in, a heavy program, drew. It came back only when the chip was done within 5 ms of the last command; 5 to
+  7 was usual. Up to 10 counts now where the chip's own time leaves room (for 120: for all three in-between frames).
+- Two to four threads build pipelines now, those waited for first.

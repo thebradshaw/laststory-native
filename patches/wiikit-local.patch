@@ -4009,7 +4009,7 @@ index 0000000..aa623be
 +// What to tell the player, and for how long still (seconds); empty: nothing.
 +std::string state_message(double& left);
 diff --git a/runtime/video.cpp b/runtime/video.cpp
-index 80d48fd..4385f76 100644
+index 80d48fd..4566b2e 100644
 --- a/runtime/video.cpp
 +++ b/runtime/video.cpp
 @@ -13,31 +13,66 @@
@@ -8070,7 +8070,7 @@ index 80d48fd..4385f76 100644
              xf_lo = std::min<uint32_t>(xf_lo, a);
              xf_hi = std::max<uint32_t>(xf_hi, a + n);
              break;
-@@ -739,34 +4137,753 @@ void exec(const std::vector<uint8_t>& data) {
+@@ -739,34 +4137,766 @@ void exec(const std::vector<uint8_t>& data) {
          case VC_DRAW: {
              uint8_t prim = rd<uint8_t>(p), fl = rd<uint8_t>(p);
              uint32_t pieces = rd<uint32_t>(p);
@@ -8243,6 +8243,7 @@ index 80d48fd..4385f76 100644
 +// Build 71: how long the graphics chip takes for a game frame (its in-between frame too), and how long after the
 +// last command it is done, by its own clock; read back frames later, so nothing waits for it. Chris's ROG Ally: the
 +// game and the renderer had time to spare, the chip did not at three times the Wii's resolution.
++int g_mids_last = 3;                                 // the in-between frames of the last game frame (at 120)
 +struct GpuLoad {
 +    struct Frame { GLuint begin = 0, end = 0; int64_t asked = 0; bool open = false; };
 +    Frame ring[8];
@@ -8287,7 +8288,7 @@ index 80d48fd..4385f76 100644
 +            static const double fake = [] { const char* e = std::getenv("WIIKIT_FAKE_GPU"); return e ? std::atof(e) : 0.0; }();
 +            static const long fake_from = [] { const char* e = std::getenv("WIIKIT_FAKE_FROM"); return e ? std::atol(e) : 0L; }();
 +            if (fake > 0 && (long)cnt.frames < fake_from) t = l = 6;
-+            else if (fake > 0) { t = fake * S * S / (S_most * S_most); l = std::max(0.0, t - 20); }
++            else if (fake > 0) { t = fake * S * S / (S_most * S_most); static const double fl = [] { const char* e = std::getenv("WIIKIT_FAKE_LAG"); return e ? std::atof(e) : 0.0; }(); l = std::max(fl, t - 20); }
 +            busy += (t - busy) * 0.1;
 +            lag += (l - lag) * 0.1;
 +            ++since;
@@ -8298,11 +8299,14 @@ index 80d48fd..4385f76 100644
 +            // (late with little to do: a stall of the driver, which fewer pixels would not shorten)
 +            over += (l > 14 && t > 10) || (l > 5 && t > 25);
 +            // up only where the time would still fit after it
-+            const double next = t * ((S + 0.25) * (S + 0.25)) / (S * S);
++            // (and, at 120, with the three in-between frames it may be showing only one of for now)
++            const double next = t * ((S + 0.25) * (S + 0.25)) / (S * S) * (opt.hfr && g_mids_last == 1 && g_fast_screen.load() ? 1.6 : 1.0);
 +            // A chip with little to do slows its own clock (a Radeon does), and its time then says nothing of what it
 +            // could: done early all the while, one step more is tried after three times as long, and kept if it holds
 +            // (as FaceShip does it, https://github.com/tangerineturtle1/Faceship, crates/render/src/fit.rs).
-+            if (l < 5 && t < 32) calm += next < 23 ? 3 : 1; else calm = std::max(0, calm - 15);
++            // (done up to 10 ms after the last command is no sign of trouble where its time leaves that much room: the Ally
++            // stayed at its least lines for half an hour over 5 to 7)
++            if (t < 32 && (l < 5 || (l < 10 && next < 23))) calm += next < 23 ? 3 : 1; else calm = std::max(0, calm - 15);
 +            if (seen < 12) continue;
 +            if (over >= 6) step = (busy > 32 || lag > 30) && since >= 600 ? -0.5f : -0.25f;   // (a step up that did not hold: only that one back)
 +            else if (calm >= wait * 3 && step == 0) step = 0.25f;
@@ -8547,19 +8551,28 @@ index 80d48fd..4385f76 100644
 +        while (!gpu.empty() && glClientWaitSync(gpu.front(), 0, 0) != GL_TIMEOUT_EXPIRED) { glDeleteSync(gpu.front()); gpu.pop_front(); }
 +        const bool late = gpu.size() >= 2 && S <= S_least;           // (else the resolution gives way first)
 +        while (gpu.size() > 4) { glDeleteSync(gpu.front()); gpu.pop_front(); }
-+        const bool fits = !behind && !late && real_ms_avg + 3 * mid_ms_avg < 27;
++        // (Chris's log of 1.3 test 1: a limit of 27 sent the Ally back to 60 every time, where the work took 20 to 24 of
++        // the game's 33 ms; and one frame come late was enough)
++        static double strikes = 0;
++        strikes = behind ? strikes + 1 : std::max(0.0, strikes - 1 / 45.0);
++        static constexpr double MOST = 31;
++        const bool fits = strikes < 2.5 && !late && real_ms_avg + 3 * mid_ms_avg < MOST;
 +        if (always) mids = 3;
++        else if (g_fast_screen.load() && g_mids_last == 1 && cnt.frames >= lean_until && lean_until && real_ms_avg + 3 * 1.35 * mid_ms_avg >= MOST)
++            lean_until = cnt.frames + 15;                        // (of three each takes about a third longer than one alone: no try that can't hold)
 +        else if (g_fast_screen.load() && cnt.frames >= lean_until) {
 +            if (fits) { mids = 3; if (++good > 900) back = 30; }
 +            else {
 +                lean_until = cnt.frames + (uint64_t)back;
 +                back = std::min(back * 2, 900);
 +                good = 0;
++                strikes = 0;
 +                if (g_vperf_on) rt_log("video: 120 fps: one in-between frame instead of three for a while (real frame %.1f ms, each in-between %.1f ms%s%s)",
 +                                       real_ms_avg, mid_ms_avg, late ? ", the graphics card is behind" : "", behind ? ", the renderer is behind" : "");
 +            }
 +        }
 +        gpu.push_back(glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0));
++        g_mids_last = mids;
 +    }
 +    bool cut = false;
 +    if (!behind && st_start_ok && !fr_prev.draws.empty() && !fr_cur.draws.empty()) {
@@ -8833,7 +8846,7 @@ index 80d48fd..4385f76 100644
  }
  
  // ---- presenting -----------------------------------------------------------------------------------
-@@ -862,6 +4979,7 @@ constexpr uint32_t kStick = 1u << 16;               // L up, down, left, right,
+@@ -862,6 +4992,7 @@ constexpr uint32_t kStick = 1u << 16;               // L up, down, left, right,
  std::vector<Binding> bindings;
  int keys_input = INPUT_MODE_AUTO;                        // the key file's Input
  bool face_by_label = false;                         // the key file's Face Buttons = Label
@@ -8841,7 +8854,7 @@ index 80d48fd..4385f76 100644
  float dead_zone = 0.15f;                            // the key file's Dead Zone: of the sticks' travel, radial
  
  const char* DEFAULT_KEYS =
-@@ -890,7 +5008,8 @@ const char* DEFAULT_KEYS =
+@@ -890,7 +5021,8 @@ const char* DEFAULT_KEYS =
      "# wiiboot --input says the same).\n"
      "# The pad: its triggers are ZL and ZR, its shoulders L and R, Start +, Back -, its guide button Home.\n"
      "# Face Buttons = Position: the right one is A, the bottom one B, the top one X, the left one Y (the\n"
@@ -8851,7 +8864,7 @@ index 80d48fd..4385f76 100644
      "# Dead Zone: how far the pad's sticks move before they count, of their travel.\n"
      "Input        = Auto\n"
      "Face Buttons = Position\n"
-@@ -978,9 +5097,10 @@ bool parse_keys(const std::string& text, const std::string& path, bool remote, b
+@@ -978,9 +5110,10 @@ bool parse_keys(const std::string& text, const std::string& path, bool remote, b
                  continue;
              }
              if (SDL_strcasecmp(lhs.c_str(), "Face Buttons") == 0) {
@@ -8865,7 +8878,7 @@ index 80d48fd..4385f76 100644
                  continue;
              }
              if (SDL_strcasecmp(lhs.c_str(), "Dead Zone") == 0) {
-@@ -1089,24 +5209,65 @@ void stick(SDL_Gamepad* g, SDL_GamepadAxis ax, SDL_GamepadAxis ay, float& x, flo
+@@ -1089,24 +5222,65 @@ void stick(SDL_Gamepad* g, SDL_GamepadAxis ax, SDL_GamepadAxis ay, float& x, flo
      y *= k;
  }
  
@@ -8933,7 +8946,7 @@ index 80d48fd..4385f76 100644
          if (face_by_label) switch (SDL_GetGamepadButtonLabel(g, f.b)) {
              case SDL_GAMEPAD_BUTTON_LABEL_A: case SDL_GAMEPAD_BUTTON_LABEL_CROSS: bit = CL_A; break;
              case SDL_GAMEPAD_BUTTON_LABEL_B: case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE: bit = CL_B; break;
-@@ -1118,10 +5279,15 @@ ClassicState classic_from_pad(SDL_Gamepad* g) {
+@@ -1118,10 +5292,15 @@ ClassicState classic_from_pad(SDL_Gamepad* g) {
      }
      // the triggers are ZL and ZR (the Classic Controller Pro's place for
      // them); L and R, digital on the Pro, report their analog value full
@@ -8951,7 +8964,7 @@ index 80d48fd..4385f76 100644
      stick(g, SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, s.lx, s.ly);
      stick(g, SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY, s.rx, s.ry);
      return s;
-@@ -1156,6 +5322,68 @@ void update_rumble() {
+@@ -1156,6 +5335,68 @@ void update_rumble() {
      }
  }
  
@@ -9020,7 +9033,7 @@ index 80d48fd..4385f76 100644
  void update_pad() {
      const bool* ks = SDL_GetKeyboardState(nullptr);
      PadState p;
-@@ -1220,16 +5448,40 @@ void update_pad() {
+@@ -1220,16 +5461,40 @@ void update_pad() {
          hidden = p.pointer;
          if (hidden) SDL_HideCursor(); else SDL_ShowCursor();
      }
@@ -9065,7 +9078,7 @@ index 80d48fd..4385f76 100644
          for (const char* q = script; *q;) {
              char* e;
              double at = std::strtod(q, &e);
-@@ -1239,8 +5491,26 @@ void update_pad() {
+@@ -1239,8 +5504,26 @@ void update_pad() {
                  float x = std::strtof(q + 1, &e), y = std::strtof(e + 1, &e);
                  if (t >= at) { sx = x; sy = y; spointer = true; }
                  q = e;
@@ -9092,7 +9105,7 @@ index 80d48fd..4385f76 100644
                      static const char names[] = "AB12+-HUDLR";
                      static const uint32_t bits[] = {0x0800, 0x0400, 0x0200, 0x0100, 0x0010, 0x1000,
                                                      0x8000, 0x0008, 0x0004, 0x0001, 0x0002};
-@@ -1251,6 +5521,7 @@ void update_pad() {
+@@ -1251,6 +5534,7 @@ void update_pad() {
              }
              while (*q == ' ') ++q;
          }
@@ -9100,7 +9113,7 @@ index 80d48fd..4385f76 100644
          if (spointer && !p.pointer) { p.x = sx; p.y = sy; p.pointer = true; }
      }
      p.buttons |= scripted;
-@@ -1265,6 +5536,7 @@ void update_pad() {
+@@ -1265,6 +5549,7 @@ void update_pad() {
                                                    {0x0008, CL_UP}, {0x0004, CL_DOWN}, {0x0001, CL_LEFT}, {0x0002, CL_RIGHT}};
          for (auto& m : from_remote)
              if (scripted & m[0]) cl |= m[1];
@@ -9108,7 +9121,7 @@ index 80d48fd..4385f76 100644
          ClassicState& k = c[0];
          k.connected = true;
          k.buttons = cl & 0xFFFF;
-@@ -1275,47 +5547,611 @@ void update_pad() {
+@@ -1275,47 +5560,611 @@ void update_pad() {
          k.ry = dir(4) - dir(5);
          if (k.lx && k.ly) { k.lx *= 0.7071f; k.ly *= 0.7071f; }
          if (k.rx && k.ry) { k.rx *= 0.7071f; k.ry *= 0.7071f; }
@@ -9729,7 +9742,7 @@ index 80d48fd..4385f76 100644
  }
  
  void setup() {
-@@ -1325,9 +6161,9 @@ void setup() {
+@@ -1325,9 +6174,9 @@ void setup() {
      glPixelStorei(GL_PACK_ALIGNMENT, 1);
  
      glCreateTextures(GL_TEXTURE_2D, 1, &efb_col);
@@ -9741,7 +9754,7 @@ index 80d48fd..4385f76 100644
      for (GLuint t : {efb_col, efb_dep}) {
          glTextureParameteri(t, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
          glTextureParameteri(t, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-@@ -1337,6 +6173,23 @@ void setup() {
+@@ -1337,6 +6186,23 @@ void setup() {
      glNamedFramebufferTexture(efb_fbo, GL_DEPTH_ATTACHMENT, efb_dep, 0);
      if (glCheckNamedFramebufferStatus(efb_fbo, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
          rt_die("video: the EFB framebuffer is incomplete");
@@ -9765,7 +9778,7 @@ index 80d48fd..4385f76 100644
      glCreateFramebuffers(1, &copy_fbo);
      glBindFramebuffer(GL_FRAMEBUFFER, efb_fbo);
      glClearColor(0, 0, 0, 1);
-@@ -1345,18 +6198,24 @@ void setup() {
+@@ -1345,18 +6211,24 @@ void setup() {
  
      glCreateBuffers(1, &vbo);
      const GLbitfield map = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
@@ -9793,7 +9806,7 @@ index 80d48fd..4385f76 100644
      struct A { GLuint loc; int n; GLenum type; bool norm, integer; size_t off; };
      const A attrs[] = {{0, 3, GL_FLOAT, false, false, offsetof(GVtx, pos)},
                         {1, 3, GL_FLOAT, false, false, offsetof(GVtx, nrm)},
-@@ -1379,25 +6238,47 @@ void setup() {
+@@ -1379,25 +6251,47 @@ void setup() {
      }
      glBindVertexArray(vao);
  
@@ -9849,7 +9862,7 @@ index 80d48fd..4385f76 100644
  
  VideoPerf g_vperf;
  bool g_vperf_on = std::getenv("WIIKIT_PERF") != nullptr;
-@@ -1412,7 +6293,7 @@ bool video_submit(std::vector<uint8_t>& rec, int frames, int wait_ms) {
+@@ -1412,7 +6306,7 @@ bool video_submit(std::vector<uint8_t>& rec, int frames, int wait_ms) {
      bool ok = true;
      if (wait_ms < 0) q_space.wait(lk, room);
      else ok = q_space.wait_for(lk, std::chrono::milliseconds(wait_ms), room);
@@ -9858,7 +9871,7 @@ index 80d48fd..4385f76 100644
      if (!ok) return false;
      q.push_back(Chunk{std::move(rec), frames});
      q_frames += frames;
-@@ -1454,15 +6335,19 @@ bool video_efb_read(std::vector<uint32_t>& argb, std::vector<uint32_t>& z) {
+@@ -1454,15 +6348,19 @@ bool video_efb_read(std::vector<uint32_t>& argb, std::vector<uint32_t>& z) {
  }
  
  bool video_copy_read(uint32_t addr, int w, int h, std::vector<uint8_t>& rgba) {
@@ -9882,7 +9895,7 @@ index 80d48fd..4385f76 100644
      }
      if (wake) SDL_SignalSemaphore(wake);
      while (!rb_ready) {                              // taking interrupts meanwhile, as video_efb_read
-@@ -1482,6 +6367,7 @@ std::atomic<bool> want_relative{false};
+@@ -1482,6 +6380,7 @@ std::atomic<bool> want_relative{false};
  std::mutex motion_mx;
  float motion_x = 0, motion_y = 0;
  void video_set_relative_mouse(bool on) { want_relative = on; }
@@ -9890,7 +9903,7 @@ index 80d48fd..4385f76 100644
  void video_take_mouse_motion(float& dx, float& dy) {
      std::lock_guard<std::mutex> lk(motion_mx);
      dx = motion_x; dy = motion_y;
-@@ -1504,29 +6390,162 @@ void video_retrace() {
+@@ -1504,29 +6403,162 @@ void video_retrace() {
      if (wake) SDL_SignalSemaphore(wake);
  }
  
@@ -10063,7 +10076,7 @@ index 80d48fd..4385f76 100644
      if (debug) {
          glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
          glDebugMessageCallback(gl_debug, nullptr);
-@@ -1540,21 +6559,60 @@ void video_run(const char* title) {
+@@ -1540,21 +6572,60 @@ void video_run(const char* title) {
          SDL_GetWindowSizeInPixels(win, &ww, &wh);
          float aspect = opt.widescreen ? 16.0f / 9 : 4.0f / 3;
          float sh = std::min((float)wh, (float)ww / aspect);
@@ -10127,7 +10140,7 @@ index 80d48fd..4385f76 100644
              if (e.type == SDL_EVENT_GAMEPAD_REMOVED) pad_removed(e.gdevice.which);
              // F11 or Alt+Enter: fullscreen and back
              if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat &&
-@@ -1562,13 +6620,48 @@ void video_run(const char* title) {
+@@ -1562,13 +6633,48 @@ void video_run(const char* title) {
                   ((e.key.scancode == SDL_SCANCODE_RETURN || e.key.scancode == SDL_SCANCODE_KP_ENTER) &&
                    (e.key.mod & SDL_KMOD_ALT))))
                  SDL_SetWindowFullscreen(win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN));
@@ -10180,7 +10193,7 @@ index 80d48fd..4385f76 100644
                  const SDL_MessageBoxButtonData buttons[] = {
                      {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Resume"},
                      {0, 1, "Quit"}};
-@@ -1579,20 +6672,43 @@ void video_run(const char* title) {
+@@ -1579,20 +6685,43 @@ void video_run(const char* title) {
                  if (SDL_ShowMessageBox(&box, &choice) && choice == 1) quit = true;
              }
          }
@@ -10225,7 +10238,7 @@ index 80d48fd..4385f76 100644
              if (rel != SDL_GetWindowRelativeMouseMode(win)) SDL_SetWindowRelativeMouseMode(win, rel);
              float dx = 0, dy = 0;
              SDL_GetRelativeMouseState(&dx, &dy);
-@@ -1604,21 +6720,75 @@ void video_run(const char* title) {
+@@ -1604,21 +6733,75 @@ void video_run(const char* title) {
          if (now - t_title >= std::chrono::seconds(1)) {
              double s = std::chrono::duration<double>(now - t_title).count();
              char buf[256];
@@ -10308,7 +10321,7 @@ index 80d48fd..4385f76 100644
              Chunk c;
              {
                  std::lock_guard<std::mutex> lk(qmx);
-@@ -1626,28 +6796,83 @@ void video_run(const char* title) {
+@@ -1626,28 +6809,83 @@ void video_run(const char* title) {
                  c = std::move(q.front());
                  q.pop_front();
              }
@@ -10527,10 +10540,10 @@ index ecfb499..3774391 100644
  void video_run(const char* title);
 diff --git a/runtime/vkgl.cpp b/runtime/vkgl.cpp
 new file mode 100644
-index 0000000..04f2e53
+index 0000000..86a7f68
 --- /dev/null
 +++ b/runtime/vkgl.cpp
-@@ -0,0 +1,2092 @@
+@@ -0,0 +1,2120 @@
 +// wiikit runtime — the renderer's OpenGL calls put to the graphics card through Vulkan 1.3 (gfx.h).
 +//
 +// Only what video.cpp uses of OpenGL is here (gl.h lists it), and only the way it uses it: named objects, persistently
@@ -11402,7 +11415,10 @@ index 0000000..04f2e53
 +std::condition_variable job_cv;
 +std::deque<PipeJob> jobs;
 +std::set<std::pair<Program*, std::array<uint8_t, 16>>> jobs_out;
++uint64_t warmed = 0;
++Clock::time_point warm_from;
 +void pipe_worker() {
++    SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);
 +    for (;;) {
 +        PipeJob j;
 +        {
@@ -11416,6 +11432,10 @@ index 0000000..04f2e53
 +        std::memcpy(a.data(), &j.k, 16);
 +        std::lock_guard<std::mutex> lk(job_mx);
 +        jobs_out.erase({j.p, a});
++        if (static bool told = false; jobs_out.empty() && !told && warmed > 100) {
++            told = true;
++            rt_log("video: Vulkan: %llu pipelines asked for ahead, ready after %.1f s", (unsigned long long)warmed, std::chrono::duration<double>(Clock::now() - warm_from).count());
++        }
 +    }
 +}
 +
@@ -12533,6 +12553,26 @@ index 0000000..04f2e53
 +    if (n && vkGetPipelineCacheData(dev, pcache, &n, d.data()) == VK_SUCCESS)
 +        put(cache_dir + "/vulkan-pipelines.bin", [&](FILE* f) { return std::fwrite(d.data(), 1, n, f) == n; });
 +}
++// (the first start on a PC has some two thousand to build: on the Ally one thread took a minute, the stand-in drawing meanwhile)
++void pipe_thread() {
++    static const bool on = [] {
++        const unsigned cores = std::thread::hardware_concurrency();
++        for (unsigned i = 0; i < (cores >= 12 ? 4u : cores >= 8 ? 3u : cores >= 4 ? 2u : 1u); ++i) std::thread(pipe_worker).detach();
++        return true;
++    }();
++    (void)on;
++}
++void ask_ahead(Program* p, const PipeKey& k) {
++    { std::lock_guard<std::mutex> lk(p->mx); for (auto& [pk, v] : p->pipes) if (pk == k) return; }
++    std::array<uint8_t, 16> a;
++    std::memcpy(a.data(), &k, 16);
++    std::lock_guard<std::mutex> lk(job_mx);
++    if (!jobs_out.insert({p, a}).second) return;
++    if (!warmed++) warm_from = Clock::now();
++    jobs.push_back({p, k});
++    pipe_thread();
++    job_cv.notify_one();
++}
 +void vkgl_warm(unsigned prog) {
 +    Program* p = programs.get(prog);
 +    if (!dev || !p || !p->ok) return;
@@ -12540,10 +12580,9 @@ index 0000000..04f2e53
 +    { std::lock_guard<std::mutex> lk(known_mx); if (auto f = known.find(p->hash); f != known.end()) l = f->second; }
 +    for (const PipeKey& k : l) {
 +        { std::lock_guard<std::mutex> lk(vao_mx); if (k.vao >= vao_layouts.size()) continue; }
-+        pipe_for(*p, k, false);
++        ask_ahead(p, k);
 +    }
 +}
-+void pipe_thread() { static const bool on = (std::thread(pipe_worker).detach(), true); (void)on; }
 +// Can the program be drawn with now, in the state set? If not its pipeline is asked for from the thread for it, and the
 +// renderer draws with its stand-in: unless that would have to be built too, or lines and points are drawn (few).
 +bool vkgl_ready(unsigned prog, unsigned standin, unsigned topo) {
@@ -12565,16 +12604,18 @@ index 0000000..04f2e53
 +    {
 +        std::lock_guard<std::mutex> lk(job_mx);
 +        if (!has(*q)) {                                              // built here this once; the stand-in's for the next time
-+            if (jobs_out.insert({q, a}).second) jobs.push_back({q, k});
++            if (jobs_out.insert({q, a}).second) jobs.push_front({q, k});
 +            pipe_thread();
 +            job_cv.notify_one();
 +            return true;
 +        }
 +        if (jobs_out.insert({p, a}).second) {
-+            jobs.push_back({p, k});
++            jobs.push_front({p, k});
 +            pipe_thread();
 +            job_cv.notify_one();
-+        }
++        } else if (static std::set<std::pair<Program*, std::array<uint8_t, 16>>> moved; moved.insert({p, a}).second)
++            for (auto it = jobs.begin(); it != jobs.end(); ++it)     // (asked for ahead, and waited for now: to the front, once)
++                if (it->p == p && it->k == k) { jobs.erase(it); jobs.push_front({p, k}); break; }
 +    }
 +    note_state(*p, k);
 +    return false;
