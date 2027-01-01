@@ -4,6 +4,7 @@
 // All that is drawn here is drawn by this program: it holds no pictures of the game's.
 #include "work.h"
 #include "retro.h"
+#include "../tools/achievement_list.h"
 #include "rc_api_request.h"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -314,7 +315,7 @@ void button(const char* pad, const char* key, const std::string& what, float& x,
     x -= 34;
 }
 
-enum Screen { Title, Menu, Disc, Working, Options, Undub, Pack, Fetch, Message, Leaving, Playing, Retro };
+enum Screen { Title, Menu, Disc, Working, Options, Undub, Pack, Fetch, Message, Leaving, Playing, Retro, Achieve };
 Screen screen = Title, next = Title;
 float turning = 0;                                   // above 0: the old page fades; below: the new one comes
 int sel = 0, tab = 0, tab_next = 0;
@@ -358,6 +359,12 @@ void retro_look_up() {
     if (!retro_hash.empty() && retro_doing == Nothing) { retro_doing = LookingUp; retro_ask.look_up(retro_hash); }
 }
 int retro_menu_at();                                 // (its line in the menu)
+// ---- the port's own achievements (tools/achievement_list.h): what the game has written to achievements.txt
+AchievementsKept kept;
+int ach_top = 0;                                     // the first of the list's lines shown
+constexpr int kAchRows = 3, kAchShown = 6;           // the switches above the list; how many of its lines show
+void open_achievements() { kept.load(); ach_top = 0; turn(Achieve); }
+int unlocked_count() { int n = 0; for (const Achievement& a : kAchievements) n += kept.unlocked.count(a.id) ? 1 : 0; return n; }
 void open_retro() {
     account.load();
     retro_problem.clear();
@@ -556,14 +563,18 @@ std::vector<Item> menu() {
         m.push_back({"Unpack a disc again", "Replaces the unpacked game, not your saves", [] { turn(Disc); }});
     }
     {
-        std::string note = "Earn achievements as you play (casual mode)";
-        if (account.signed_in()) note = settings.get("ACHIEVEMENTS") == "1" ? "Signed in as " + account.user : "Signed in as " + account.user + ", switched off";
-        m.push_back({"RetroAchievements", note, open_retro});
+        static double kept_at = -10;                 // (the menu is drawn every frame: the file is read now and then)
+        if (now - kept_at > 2) { kept.load(); kept_at = now; }
+        const int n = unlocked_count();
+        std::string note = settings.get("ACHIEVEMENTS") != "1" ? std::string("Switched off")
+                         : n ? std::to_string(n) + " of " + std::to_string(kAchievementCount) + " unlocked"
+                             : std::string("Unlocked as you play, kept on this PC");
+        m.push_back({"Achievements", note, open_achievements});
     }
     m.push_back({"Quit", "", [] { quit = true; }});
     return m;
 }
-int retro_menu_at() { return (int)menu().size() - 2; }
+int retro_menu_at() { return (int)menu().size() - 2; }     // (the Achievements line)
 std::vector<const Setting*> rows() {
     std::vector<const Setting*> r;
     for (const Setting& s : kSettings) if (s.page == tab) r.push_back(&s);
@@ -730,7 +741,7 @@ void act(Act a) {
         } else {
             step(3);
             auto flip = [](const char* k) { settings.values[k] = settings.get(k) == "1" ? "0" : "1"; settings.save(); };
-            if ((a == Yes || a == Less || a == More) && sel == 0) flip("ACHIEVEMENTS");
+            if ((a == Yes || a == Less || a == More) && sel == 0) flip("RA");
             if ((a == Yes || a == Less || a == More) && sel == 1) flip("RA_MESSAGES");
             if (a == Yes && sel == 2) { account = {}; account.save(); retro_name.clear(); sel = 0; }
             if (a == Reset && !retro_hashing) {
@@ -738,8 +749,21 @@ void act(Act a) {
                 SDL_ShowOpenFileDialog(on_retro_disc, nullptr, window, discs, 2, nullptr, false);
             }
         }
+        if (back) turn(Achieve, 2);
+        break;
+    case Achieve: {
+        step(kAchRows + kAchievementCount);
+        auto flip = [](const char* k) { settings.values[k] = settings.get(k) == "1" ? "0" : "1"; settings.save(); };
+        if ((a == Yes || a == Less || a == More) && sel == 0) flip("ACHIEVEMENTS");
+        if ((a == Yes || a == Less || a == More) && sel == 1) flip("ACH_MESSAGES");
+        if (a == Yes && sel == 2) open_retro();
+        const int at = sel - kAchRows;               // (the list scrolls with the chosen line)
+        if (at < 0) ach_top = 0;
+        else if (at < ach_top) ach_top = at;
+        else if (at >= ach_top + kAchShown) ach_top = at - kAchShown + 1;
         if (back) turn(Menu, retro_menu_at());
         break;
+    }
     case Leaving: uncover = game && now - left_at > 3; break;
     default: break;
     }
@@ -948,7 +972,7 @@ void draw_page() {
             row(2, retro_doing == SigningIn ? "Signing in..." : "Sign in", "", false);
             status = "Sign in with your retroachievements.org account. Only a login token is kept, in retroachievements.txt beside this program: never your password.";
         } else {
-            row(0, "Achievements", settings.get("ACHIEVEMENTS") == "1" ? "On" : "Off", false);
+            row(0, "RetroAchievements", settings.get("RA") == "1" ? "On" : "Off", false);
             row(1, "Unlock messages", settings.get("RA_MESSAGES") == "1" ? "On" : "Off", false);
             row(2, "Sign out " + account.user, "", false);
             status = "Signed in as " + account.user + ". ";
@@ -964,6 +988,55 @@ void draw_page() {
         button("A", "Enter", in ? "Select" : sel < 2 ? "Next" : "Sign in", hx, hy, Yes);
         button("B", "Esc", "Back", hx, hy, No);
         if (in) button("X", "R", "Choose disc", hx, hy, Reset);
+        break;
+    }
+    case Achieve: {
+        heading("Achievements");
+        auto row = [&](int i, const std::string& name, const std::string& value) {
+            const float y = 196 + 44 * (float)i;
+            const bool on = i == sel;
+            if (on) { marker(262, y - 7); rule(250, 1030, y + 14, kGrey, 0.5f); }
+            write(Sans, 20, name, 290, y, on ? kInk : kGrey, Left);
+            write(Sans, 20, value, 830, y, on ? kInk : kGrey);
+            if (on && (value == "On" || value == "Off")) { write(Sans, 24, "<", 830 - 90, y + 1, kGrey); write(Sans, 24, ">", 830 + 90, y + 1, kGrey); }
+            spot(250, y - 30, 780, 44, i, Yes);
+        };
+        const bool ach_on = settings.get("ACHIEVEMENTS") == "1";
+        row(0, "Achievements", ach_on ? "On" : "Off");
+        row(1, "Messages in the game", settings.get("ACH_MESSAGES") == "1" ? "On" : "Off");
+        row(2, "RetroAchievements (optional)", account.signed_in() ? (settings.get("RA") == "1" ? "Signed in" : "Switched off") : "Not signed in");
+        const int n = unlocked_count();
+        write(Sans, 15, std::to_string(n) + " of " + std::to_string(kAchievementCount) + " unlocked on this PC", 640, 352, kGrey);
+        for (int k = 0; k < kAchShown && ach_top + k < kAchievementCount; ++k) {
+            const int i = ach_top + k;
+            const Achievement& a = kAchievements[i];
+            const float y = 392 + 38 * (float)k;
+            const bool on = kAchRows + i == sel;
+            auto it = kept.unlocked.find(a.id);
+            const bool got = it != kept.unlocked.end();
+            if (on) { marker(262, y - 6); rule(250, 1030, y + 12, kGrey, 0.5f); }
+            write(Sans, 18, a.name, 290, y, got ? kInk : kFaint, Left);
+            write(Sans, 15, a.how, 520, y, got ? kGrey : kFaint, Left);
+            std::string right = got ? it->second.substr(0, 10) : "";
+            if (!got && a.kind == AchKind::Count) {
+                auto c = kept.counts.find(a.counter);
+                const uint64_t have = c == kept.counts.end() ? 0 : c->second;
+                if (a.value > 1) right = std::to_string(std::min<uint64_t>(have, a.value)) + " / " + std::to_string(a.value);
+            }
+            if (!got && a.kind == AchKind::Hours) {
+                auto c = kept.counts.find("seconds");
+                const uint64_t h = c == kept.counts.end() ? 0 : c->second / 3600;
+                right = std::to_string(std::min<uint64_t>(h, a.value)) + " / " + std::to_string(a.value) + " h";
+            }
+            write(Sans, 15, right, 1020, y, got ? kGrey : kFaint, Right);
+            spot(250, y - 26, 780, 38, kAchRows + i, None);
+        }
+        if (ach_top > 0) write(Sans, 18, "^", 1040, 392, kFaint);
+        if (ach_top + kAchShown < kAchievementCount) write(Sans, 18, "v", 1040, 392 + 38 * (kAchShown - 1), kFaint);
+        paragraph(14, ach_on ? "Kept in achievements.txt beside this program: no account, nothing sent anywhere. Loading a later save counts the story you have already played. Nothing unlocks while a cheat is on."
+                             : "Switched off: the game leaves achievements.txt as it is.", 640, 632, 900, 20, kFaint);
+        button("A", "Enter", sel < kAchRows ? "Select" : "OK", hx, hy, Yes);
+        button("B", "Esc", "Back", hx, hy, No);
         break;
     }
     case Message:

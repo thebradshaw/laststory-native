@@ -33,6 +33,14 @@ struct Settings {
     void reset(int page);
 };
 
+// ---- achievements.txt: the port's own achievements, written by the game (tools/local_achievements.cpp)
+extern const char* const kAchievementsFile;
+struct AchievementsKept {
+    std::map<std::string, std::string> unlocked;    // id -> when
+    std::map<std::string, uint64_t> counts;         // counter -> count; "seconds": the time played
+    void load();
+};
+
 // ---- the disc image and the undub patch: long jobs on a thread of their own
 bool game_ready();                                   // the disc is unpacked
 bool program_ready();                                // and its program built, by this version of the kit

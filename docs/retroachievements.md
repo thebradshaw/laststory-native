@@ -22,10 +22,10 @@ these terms, which the port keeps:
 
 ## How it fits together
 
-- **The launcher** (`setup/retro.cpp`, the RetroAchievements line of the menu) signs in with the name and
+- **The launcher** (`setup/retro.cpp`, under the Achievements line of the menu) signs in with the name and
   password once and keeps the name and token in `retroachievements.txt` (apart from `settings.txt`, which players
-  send with bug reports). It asks RetroAchievements whether it knows the disc. Two switches: the achievements, and
-  their messages in the game.
+  send with bug reports). It asks RetroAchievements whether it knows the disc. Two switches: RetroAchievements (`RA`), and
+  their messages in the game (`RA_MESSAGES`). The port's own achievements (docs/achievements.md) work apart from these.
 - **The disc's hash** is made by `tools/rahash` (Rust, with nod: every format nodtool reads) when the launcher
   unpacks the disc, into `disc-hash.txt`. A disc unpacked by an older version is named on the same page (Choose
   disc), without unpacking it again.

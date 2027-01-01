@@ -55,7 +55,8 @@ Needs 64-bit Windows 10 or 11 and a graphics card with OpenGL 4.5. The programs 
 - **No wrist-strap screen or loading notices** (both can come back), and a smaller copyright line and BATTLE START label.
 - **HDR (Windows, experimental, off by default):** on an HDR screen, lamps, sun and glow shine brighter than white.
 - **Save states:** F5 keeps the game exactly where it is, F8 goes back to it, also after closing the game. For the controller, choose your own buttons in SETUP.
-- **RetroAchievements** (casual mode): sign in once in SETUP, and The Last Story's achievement set unlocks as you play. It needs a full .iso or .rvz of your disc: most .wbfs files leave out the part RetroAchievements recognises discs by. Details: `docs/retroachievements.md`.
+- **Achievements**: 37 of the port's own (the story, battles, headshots, steals, gold, time played), kept on your PC with no account, listed on SETUP's Achievements page. Details: `docs/achievements.md`.
+- **RetroAchievements** (optional, casual mode): sign in once on SETUP's Achievements page, and The Last Story's achievement set unlocks as you play. It needs a full .iso or .rvz of your disc: most .wbfs files leave out the part RetroAchievements recognises discs by. Details: `docs/retroachievements.md`.
 - **Battle hints once per battle**, if you like (off by default): some spoken hints repeat every few seconds until you act on them.
 - **Faster, smoother loading:** the disc is read beside the game instead of in its way.
 

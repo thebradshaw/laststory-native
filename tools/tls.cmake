@@ -1,7 +1,8 @@
 # The port's targets, included by the generated build with
 # -DWIIKIT_EXTRA=<this file>: the game's own layer linked into wiiboot.
 target_sources(wiiboot PRIVATE ${CMAKE_CURRENT_LIST_DIR}/tls.cpp ${CMAKE_CURRENT_LIST_DIR}/natives.cpp ${CMAKE_CURRENT_LIST_DIR}/icons.cpp ${CMAKE_CURRENT_LIST_DIR}/padfilm.cpp ${CMAKE_CURRENT_LIST_DIR}/notice.cpp ${CMAKE_CURRENT_LIST_DIR}/cheats.cpp ${CMAKE_CURRENT_LIST_DIR}/exitmenu.cpp
-  ${CMAKE_CURRENT_LIST_DIR}/achievements.cpp ${CMAKE_CURRENT_LIST_DIR}/http.cpp)
+  ${CMAKE_CURRENT_LIST_DIR}/achievements.cpp ${CMAKE_CURRENT_LIST_DIR}/local_achievements.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/http.cpp)
 enable_language(C)                  # (rcheevos is C; the generated project names C++ only)
 # RetroAchievements: rcheevos (MIT, the rcheevos submodule), its client and runtime; the disc's hash is made by the
 # launcher (tools/rahash), so rhash is left out but for its MD5

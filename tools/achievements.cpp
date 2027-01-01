@@ -55,12 +55,17 @@ std::string latin1(const char* s) {
     }
     return out;
 }
-void say(const std::string& text, double seconds = 4.5) {
-    rt_log("achievements: %s", text.c_str());
-    if (!messages) return;
+void sayer();
+void queue(const std::string& text, double seconds) {
+    static std::once_flag started;
+    std::call_once(started, [] { std::thread(sayer).detach(); });
     std::lock_guard<std::mutex> lk(said_mx);
     to_say.emplace_back(text, seconds);
     said_cv.notify_one();
+}
+void say(const std::string& text, double seconds = 4.5) {
+    rt_log("achievements: %s", text.c_str());
+    if (messages) queue(text, seconds);
 }
 void sayer() {
     for (;;) {
@@ -179,7 +184,6 @@ void achievements_start(const char* version) {
     rt_log("achievements: signing in as %s (%s)", user, user_agent.c_str());
     static std::string disc_hash = hash;
     last_frame = now_ms();
-    std::thread(sayer).detach();
     std::thread(idler).detach();
     rc_client_begin_login_with_token(client, user, token, logged_in, &disc_hash);
 }
@@ -198,6 +202,8 @@ void achievements_frame() {
         from = -1;
     }
 }
+
+void achievements_say(const std::string& text, double seconds) { queue(latin1(text.c_str()), seconds); }
 
 void achievements_state_loaded() {
     if (client) rc_client_reset(client);             // what the achievements were waiting for starts again
