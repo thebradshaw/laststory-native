@@ -2,6 +2,7 @@
 // look of that screen: pale and empty, thin black letters, a small grey PUSH with rings, dust in the air.
 // The game opens behind it; when its title screen is up (as pale and empty), this one dissolves into it.
 // All that is drawn here is drawn by this program: it holds no pictures of the game's.
+#include "soundtrack.h"
 #include "work.h"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -433,7 +434,7 @@ void start_music() {
 }
 void mix_music(float dt) {
     if (!music) return;
-    const bool leaving = screen == Leaving || screen == Playing || (turning > 0 && next == Leaving), on = music_on() && !leaving;
+    const bool leaving = screen == Leaving || screen == Playing || (turning > 0 && next == Leaving), on = music_on() && !leaving && !soundtrack::sounding();
     const float was = loud;
     static bool risen = false;                       // it comes in very slowly as SETUP opens, quickly when switched on again
     risen = risen || loud >= 1 || (was > 0 && !on);
@@ -487,7 +488,7 @@ std::vector<Item> menu() {
     if (ready()) m.push_back({"Play", "To the title screen", [] { left_at = 0; turn(Leaving); }});
     else if (game_ready()) m.push_back({"Build the game", "From your unpacked disc. A few minutes, once", start_build});
     else m.push_back({"Choose your disc", "The Last Story, USA or Europe", [] { turn(Disc); }});
-    m.push_back({"Settings", "Picture, effects, controls, cheats", [] { settings.load(); turn(Options); }});
+    m.push_back({"Settings", "Picture, effects, controls, cheats, soundtrack", [] { settings.load(); turn(Options); }});
     if (game_ready()) {
         m.push_back({"Japanese voices", undub_ready() ? (settings.get("UNDUB") == "1" ? "Ready, switched on" : "Ready, switched off") : "Needs the undub patch",
                      [] { if (undub_ready()) { settings.values["UNDUB"] = settings.get("UNDUB") == "1" ? "0" : "1"; settings.save(); } else turn(Undub); }});
@@ -502,6 +503,20 @@ std::vector<const Setting*> rows() {
     std::vector<const Setting*> r;
     for (const Setting& s : kSettings) if (s.page == tab) r.push_back(&s);
     return r;
+}
+// The Soundtrack page: the last of the settings' pages, with the disc's music in place of settings.
+int soundtrack_tab() { return (int)kPages.size() - 1; }
+float track_top = 0;                                 // the first line showing, as it scrolls
+void play_or_pause() {
+    const auto& t = soundtrack::tracks();
+    if (sel < 0 || sel >= (int)t.size()) return;
+    if (sel == soundtrack::playing()) soundtrack::pause(!soundtrack::paused());
+    else soundtrack::play(sel);
+}
+std::string clock_text(float seconds) {
+    const int s = std::max(0, (int)seconds);
+    const std::string ss = std::to_string(s % 60);
+    return std::to_string(s / 60) + ":" + (ss.size() < 2 ? "0" : "") + ss;
 }
 // What the screen SETUP is on is set to, and the most it can do at that size (0: it doesn't say)
 struct Rate { float now = 0, most = 0; bool fast() const { return now >= 115; } };      // (115: as the game has it)
@@ -636,12 +651,20 @@ void act(Act a) {
         break;
     case Options:
         if (tab_turning > 0 && a != Before && a != Next && !back) break;
+        if (tab == soundtrack_tab() && a != Before && a != Next && !back) {
+            step(std::max(1, (int)soundtrack::tracks().size()));
+            if (a == Yes) play_or_pause();
+            if (a == Less || a == More) soundtrack::seek(a == More ? 10.0f : -10.0f);
+            if (a == Reset) soundtrack::stop();
+            break;
+        }
         step((int)rows().size());
         if (a == Less) change(-1);
         if (a == More || a == Yes) change(1);
         if (a == Before || a == Next) turn_tab((tab_next + (a == Next ? 1 : (int)kPages.size() - 1)) % (int)kPages.size());
         if (a == Reset) settings.reset(tab);
         if (back) {
+            soundtrack::stop();
             if (!settings.save()) say("Not saved", "settings.txt could not be written. Is this folder read-only?", Menu);
             else turn(Menu, 1);
         }
@@ -674,6 +697,56 @@ void marker(float x, float y) {                      // the chosen line's small 
     const float t = (float)std::fmod(now / 1.8, 1.0);
     ring(x, y, 5 + 8 * t, 1.6f, kWhite, 0.95f * (1 - t));
     disc(x, y, 4.5f, kGrey, 1);
+}
+void bars(float x, float y, bool moving) {           // the piece playing: three small bars, going up and down
+    for (int i = 0; i < 3; ++i) {
+        const float h = moving ? 5 + 7 * (0.5f + 0.5f * (float)std::sin(now * (5.1 + 1.7 * i) + i * 2.1)) : 4;
+        stroke(x + 7.0f * (float)i, y, x + 7.0f * (float)i, y - h, 3, kInk, 0.8f);
+    }
+}
+void draw_soundtrack() {
+    const auto& t = soundtrack::tracks();
+    const float hy = 676;
+    float hx = 1216;
+    if (t.empty()) {
+        paragraph(20, game_ready() ? "No music was found in the unpacked game." : "The music comes from your own disc. Choose it in the menu first.", 640, 330, 720, 31, kInk);
+    } else {
+        constexpr int kRows = 7;
+        constexpr float y0 = 206, step = 50;
+        const float top = std::clamp((float)sel - 3, 0.0f, std::max(0.0f, (float)t.size() - kRows));
+        track_top += (top - track_top) * std::min(1.0f, 0.2f);
+        if (std::fabs(top - track_top) < 0.002f) track_top = top;
+        const int first = std::max(0, (int)std::floor(track_top) - 1), last = std::min((int)t.size() - 1, (int)std::ceil(track_top) + kRows);
+        for (int i = first; i <= last; ++i) {
+            const float k = (float)i - track_top, y = y0 + step * k;
+            const float edge = std::clamp(std::min(k + 0.6f, (float)kRows - 0.4f - k), 0.0f, 1.0f);    // fading in and out at the ends
+            if (edge <= 0) continue;
+            const bool on = i == sel, is = i == soundtrack::playing();
+            if (on) { marker(262, y - 7); rule(250, 1030, y + 18, kGrey, 0.5f * edge); }
+            write(Sans, 21, t[(size_t)i].title, 290, y, on || is ? kInk : kGrey, Left, edge);
+            if (i == 0 || t[(size_t)i].group != t[(size_t)i - 1].group) write(Sans, 15, t[(size_t)i].group, 830, y, kFaint, Mid, edge);
+            write(Sans, 18, clock_text(t[(size_t)i].seconds), 1030, y, on ? kInk : kGrey, Right, edge);
+            if (is) bars(1052, y + 1, !soundtrack::paused());
+            if (edge > 0.5f) spot(250, y - step * 0.586f, 780, step, i, Yes);
+        }
+        const int p = soundtrack::playing();
+        if (p >= 0 && p < (int)t.size()) {
+            const float at = std::min(soundtrack::position(), t[(size_t)p].seconds), k = t[(size_t)p].seconds > 0 ? at / t[(size_t)p].seconds : 0;
+            write(Sans, 17, (soundtrack::paused() ? "Paused: " : "Playing: ") + t[(size_t)p].title, 640, 588, kInk);
+            rule(340, 940, 612, kGrey, 0.5f);
+            stroke(340, 612.5f, 340 + 600 * k, 612.5f, 2, kInk, 0.85f);
+            disc(340 + 600 * k, 612.5f, 4, kInk, 0.9f);
+            write(Sans, 14, clock_text(at), 326, 617, kGrey, Right);
+            write(Sans, 14, clock_text(t[(size_t)p].seconds), 954, 617, kGrey, Left);
+        } else {
+            paragraph(16, "The game's music, played from your own disc. Each piece goes round twice, as on an album, then the next one follows. Left and right skip ten seconds.", 640, 590, 860, 22, kGrey);
+        }
+    }
+    button("B", "Esc", "Save", hx, hy, No);
+    if (soundtrack::playing() >= 0) button("X", "R", "Stop", hx, hy, Reset);
+    if (!t.empty()) button("A", "Enter", sel == soundtrack::playing() ? (soundtrack::paused() ? "Resume" : "Pause") : "Play", hx, hy, Yes);
+    button("RB", "E", "Next page", hx, hy, Next);
+    button("LB", "Q", "Previous", hx, hy, Before);
 }
 void draw_page() {
     float hx = 1216;
@@ -785,16 +858,18 @@ void draw_page() {
         break;
     }
     case Options: {
-        const float each = 170, x0 = 640 - each * (float)(kPages.size() - 1) / 2;
+        const bool many = kPages.size() > 6;         // (seven: a little smaller, to stay apart)
+        const float each = many ? 160 : 170, x0 = 640 - each * (float)(kPages.size() - 1) / 2;
         for (size_t i = 0; i < kPages.size(); ++i) {
             const float x = x0 + each * (float)i;
             const bool on = (int)i == tab_next;
-            write(Serif, 32, kPages[i], x, 112, on ? kInk : kFaint);
-            if (on) rule(x - 80, x + 80, 126, kInk, 0.9f);
+            write(Serif, many ? 28 : 32, kPages[i], x, 112, on ? kInk : kFaint);
+            if (on) rule(x - 76, x + 76, 126, kInk, 0.9f);
             spot(x - each / 2, 76, each, 60, 100 + (int)i);
         }
         const float was = page;
         page *= ease(tab_turning > 0 ? tab_turning : 1 + tab_turning);
+        if (tab == soundtrack_tab()) { draw_soundtrack(); page = was; break; }
         const auto r = rows();
         const float y0 = 214, step = r.size() > 7 ? 348.0f / (float)(r.size() - 1) : 58;     // (more than 7 rows: closer together)
         static Rate rate;                            // (looked at once a second: the window can move, the rate be changed)
@@ -970,6 +1045,7 @@ void event(const SDL_Event& e) {
     case SDL_EVENT_GAMEPAD_ADDED: SDL_OpenGamepad(e.gdevice.which); break;
     case SDL_EVENT_MOUSE_MOTION: mouse(e.motion.x, e.motion.y, false); break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN: if (e.button.button == SDL_BUTTON_LEFT) mouse(e.button.x, e.button.y, true); break;
+    case SDL_EVENT_MOUSE_WHEEL: if (screen == Options && e.wheel.y != 0) act(e.wheel.y > 0 ? Up : Down); break;
     case SDL_EVENT_DROP_FILE: if (e.drop.data && turning <= 0) take(e.drop.data); break;
     case SDL_EVENT_KEY_DOWN:
         device = Keys;
@@ -1098,7 +1174,10 @@ int main(int argc, char** argv) {
         }
         if (turning > 0 && (turning -= dt / (next == Leaving ? 2.4f : 1.3f)) <= 0) { screen = next; sel = next_sel; turning = -1; opening = 1; spots.clear(); }
         else if (turning < 0) turning = std::min(0.0f, turning + dt / 0.9f);
-        if (tab_turning > 0 && (tab_turning -= dt / 0.9f) <= 0) { tab = tab_next; sel = 0; tab_turning = -1; }
+        if (tab_turning > 0 && (tab_turning -= dt / 0.9f) <= 0) {
+            tab = tab_next; sel = 0; tab_turning = -1;
+            if (tab == soundtrack_tab()) { soundtrack::look(); sel = std::max(0, soundtrack::playing()); track_top = std::clamp((float)sel - 3, 0.0f, std::max(0.0f, (float)soundtrack::tracks().size() - 7)); }
+        }
         else if (tab_turning < 0) tab_turning = std::min(0.0f, tab_turning + dt / 0.7f);
         opening = std::min(1.0f, opening + dt / 3.2f);                                // the first third of it empty
         page = ease(turning > 0 ? turning : 1 + turning) * ease(std::clamp(opening * 1.5f - 0.5f, 0.0f, 1.0f));
@@ -1130,6 +1209,11 @@ int main(int argc, char** argv) {
             else if (f.empty() && !page_opened) open_page();
         }
         if (watch && screen != Fetch && screen != Pack) watch.reset();
+        {                                            // the chosen line follows the music on to the next piece
+            const int p = soundtrack::playing();
+            soundtrack::tick(dt);
+            if (p >= 0 && soundtrack::playing() == p + 1 && sel == p && screen == Options && tab == soundtrack_tab()) sel = p + 1;
+        }
         mix_music(gone);
         if (screen == Playing) { leave(); SDL_Delay(100); continue; }
         measure();

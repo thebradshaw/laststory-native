@@ -14,6 +14,11 @@ It is a program of its own and holds nothing of the game's.
 - `music/`: `make-music.py` holds the piece (notes, instruments, hall) and writes it as a .wav, from a checkout of
   VSCO 2 CE (CC0). `setup.ogg` is that: `ffmpeg -i out.wav -c:a libvorbis -q:a 4 setup.ogg`. It goes round without a
   gap. `SETUP_MUSIC=0` in `settings.txt`, M, the pad's Y or the note in the corner silence it.
+- `soundtrack.cpp`: the Soundtrack page, the last of the settings' pages. It lists the game's music that it finds in
+  the unpacked disc (`game/files/sound/stream/BGM_*.brstm`, by the names in `kKnown`, in that order; the titles are the
+  port's own), decodes a piece whole on a thread (DSP-ADPCM, well under a second) and plays it on a sound stream of its
+  own: through its loop twice (short ones to about 90 s), fading out, then the next. SETUP's own music waits meanwhile.
+  Nothing of the game's is in the program.
 - `fonts/`: Cormorant SC and Jura (SIL Open Font License). `stb_truetype.h`: Sean Barrett, public domain.
 
 Build (SDL3 3.2 or later; a static SDL3 gives one file with nothing beside it):
