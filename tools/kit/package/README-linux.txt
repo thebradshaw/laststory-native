@@ -21,7 +21,7 @@ On a Steam Deck
    7 GB free; the internal drive loads faster than a card.
 2. Open the new folder and double-click The Last Story Launcher. If it asks,
    choose Execute. It opens on SETUP, where you choose your disc and settings.
-3. Choose your disc image (.wbfs, .iso or .rvz). It is checked and unpacked
+3. Choose your disc image (.wbfs, .iso, .rvz or .gcz). It is checked and unpacked
    into a "game" folder. Do it in Desktop Mode: Game Mode has no window to
    pick a file in.
 4. SETUP then builds the game from it, by itself. That takes some minutes, and

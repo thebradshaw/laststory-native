@@ -368,7 +368,7 @@ std::string found_pack(bool& before) {
 void pick() {
     static const SDL_DialogFileFilter packs[] = {{"Texture packs", "7z;zip;001;rar"}, {"All files", "*"}};
     if (screen == Fetch) { SDL_ShowOpenFileDialog(on_pick, nullptr, window, packs, 2, nullptr, false); return; }
-    static const SDL_DialogFileFilter discs[] = {{"Wii disc images", "wbfs;iso;rvz;wia;ciso"}, {"All files", "*"}};
+    static const SDL_DialogFileFilter discs[] = {{"Wii disc images", "wbfs;iso;rvz;gcz;wia;ciso"}, {"All files", "*"}};
     if (screen == Disc) SDL_ShowOpenFileDialog(on_pick, nullptr, window, discs, 2, nullptr, false);
     else SDL_ShowOpenFolderDialog(on_pick, nullptr, window, nullptr, false);
 }
@@ -765,7 +765,7 @@ void draw_page() {
         }
         paragraph(20, d ? "Choose the image of your own The Last Story disc, or drop it on this window."
                         : "Unpack the undub patch v1.2, then choose its folder, or drop it on this window.", 640, 452, 640, 29, kInk);
-        paragraph(15, d ? "USA or European version, as a .wbfs, .iso or .rvz file. It is unpacked once, into about 5 GB next to this program. Your file is not changed."
+        paragraph(15, d ? "USA or European version, as a .wbfs, .iso, .rvz or .gcz file. It is unpacked once, into about 5 GB next to this program. Your file is not changed."
                         : "The folder has \"PatchIt!\" and \"data\" in it. This takes about 2.5 GB. English stays one switch away.", 640, 526, 640, 22, kGrey);
         spot(400, 220, 480, 330, 0);
         button("A", "Enter", d ? "Choose file" : "Choose folder", hx, hy, Yes);

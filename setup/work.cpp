@@ -575,13 +575,14 @@ std::string disc_problem(const fs::path& image) {
     if (!f || !f.read((char*)h, sizeof h)) return "This file could not be read.";
     auto is = [&](const char* m, size_t n) { return !std::memcmp(h, m, n); };
     if (is("PK", 2) || is("7z\xBC\xAF", 4) || is("Rar!", 4)) return "This is a compressed archive. Unpack it first, then choose the disc image inside.";
+    if (is("\x01\xC0\x0B\xB1", 4)) return {};        // .gcz keeps the disc compressed from its first byte: unpack() checks it
     uint64_t at = 0;                                 // where the disc's own first bytes are
     if (is("WBFS", 4)) at = 1ull << (h[8] & 31);
     else if (is("RVZ\1", 4) || is("WIA\1", 4)) at = 0x58;
     else if (is("CISO", 4)) at = 0x8000;
     unsigned char d[0x20] = {};
     f.seekg((std::streamoff)at);
-    if (!f.read((char*)d, sizeof d) || std::memcmp(d + 0x18, "\x5D\x1C\x9E\xA3", 4)) return "This is not a Wii disc image. It should be a .wbfs, .iso or .rvz file.";
+    if (!f.read((char*)d, sizeof d) || std::memcmp(d + 0x18, "\x5D\x1C\x9E\xA3", 4)) return "This is not a Wii disc image. It should be a .wbfs, .iso, .rvz or .gcz file.";
     const std::string id((const char*)d, 6);
     if (id == "SLSEXJ" || id == "SLSP01") return {};
     if (id == "SLSJ01")
