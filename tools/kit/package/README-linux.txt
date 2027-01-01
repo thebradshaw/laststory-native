@@ -43,6 +43,9 @@ program menu, with its icon.
 Saves are in the "nand" folder. For a new version, copy "game" and "nand" over
 to its folder and choose Build the game there.
 
+Other programs, such as RecompLauncher, can do all this without the window:
+"--data=FOLDER" (where everything goes) with "--prepare --game=DISC" or "--play".
+
 Save states
 -----------
 A save state keeps the game exactly where it is, in a battle or anywhere else.

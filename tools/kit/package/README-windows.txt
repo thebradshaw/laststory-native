@@ -32,6 +32,9 @@ folder and choose Build the game again; it goes on where it was.
 Saves are in the "nand" folder. For a new version, copy "game" and "nand" over
 to its folder and choose Build the game there.
 
+Other programs, such as RecompLauncher, can do all this without the window:
+"--data=FOLDER" (where everything goes) with "--prepare --game=DISC" or "--play".
+
 Needs: 64-bit Windows 10 or 11, a graphics card with OpenGL 4.5.
 
 Save states

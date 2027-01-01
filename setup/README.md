@@ -11,6 +11,8 @@ It is a program of its own and holds nothing of the game's.
 - `work.cpp`: checks and unpacks the disc image (nodtool), applies the undub patch (its own xdelta3),
   reads and writes `settings.txt`, and starts the game with the same arguments and environment as `without-setup/2-play.bat`.
   A new setting goes in `kSettings` and in `start_game` here, and in `without-setup/2-play.bat`.
+- `headless.cpp`: the same without the window, for programs such as RecompLauncher (`recomplauncher.json`): `--prepare` and
+  `--play`, with `--data=FOLDER` for all that is written. A new setting goes in `recomplauncher.json` too.
 - `music/`: `make-music.py` holds the piece (notes, instruments, hall) and writes it as a .wav, from a checkout of
   VSCO 2 CE (CC0). `setup.ogg` is that: `ffmpeg -i out.wav -c:a libvorbis -q:a 4 setup.ogg`. It goes round without a
   gap. `SETUP_MUSIC=0` in `settings.txt`, M, the pad's Y or the note in the corner silence it.
