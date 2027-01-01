@@ -17,7 +17,7 @@ How to run
 2. Double-click "The Last Story Launcher.exe". It opens on SETUP, the page
    where you choose your disc and settings, and works with a pad, a keyboard
    or a mouse.
-3. Choose your disc image (.wbfs, .iso or .rvz), or drop it on the window.
+3. Choose your disc image (.wbfs, .iso, .rvz or .gcz), or drop it on the window.
    It is checked and unpacked into a "game" folder.
 4. SETUP then builds the game from it, by itself. That takes a few minutes:
    the more cores your processor has, the faster. You only do this once.
@@ -31,6 +31,9 @@ folder and choose Build the game again; it goes on where it was.
 
 Saves are in the "nand" folder. For a new version, copy "game" and "nand" over
 to its folder and choose Build the game there.
+
+Other programs, such as RecompLauncher, can do all this without the window:
+"--data=FOLDER" (where everything goes) with "--prepare --game=DISC" or "--play".
 
 Needs: 64-bit Windows 10 or 11, a graphics card with OpenGL 4.5.
 

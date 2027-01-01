@@ -25,6 +25,7 @@ constexpr uint64_t kGameBytes = 5043092217ull;       // the unpacked disc's file
 constexpr const char* kPrograms[][2] = {{"ed4f97b86dcca0634e9b6ff33e8648f2a779f1c5", "SLSEXJ"},
                                         {"d4275869483fbc681f2ce6eddfbd9742e40c6b64", "SLSP01"}};
 constexpr const char* kBuildLog = "build-log.txt";
+fs::path home;                                       // set_folders: where the download is; empty: here
 constexpr const char* kExe =
 #ifdef _WIN32
     ".exe";
@@ -33,11 +34,13 @@ constexpr const char* kExe =
 #endif
 
 std::string utf8(const fs::path& p) { auto s = p.u8string(); return {s.begin(), s.end()}; }
+// The logs are beside the launcher, or with a data folder in its logs/ and named .log.
+std::string log_name(std::string name) { return home.empty() ? name : "logs/" + name.substr(0, name.rfind('.')) + ".log"; }
 
 // A file for a program's output. On Windows, SDL's own would let nobody read it while the program runs.
 SDL_IOStream* log_file(const char* name) {
 #ifdef _WIN32
-    const HANDLE h = CreateFileA(name, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const HANDLE h = CreateFileA(log_name(name).c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return nullptr;
     SDL_IOStreamInterface io;
     SDL_INIT_INTERFACE(&io);
@@ -47,7 +50,7 @@ SDL_IOStream* log_file(const char* name) {
     SDL_SetPointerProperty(SDL_GetIOProperties(s), SDL_PROP_IOSTREAM_WINDOWS_HANDLE_POINTER, h);
     return s;
 #else
-    return SDL_IOFromFile(name, "w");
+    return SDL_IOFromFile(log_name(name).c_str(), "w");
 #endif
 }
 
@@ -148,7 +151,7 @@ void unpack(Job& job, const fs::path& image) {
     fs::remove_all(kPart, e);                        // left by an unpacking that was cut off
     if (!room_for(kGameBytes + (200u << 20))) { job.problem = "There is not enough room on this drive. Unpacking the disc takes about 5 GB."; return; }
     std::string said;
-    const fs::path tool = fs::path("tools") / (std::string("nodtool") + kExe);
+    const fs::path tool = home / "tools" / (std::string("nodtool") + kExe);
     const int code = run({utf8(tool), "extract", utf8(image), utf8(kPart)}, job, [](Job& j) {
         j.done = std::min(0.99f, (float)((double)bytes_in(kPart) / (double)kGameBytes));
     }, &said);
@@ -177,13 +180,15 @@ void unpack(Job& job, const fs::path& image) {
 void build(Job& job) {
     if (!room_for(700u << 20)) { job.problem = "There is not enough room on this drive. Building the game takes about 700 MB for a while."; return; }
 #ifdef _WIN32
-    const fs::path python = fs::path("kit") / "py" / "python.exe";
+    const fs::path python = home / "kit" / "py" / "python.exe";
 #else
-    const fs::path python = fs::path("kit") / "py" / "bin" / "python3";
+    const fs::path python = home / "kit" / "py" / "bin" / "python3";
 #endif
     std::string said;
-    const int code = run({utf8(python), "-I", "-B", "kit/build-game.py", utf8(kGame)}, job, [](Job& j) {
-        std::ifstream f(kBuildLog, std::ios::binary | std::ios::ate);
+    std::vector<std::string> args = {utf8(python), "-I", "-B", utf8(home / "kit/build-game.py"), utf8(kGame)};
+    if (!home.empty()) args.insert(args.end(), {"--out", "."});
+    const int code = run(args, job, [](Job& j) {
+        std::ifstream f(log_name(kBuildLog), std::ios::binary | std::ios::ate);
         const auto end = (std::streamoff)f.tellg();
         f.seekg(std::max<std::streamoff>(0, end - 4096));
         for (std::string l; std::getline(f, l);)
@@ -193,6 +198,7 @@ void build(Job& job) {
     if (!said.empty()) job.problem = "The build could not be started: " + said;
     else if (code != 0 || !program_ready())
         job.problem = "The game could not be built. If your virus scanner stepped in, allow this folder and try again. What went wrong is in build-log.txt, next to this program.";
+    else if (!bring_libraries()) job.problem = "The files of the bin folder could not be copied beside the game's program.";
     else job.done = 1;
 }
 
@@ -210,7 +216,7 @@ std::string lower(std::string s) { for (char& c : s) c = (char)SDL_tolower((unsi
 bool ends(const std::string& s, const char* with) { return s.ends_with(with); }
 bool seven(const fs::path& archive) { const std::string n = lower(utf8(archive.filename())); return ends(n, ".7z") || ends(n, ".7z.001"); }
 bool is_archive(const fs::path& f) { const std::string n = lower(utf8(f.filename())); return seven(f) || ends(n, ".zip") || ends(n, ".rar"); }
-std::string seven_tool() { return utf8(fs::path("tools") / (std::string("7zr") + kExe)); }
+std::string seven_tool() { return utf8(home / "tools" / (std::string("7zr") + kExe)); }
 std::string tar_tool() {
 #ifdef _WIN32
     const char* root = SDL_getenv("SystemRoot");
@@ -348,7 +354,7 @@ void undub(Job& job, const fs::path& given) {
     const fs::path tool = patch / "tools" / "xdelta3.exe";
     if (!fs::exists(tool, e)) { job.problem = "The patch's own tools\\xdelta3.exe is missing."; return; }
 #else
-    const fs::path tool = fs::path("tools") / "xdelta3";       // (the patch brings one for Windows only)
+    const fs::path tool = home / "tools" / "xdelta3";       // (the patch brings one for Windows only)
 #endif
     if (!room_for(2600ull << 20)) { job.problem = "There is not enough room on this drive. The Japanese voices take about 2.5 GB."; return; }
 
@@ -395,6 +401,41 @@ void undub(Job& job, const fs::path& given) {
     job.done = 1;
 }
 }  // namespace
+
+// ---- a folder of its own for all that is written ------------------------------------------------
+bool headless = false;
+bool set_folders(const std::string& data) {
+    std::error_code e;
+    const char* base = SDL_GetBasePath();
+    const fs::path here = base ? fs::path((const char8_t*)base) : fs::current_path(e);
+    if (data.empty()) { fs::current_path(here, e); return true; }
+    const fs::path to = fs::absolute(fs::path((const char8_t*)data.c_str()), e);
+    fs::create_directories(to / "logs", e);
+    fs::current_path(to, e);
+    if (e) return false;
+    home = fs::relative(here, to, e);                // (relative where it can be: the game opens its files by narrow names)
+    if (e || home.empty()) home = here;
+    return true;
+}
+fs::path shipped(const char* name) { return home / name; }
+bool room_to_set_up() { return room_for(kGameBytes + (900u << 20)); }
+bool has_own_folder() { return !home.empty(); }
+// The game's program is not beside the download's bin/ then: what it loads from there (SDL3.dll) goes with it
+bool bring_libraries() {
+    std::error_code e;
+    if (home.empty()) return true;
+    fs::create_directories("bin", e);
+    for (fs::directory_iterator i(home / "bin", e), end; !e && i != end; i.increment(e))
+        if (i->is_regular_file()) { fs::copy_file(i->path(), fs::path("bin") / i->path().filename(), fs::copy_options::overwrite_existing, e); if (e) break; }
+    return !e;
+}
+std::string with_log_names(std::string what) {
+    if (!home.empty())
+        for (const char* n : {"setup-log.txt", "build-log.txt", "log.txt"})
+            if (const size_t at = what.find(std::string(" ") + n); at != what.npos) what.replace(at + 1, std::strlen(n), log_name(n));
+    if (const size_t at = what.find(", next to this program"); !home.empty() && at != what.npos) what.erase(at, 22);
+    return what;
+}
 
 // ---- settings ----------------------------------------------------------------------------------
 const std::vector<const char*> kPages = {"Picture", "Effects", "Controls", "Extras", "Testing", "Cheats"};
@@ -501,9 +542,10 @@ bool program_ready() {
     std::error_code e;
     if (!fs::exists(fs::path("bin") / (std::string("wiiboot") + kExe), e)) return false;
     auto first = [](const fs::path& p) { std::ifstream f(p); std::string l; std::getline(f, l); while (!l.empty() && l.back() == '\r') l.pop_back(); return l; };
-    const std::string kit = first(fs::path("kit") / "version.txt");
+    const std::string kit = first(home / "kit" / "version.txt");
     return kit.empty() || first(fs::path("bin") / "built.txt") == kit;      // (a copy without a kit has its program built already)
 }
+std::string kit_version() { std::ifstream f(home / "kit" / "version.txt"); std::string l; std::getline(f, l); return l; }
 bool undub_ready() { std::error_code e; return fs::exists(kUndub / "ready.txt", e); }
 bool hd_ready() { std::error_code e; return fs::is_directory("hdtextures", e); }
 std::string own_pack() {
@@ -575,13 +617,14 @@ std::string disc_problem(const fs::path& image) {
     if (!f || !f.read((char*)h, sizeof h)) return "This file could not be read.";
     auto is = [&](const char* m, size_t n) { return !std::memcmp(h, m, n); };
     if (is("PK", 2) || is("7z\xBC\xAF", 4) || is("Rar!", 4)) return "This is a compressed archive. Unpack it first, then choose the disc image inside.";
+    if (is("\x01\xC0\x0B\xB1", 4)) return {};        // .gcz keeps the disc compressed from its first byte: unpack() checks it
     uint64_t at = 0;                                 // where the disc's own first bytes are
     if (is("WBFS", 4)) at = 1ull << (h[8] & 31);
     else if (is("RVZ\1", 4) || is("WIA\1", 4)) at = 0x58;
     else if (is("CISO", 4)) at = 0x8000;
     unsigned char d[0x20] = {};
     f.seekg((std::streamoff)at);
-    if (!f.read((char*)d, sizeof d) || std::memcmp(d + 0x18, "\x5D\x1C\x9E\xA3", 4)) return "This is not a Wii disc image. It should be a .wbfs, .iso or .rvz file.";
+    if (!f.read((char*)d, sizeof d) || std::memcmp(d + 0x18, "\x5D\x1C\x9E\xA3", 4)) return "This is not a Wii disc image. It should be a .wbfs, .iso, .rvz or .gcz file.";
     const std::string id((const char*)d, 6);
     if (id == "SLSEXJ" || id == "SLSP01") return {};
     if (id == "SLSJ01")
@@ -617,8 +660,18 @@ void build_undub(Job& job, const fs::path& patch) {
 // ---- the graphics effects, built for this PC's driver before the game needs them
 // Shaders are kept per user, so a new copy of this folder keeps them. The sources that came with it are put there.
 // Or beside the game (SHADERS=here), for a system drive that is slow or full.
+void bring_effects(const fs::path& to) {
+    std::error_code e;
+    for (fs::directory_iterator i(home / "shadercache" / "sources2", e), end; !e && i != end; i.increment(e))
+        if (i->path().extension() == ".src") { std::error_code x; fs::copy_file(i->path(), to / i->path().filename(), fs::copy_options::update_existing, x); }
+}
 std::string shader_cache(const Settings& s) {
     std::error_code e;
+    if (!home.empty()) {                             // (relative, as all the game is given: its folder may have any name)
+        fs::create_directories(fs::path("cache/shadercache/sources2"), e);
+        bring_effects("cache/shadercache/sources2");
+        return "cache/shadercache";
+    }
     if (s.get("SHADERS") == "here") {
         fs::create_directories(fs::path("shadercache") / "sources2", e);
         return "shadercache";
@@ -633,8 +686,7 @@ std::string shader_cache(const Settings& s) {
 #endif
     const fs::path sources = fs::path((const char8_t*)cache.c_str()) / "sources2";
     fs::create_directories(sources, e);
-    for (fs::directory_iterator i(fs::path("shadercache") / "sources2", e), end; !e && i != end; i.increment(e))
-        if (i->path().extension() == ".src") { std::error_code x; fs::copy_file(i->path(), sources / i->path().filename(), fs::copy_options::update_existing, x); }
+    bring_effects(sources);
     return cache;
 }
 
@@ -655,6 +707,9 @@ void Effects::begin() {
         SDL_SetPointerProperty(p, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void*)args);
         SDL_SetNumberProperty(p, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
         SDL_SetNumberProperty(p, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER, SDL_PROCESS_STDIO_NULL);
+#ifndef _WIN32
+        if (!headless)                                // (a session of its own there, which would outlive this program)
+#endif
         SDL_SetBooleanProperty(p, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);      // (no console window)
         if (SDL_Process* one = SDL_CreateProcessWithProperties(p)) at_work.push_back(one);
         SDL_DestroyProperties(p);
@@ -694,7 +749,7 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
     set("WIIKIT_PERF", "1");
     set("WIIKIT_TITLE", "The Last Story");
 #ifndef _WIN32
-    set("WIIKIT_ICON", utf8(fs::path("bin") / "icon.bmp"));
+    set("WIIKIT_ICON", utf8(shipped("bin/icon.bmp")));
     set("SDL_APP_ID", "laststory-native");           // the menu entry of add-to-menu.sh is found by it
 #endif
     if (is("SHOWFPS", "1")) set("WIIKIT_TITLE_FPS", "1");
@@ -743,13 +798,13 @@ SDL_Process* start_game(const Settings& s, const Window& at, std::string& proble
     if (is("HDTEX", "own") && !own_pack().empty()) set("WIIKIT_HDTEX_OWN", utf8(kOwnPack));
     if (is("FPS", "native")) {
         set("TLS_SLOWMO60", "1");
-        set("TLS_COUNTERS60", utf8(fs::path("config") / "counters60.txt"));
+        set("TLS_COUNTERS60", utf8(shipped("config/counters60.txt")));
         set("TLS_COUNTSURVEY", "survey.tsv");
     }
     set("WIIKIT_READY_FILE", utf8(kReady));          // the game makes it when its title screen is up
 
     std::vector<std::string> a = {utf8(fs::path("bin") / (std::string("wiiboot") + kExe)), "game", "--symbols", utf8(fs::path("bin") / "symbols.tsv"),
-                                  "--nand", "nand", "--fonts", "fonts", "--keys", utf8(fs::path("config") / (is("CONFIRM", "B") ? "keys-confirm-b.txt" : "keys-confirm-a.txt")),
+                                  "--nand", "nand", "--fonts", utf8(shipped("fonts")), "--keys", utf8(shipped(is("CONFIRM", "B") ? "config/keys-confirm-b.txt" : "config/keys-confirm-a.txt")),
                                   "--scale", s.get("SCALE"), "--shader-cache", cache, "--language", s.get("LANGUAGE")};
     if (at.fullscreen) a.push_back("--fullscreen");
     else {
@@ -806,10 +861,10 @@ void stop_program(SDL_Process* p) {
     forget(p);
 }
 uint64_t game_said() {
-    std::ifstream f("log.txt", std::ios::binary | std::ios::ate);      // (its size in the folder lags while it is open)
+    std::ifstream f(log_name("log.txt"), std::ios::binary | std::ios::ate);      // (its size in the folder lags while it is open)
     return f ? (uint64_t)f.tellg() : 0;
 }
 void keep_log(int start) {
     std::error_code e;
-    fs::copy_file("log.txt", "log-stuck-" + std::to_string(start) + ".txt", fs::copy_options::overwrite_existing, e);
+    fs::copy_file(log_name("log.txt"), log_name("log-stuck-" + std::to_string(start) + ".txt"), fs::copy_options::overwrite_existing, e);
 }

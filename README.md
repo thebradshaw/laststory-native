@@ -8,12 +8,13 @@
   <a href="https://github.com/thebradshaw/laststory-native/releases/download/v1.2/TheLastStory-1.2-linux-x64-experimental.tar.gz"><img alt="Download for Linux and Steam Deck (experimental)" src="https://img.shields.io/badge/Download-Linux%20%26%20Steam%20Deck%20(experimental)-555555?style=for-the-badge&logo=linux&logoColor=white" height="44"></a>
 </p>
 <p align="center"><a href="https://github.com/thebradshaw/laststory-native/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/thebradshaw/laststory-native?label=latest%20release&style=flat-square"></a></p>
+<p align="center"><a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a></p>
 
 <p align="center"><img alt="The title screen: a purple night sky with shooting stars" src="docs/screenshots/title-night-sky.jpg" width="820"></p>
 
 **To play:** download, unzip, run `The Last Story Launcher` (it opens on SETUP), choose your disc image and press Play. The first time, SETUP unpacks your disc and builds the game from it on your PC, which takes a few minutes (about 5 on a 4-core PC) and needs 7 GB free. After that, Play goes straight to the title screen.
 
-**You need your own copy of the game.** No game code, data, pictures or sound are in this repository or its downloads. Everything comes from your own disc image of the **USA** release (game ID `SLSEXJ`) or the **European** one (`SLSP01`, experimental), as `.wbfs`, `.iso` or `.rvz`. SETUP checks the image before it uses it. Either disc plays in English, French, Spanish, German, Italian or Japanese (*Settings, Extras, Game language*). The Japanese disc (`SLSJ01`) is not supported yet.
+**You need your own copy of the game.** No game code, data, pictures or sound are in this repository or its downloads. Everything comes from your own disc image of the **USA** release (game ID `SLSEXJ`) or the **European** one (`SLSP01`, experimental), as `.wbfs`, `.iso`, `.rvz` or `.gcz`. SETUP checks the image before it uses it. Either disc plays in English, French, Spanish, German, Italian or Japanese (*Settings, Extras, Game language*). The Japanese disc (`SLSJ01`) is not supported yet.
 
 A fan project, not affiliated with or endorsed by Mistwalker, AQ Interactive, Nintendo or XSEED. The Last Story is a trademark of its owners.
 

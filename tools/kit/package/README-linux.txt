@@ -21,7 +21,7 @@ On a Steam Deck
    7 GB free; the internal drive loads faster than a card.
 2. Open the new folder and double-click The Last Story Launcher. If it asks,
    choose Execute. It opens on SETUP, where you choose your disc and settings.
-3. Choose your disc image (.wbfs, .iso or .rvz). It is checked and unpacked
+3. Choose your disc image (.wbfs, .iso, .rvz or .gcz). It is checked and unpacked
    into a "game" folder. Do it in Desktop Mode: Game Mode has no window to
    pick a file in.
 4. SETUP then builds the game from it, by itself. That takes some minutes, and
@@ -42,6 +42,9 @@ program menu, with its icon.
 
 Saves are in the "nand" folder. For a new version, copy "game" and "nand" over
 to its folder and choose Build the game there.
+
+Other programs, such as RecompLauncher, can do all this without the window:
+"--data=FOLDER" (where everything goes) with "--prepare --game=DISC" or "--play".
 
 Save states
 -----------

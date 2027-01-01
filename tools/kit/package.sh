@@ -26,6 +26,7 @@ cp "$FONTS"/{font_western,font_japanese,dsp_coef}.bin "$OUT/fonts/"
 cp -r "$SHADERS" "$OUT/shadercache/sources2"
 cp "$LICENSES"/*.txt "$OUT/licenses/"
 cp "$ROOT/tools/kit/package/KIT.txt" "$OUT/licenses/"
+cp "$ROOT/recomplauncher.json" "$OUT/"                       # how RecompLauncher sets the game up and starts it
 cp "$ROOT"/setup/fonts/*-OFL.txt "$OUT/licenses/"           # (the fonts inside the launcher and the game: KIT.txt)
 # Nothing of the game's: no program of its, no names, no pictures, no disc files
 bad=$(find "$OUT" \( -iname 'wiiboot*.exe' -o -name wiiboot -o -name 'symbols.tsv' -o -name 'recomp_*' -o -iname '*.dol' -o -iname '*.dds' -o \( -iname '*.png' ! -path "$OUT/icon.png" \) \
