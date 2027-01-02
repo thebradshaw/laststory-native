@@ -28,7 +28,7 @@ link=$(cd "$BUILD" && ninja -t commands wiiboot | tail -1 | sed "s/^: && //; s/ 
 tar -C "$W" --strip-components=1 --exclude='*librecomp.a' -xf "$W/all.tar"
 find "$W" -path "*/CMakeFiles/*" \( -name '*.o*' -o -name '*.res' \) -exec cp -t "$OUT/lib" {} +
 find "$W/usr" "$W/home" "$W/lib"* -type f \( -name '*.a' -o -name '*.o' -o -name '*.so*' \) ! -path '*/CMakeFiles/*' ! -name 'libc.so' ! -name 'libm.so' -exec cp -t "$OUT/lib" {} + 2>/dev/null || true
-port=$(cd "$OUT/lib" && ls | grep -E '\.(cpp|c)\.o$|\.res$' | sed 's#^#kit/lib/#')
+port=$(cd "$OUT/lib" && ls | grep -E '\.(cpp|c)\.(o|obj)$|\.res$' | sed 's#^#kit/lib/#')
 
 # The header recompiled code uses, with the standard library's parts of it read in: no other header is needed
 target=$([ "$SYS" = windows ] && echo x86_64-w64-mingw32 || echo x86_64-linux-gnu)
