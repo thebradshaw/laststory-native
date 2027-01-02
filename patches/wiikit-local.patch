@@ -3655,10 +3655,10 @@ index 1f97bc4..a0f2884 100644
  endif()
 diff --git a/runtime/state.cpp b/runtime/state.cpp
 new file mode 100644
-index 0000000..22ae6cf
+index 0000000..600d5d8
 --- /dev/null
 +++ b/runtime/state.cpp
-@@ -0,0 +1,288 @@
+@@ -0,0 +1,289 @@
 +// wiikit runtime — save states: the whole running console in a file, and back.
 +//
 +// What there is to keep. Guest memory; the guest threads' registers; the devices the runtime plays
@@ -3883,6 +3883,7 @@ index 0000000..22ae6cf
 +StatePainter g_state_painter = nullptr;
 +void state_set_painter(StatePainter p) { g_state_painter = p; }
 +void state_ask(StateAsk what) { asked = (int)what; }
++void state_tell(const std::string& text, double seconds) { tell(text, seconds); }
 +
 +std::string state_message(double& left) {
 +    std::lock_guard<std::mutex> lk(msg_mx);
@@ -3949,10 +3950,10 @@ index 0000000..22ae6cf
 +}
 diff --git a/runtime/state.h b/runtime/state.h
 new file mode 100644
-index 0000000..aa623be
+index 0000000..84923bc
 --- /dev/null
 +++ b/runtime/state.h
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,91 @@
 +// wiikit runtime — save states: the whole running console in a file, and back (state.cpp).
 +#pragma once
 +#include "rt.h"
@@ -4042,6 +4043,8 @@ index 0000000..aa623be
 +extern StatePainter g_state_painter;
 +// What to tell the player, and for how long still (seconds); empty: nothing.
 +std::string state_message(double& left);
++// A message of the port's own, shown the same way (any thread): it takes the place of the one shown.
++void state_tell(const std::string& text, double seconds);
 diff --git a/runtime/video.cpp b/runtime/video.cpp
 index 80d48fd..bd1a8d8 100644
 --- a/runtime/video.cpp

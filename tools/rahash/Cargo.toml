@@ -1,0 +1,16 @@
+[package]
+name = "rahash"
+version = "1.0.0"
+edition = "2021"
+description = "The RetroAchievements hash of a Wii disc image (any format nod reads), for The Last Story's launcher"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+nod = "=2.0.0-alpha.9"
+md-5 = "0.10"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1

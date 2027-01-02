@@ -1,4 +1,4 @@
-The Last Story - native Linux port, EXPERIMENTAL, version 1.3 test 7
+The Last Story - native Linux port, EXPERIMENTAL, version 1.3 test 8
 =============================================================
 
 An unofficial port of the Wii game, for the USA disc (SLSEXJ) or the European

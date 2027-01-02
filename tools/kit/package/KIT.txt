@@ -16,6 +16,10 @@ SDL 3.2.24           SDL3-LICENSE.txt, https://libsdl.org
 glslang 15.1.0       turns the game's shaders into Vulkan's form (glslang-LICENSE.txt), https://github.com/KhronosGroup/glslang
                      Built with the Vulkan headers 1.3.296 (Apache License 2.0 or MIT), https://github.com/KhronosGroup/Vulkan-Headers
 shadercache/vulkan-states-known.txt    which blending each shader is drawn with, from test play: hashes and settings only
+rcheevos 12.5.0      RetroAchievements' client library, in the game and the launcher (rcheevos-MIT.txt),
+                     https://github.com/RetroAchievements/rcheevos
+tools/rahash         the disc's RetroAchievements hash: this port (GPL-3.txt), with nod (MIT, nod-MIT.txt) and the
+                     RustCrypto md-5 crate (MIT), https://github.com/encounter/nod
 
 fonts/font_western.bin, font_japanese.bin    Dolphin's free boot fonts, made from Droid Sans (Google, Apache License 2.0)
 fonts/dsp_coef.bin   Dolphin's free resampling table (Dolphin Emulator, GPL-2.0 or later), https://dolphin-emu.org

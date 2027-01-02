@@ -4,6 +4,9 @@
 // All that is drawn here is drawn by this program: it holds no pictures of the game's.
 #include "soundtrack.h"
 #include "work.h"
+#include "retro.h"
+#include "../tools/achievement_list.h"
+#include "rc_api_request.h"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <algorithm>
@@ -25,6 +28,8 @@ stb_vorbis* stb_vorbis_open_memory(const unsigned char* data, int len, int* erro
 int stb_vorbis_get_samples_float_interleaved(stb_vorbis* f, int channels, float* buffer, int num_floats);
 int stb_vorbis_seek_start(stb_vorbis* f);
 }
+
+const char* const kVersion = "1.3 test 8";                 // (tools/tls.cpp has it too)
 
 namespace {
 constexpr float kPi = 3.14159265f;
@@ -311,7 +316,7 @@ void button(const char* pad, const char* key, const std::string& what, float& x,
     x -= 34;
 }
 
-enum Screen { Title, Menu, Disc, Working, Options, Undub, Pack, Fetch, Message, Leaving, Playing };
+enum Screen { Title, Menu, Disc, Working, Options, Undub, Pack, Fetch, Message, Leaving, Playing, Retro, Achieve };
 Screen screen = Title, next = Title;
 float turning = 0;                                   // above 0: the old page fades; below: the new one comes
 int sel = 0, tab = 0, tab_next = 0;
@@ -336,6 +341,68 @@ void turn(Screen s, int at = 0) { if (turning <= 0) { next = s; next_sel = at; t
 void turn_tab(int to) { if (to == tab_next) return; tab_next = to; if (tab_turning <= 0) tab_turning = std::max(0.01f, 1 + tab_turning); }    // from as far as the page had come
 float ease(float t) { return t * t * (3 - 2 * t); }
 void say(const std::string& title, const std::string& what, Screen then) { message_title = title; message = what; after = then; turn(Message); }
+
+// ---- RetroAchievements (retro.h): signing in on its own page, the name and password typed in
+RetroAccount account;
+RetroAsk retro_ask;
+enum RetroDoing { Nothing, SigningIn, LookingUp } retro_doing;
+std::string retro_name, retro_password, retro_problem;
+int retro_known = -1;                                // the disc: -1 not asked yet, 0 unknown to RetroAchievements, 1 known
+std::string retro_hash;                              // the disc's, as asked about
+std::atomic<bool> retro_hashing{false};
+std::mutex retro_lock;
+std::string retro_later;                             // what the hashing thread has to say
+std::thread hash_thread;
+bool typing() { return screen == Retro && turning <= 0 && !account.signed_in() && sel < 2 && retro_doing != SigningIn; }
+void retro_look_up() {
+    retro_hash = disc_hash();
+    retro_known = -1;
+    if (!retro_hash.empty() && retro_doing == Nothing) { retro_doing = LookingUp; retro_ask.look_up(retro_hash); }
+}
+int retro_menu_at();                                 // (its line in the menu)
+// ---- the port's own achievements (tools/achievement_list.h): what the game has written to achievements.txt
+AchievementsKept kept;
+int ach_top = 0;                                     // the first of the list's lines shown
+constexpr int kAchRows = 3, kAchShown = 6;           // the switches above the list; how many of its lines show
+void open_achievements() { kept.load(); ach_top = 0; turn(Achieve); }
+int unlocked_count() { int n = 0; for (const Achievement& a : kAchievements) n += kept.unlocked.count(a.id) ? 1 : 0; return n; }
+void open_retro() {
+    account.load();
+    retro_problem.clear();
+    retro_password.clear();
+    if (retro_name.empty()) retro_name = account.user;
+    turn(Retro);
+    retro_look_up();
+}
+void retro_answered() {                              // a question to RetroAchievements has its answer
+    if (retro_ask.thread.joinable()) retro_ask.thread.join();
+    retro_ask.state = RetroAsk::Idle;
+    const RetroDoing was = retro_doing;
+    retro_doing = Nothing;
+    if (was == SigningIn) {
+        retro_password.clear();
+        if (!retro_ask.ok) { retro_problem = retro_ask.problem; return; }
+        account.user = retro_ask.user;
+        account.token = retro_ask.token;
+        if (!account.save()) retro_problem = "retroachievements.txt could not be written. Is this folder read-only?";
+        sel = 0;
+        if (retro_known < 0) retro_look_up();
+    } else if (was == LookingUp) {
+        retro_known = retro_ask.ok ? (retro_ask.game_id ? 1 : 0) : -1;
+        if (!retro_ask.ok) retro_problem = retro_ask.problem;
+    }
+}
+void on_retro_disc(void*, const char* const* files, int) {      // a disc chosen only to be named, not unpacked
+    if (!files || !*files || retro_hashing) return;
+    if (hash_thread.joinable()) hash_thread.join();
+    retro_hashing = true;
+    const std::string f = *files;
+    hash_thread = std::thread([f] {
+        std::string why;
+        if (hash_disc(std::filesystem::path((const char8_t*)f.c_str()), why).empty()) { const std::lock_guard<std::mutex> l(retro_lock); retro_later = "That file could not be read: " + why; }
+        retro_hashing = false;
+    });
+}
 
 // Files come from a dialog (answered on any thread), or are dropped on the window.
 std::mutex picked_lock;
@@ -496,9 +563,19 @@ std::vector<Item> menu() {
         m.push_back({"Texture pack (Beta)", own.empty() ? std::string() : settings.get("HDTEX") == "own" ? "In use: " + short_name(own) : "", [] { turn(Pack); }});
         m.push_back({"Unpack a disc again", "Replaces the unpacked game, not your saves", [] { turn(Disc); }});
     }
+    {
+        static double kept_at = -10;                 // (the menu is drawn every frame: the file is read now and then)
+        if (now - kept_at > 2) { kept.load(); kept_at = now; }
+        const int n = unlocked_count();
+        std::string note = settings.get("ACHIEVEMENTS") != "1" ? std::string("Switched off")
+                         : n ? std::to_string(n) + " of " + std::to_string(kAchievementCount) + " unlocked"
+                             : std::string("Unlocked as you play, kept on this PC");
+        m.push_back({"Achievements", note, open_achievements});
+    }
     m.push_back({"Quit", "", [] { quit = true; }});
     return m;
 }
+int retro_menu_at() { return (int)menu().size() - 2; }     // (the Achievements line)
 std::vector<const Setting*> rows() {
     std::vector<const Setting*> r;
     for (const Setting& s : kSettings) if (s.page == tab) r.push_back(&s);
@@ -672,6 +749,44 @@ void act(Act a) {
     case Message:
         if (a == Yes || back) turn(after);
         break;
+    case Retro:
+        if (retro_doing == SigningIn) break;
+        if (!account.signed_in()) {
+            step(3);
+            if (a == Yes) {
+                if (sel < 2) sel++;
+                if (sel == 2 && a == Yes && !retro_name.empty() && !retro_password.empty()) {
+                    retro_problem.clear();
+                    retro_doing = SigningIn;
+                    retro_ask.sign_in(retro_name, retro_password);
+                } else if (sel == 2 && (retro_name.empty() || retro_password.empty())) sel = retro_name.empty() ? 0 : 1;
+            }
+        } else {
+            step(3);
+            auto flip = [](const char* k) { settings.values[k] = settings.get(k) == "1" ? "0" : "1"; settings.save(); };
+            if ((a == Yes || a == Less || a == More) && sel == 0) flip("RA");
+            if ((a == Yes || a == Less || a == More) && sel == 1) flip("RA_MESSAGES");
+            if (a == Yes && sel == 2) { account = {}; account.save(); retro_name.clear(); sel = 0; }
+            if (a == Reset && !retro_hashing) {
+                static const SDL_DialogFileFilter discs[] = {{"Wii disc images", "wbfs;iso;rvz;wia;ciso"}, {"All files", "*"}};
+                SDL_ShowOpenFileDialog(on_retro_disc, nullptr, window, discs, 2, nullptr, false);
+            }
+        }
+        if (back) turn(Achieve, 2);
+        break;
+    case Achieve: {
+        step(kAchRows + kAchievementCount);
+        auto flip = [](const char* k) { settings.values[k] = settings.get(k) == "1" ? "0" : "1"; settings.save(); };
+        if ((a == Yes || a == Less || a == More) && sel == 0) flip("ACHIEVEMENTS");
+        if ((a == Yes || a == Less || a == More) && sel == 1) flip("ACH_MESSAGES");
+        if (a == Yes && sel == 2) open_retro();
+        const int at = sel - kAchRows;               // (the list scrolls with the chosen line)
+        if (at < 0) ach_top = 0;
+        else if (at < ach_top) ach_top = at;
+        else if (at >= ach_top + kAchShown) ach_top = at - kAchShown + 1;
+        if (back) turn(Menu, retro_menu_at());
+        break;
+    }
     case Leaving: uncover = game && now - left_at > 3; break;
     default: break;
     }
@@ -770,13 +885,13 @@ void draw_page() {
     case Menu: {
         heading("Setup");
         const auto m = menu();
-        const float step = 74, y0 = 392 - step * (float)(m.size() - 1) / 2;
+        const float step = m.size() > 6 ? 64 : 74, y0 = 392 - step * (float)(m.size() - 1) / 2;     // (seven lines: closer together)
         for (size_t i = 0; i < m.size(); ++i) {
             const float y = y0 + step * (float)i;
             const bool on = (int)i == sel;
             const float w = write(Serif, 34, m[i].name, 640, y, on ? kInk : kGrey);
             if (on) { marker(640 - w / 2 - 30, y - 10); write(Sans, 14, m[i].note, 640, y + 22, kGrey); }
-            spot(340, y - 38, 600, step, (int)i);
+            spot(340, y - step / 2 - 1, 600, step, (int)i);
         }
         button("A", "Enter", "Select", hx, hy, Yes);
         button("B", "Esc", "Back", hx, hy, No);
@@ -904,6 +1019,99 @@ void draw_page() {
         button("X", "R", "Defaults", hx, hy, Reset);
         button("RB", "E", "Next page", hx, hy, Next);
         button("LB", "Q", "Previous", hx, hy, Before);
+        break;
+    }
+    case Retro: {
+        heading("RetroAchievements");
+        const bool in = account.signed_in();
+        auto row = [&](int i, const std::string& name, const std::string& value, bool field) {
+            const float y = 252 + 62 * (float)i;
+            const bool on = i == sel;
+            if (on) { marker(262, y - 7); rule(250, 1030, y + 18, kGrey, 0.5f); }
+            write(Sans, 21, name, 290, y, on ? kInk : kGrey, Left);
+            if (field) {                             // what is typed, with a caret where it goes on
+                const bool caret = on && typing() && std::fmod(now, 1.0) < 0.6;
+                const float w = write(Sans, 21, value, 560, y, on ? kInk : kGrey, Left);
+                if (caret) stroke(560 + w + 3, y - 19, 560 + w + 3, y + 4, 1.5f, kInk, 0.9f);
+                rule(550, 1010, y + 10, kFaint, on ? 0.9f : 0.5f);
+            } else if (!value.empty()) {
+                write(Sans, 21, value, 830, y, on ? kInk : kGrey);
+                if (on) { write(Sans, 24, "<", 830 - 110, y + 1, kGrey); write(Sans, 24, ">", 830 + 110, y + 1, kGrey); }
+            }
+            spot(250, y - 36, 780, 62, i, field ? None : Yes);
+        };
+        std::string status, more;
+        if (!in) {
+            row(0, "Name", retro_name, true);
+            row(1, "Password", std::string(retro_password.size(), '*'), true);
+            row(2, retro_doing == SigningIn ? "Signing in..." : "Sign in", "", false);
+            status = "Sign in with your retroachievements.org account. Only a login token is kept, in retroachievements.txt beside this program: never your password.";
+        } else {
+            row(0, "RetroAchievements", settings.get("RA") == "1" ? "On" : "Off", false);
+            row(1, "Unlock messages", settings.get("RA_MESSAGES") == "1" ? "On" : "Off", false);
+            row(2, "Sign out " + account.user, "", false);
+            status = "Signed in as " + account.user + ". ";
+            if (retro_hashing) status += "Reading your disc...";
+            else if (retro_hash.empty()) status += "Your disc has no fingerprint yet: choose your disc image (X) so RetroAchievements can tell which one it is. It is only read, not unpacked again.";
+            else if (retro_doing == LookingUp) status += "Asking RetroAchievements about your disc...";
+            else if (retro_known == 1) status += "RetroAchievements knows your disc: The Last Story's achievements are there as you play.";
+            else if (retro_known == 0) status += "RetroAchievements does not know this copy of the disc. Achievements need a full dump (.iso or .rvz): most .wbfs files leave out the disc's update data, which RetroAchievements goes by.";
+        }
+        if (!retro_problem.empty()) paragraph(17, retro_problem, 640, 470, 860, 24, kInk);
+        paragraph(16, status, 640, 530, 860, 22, kGrey);
+        paragraph(14, "Casual mode only, as RetroAchievements asks of ports like this one: no hardcore unlocks and no leaderboards. Save states and cheats don't stop them. Achievements are off with the frame rate \"60 by the game\". Problems with them belong on this port's GitHub page, not RetroAchievements'.", 640, 612, 900, 20, kFaint);
+        button("A", "Enter", in ? "Select" : sel < 2 ? "Next" : "Sign in", hx, hy, Yes);
+        button("B", "Esc", "Back", hx, hy, No);
+        if (in) button("X", "R", "Choose disc", hx, hy, Reset);
+        break;
+    }
+    case Achieve: {
+        heading("Achievements");
+        auto row = [&](int i, const std::string& name, const std::string& value) {
+            const float y = 196 + 44 * (float)i;
+            const bool on = i == sel;
+            if (on) { marker(262, y - 7); rule(250, 1030, y + 14, kGrey, 0.5f); }
+            write(Sans, 20, name, 290, y, on ? kInk : kGrey, Left);
+            write(Sans, 20, value, 830, y, on ? kInk : kGrey);
+            if (on && (value == "On" || value == "Off")) { write(Sans, 24, "<", 830 - 90, y + 1, kGrey); write(Sans, 24, ">", 830 + 90, y + 1, kGrey); }
+            spot(250, y - 30, 780, 44, i, Yes);
+        };
+        const bool ach_on = settings.get("ACHIEVEMENTS") == "1";
+        row(0, "Achievements", ach_on ? "On" : "Off");
+        row(1, "Messages in the game", settings.get("ACH_MESSAGES") == "1" ? "On" : "Off");
+        row(2, "RetroAchievements (optional)", account.signed_in() ? (settings.get("RA") == "1" ? "Signed in" : "Switched off") : "Not signed in");
+        const int n = unlocked_count();
+        write(Sans, 15, std::to_string(n) + " of " + std::to_string(kAchievementCount) + " unlocked on this PC", 640, 352, kGrey);
+        for (int k = 0; k < kAchShown && ach_top + k < kAchievementCount; ++k) {
+            const int i = ach_top + k;
+            const Achievement& a = kAchievements[i];
+            const float y = 392 + 38 * (float)k;
+            const bool on = kAchRows + i == sel;
+            auto it = kept.unlocked.find(a.id);
+            const bool got = it != kept.unlocked.end();
+            if (on) { marker(262, y - 6); rule(250, 1030, y + 12, kGrey, 0.5f); }
+            write(Sans, 18, a.name, 290, y, got ? kInk : kFaint, Left);
+            write(Sans, 15, a.how, 520, y, got ? kGrey : kFaint, Left);
+            std::string right = got ? it->second.substr(0, 10) : "";
+            if (!got && a.kind == AchKind::Count) {
+                auto c = kept.counts.find(a.counter);
+                const uint64_t have = c == kept.counts.end() ? 0 : c->second;
+                if (a.value > 1) right = std::to_string(std::min<uint64_t>(have, a.value)) + " / " + std::to_string(a.value);
+            }
+            if (!got && a.kind == AchKind::Hours) {
+                auto c = kept.counts.find("seconds");
+                const uint64_t h = c == kept.counts.end() ? 0 : c->second / 3600;
+                right = std::to_string(std::min<uint64_t>(h, a.value)) + " / " + std::to_string(a.value) + " h";
+            }
+            write(Sans, 15, right, 1020, y, got ? kGrey : kFaint, Right);
+            spot(250, y - 26, 780, 38, kAchRows + i, None);
+        }
+        if (ach_top > 0) write(Sans, 18, "^", 1040, 392, kFaint);
+        if (ach_top + kAchShown < kAchievementCount) write(Sans, 18, "v", 1040, 392 + 38 * (kAchShown - 1), kFaint);
+        paragraph(14, ach_on ? "Kept in achievements.txt beside this program: no account, nothing sent anywhere. Loading a later save counts the story you have already played. Nothing unlocks while a cheat is on."
+                             : "Switched off: the game leaves achievements.txt as it is.", 640, 632, 900, 20, kFaint);
+        button("A", "Enter", sel < kAchRows ? "Select" : "OK", hx, hy, Yes);
+        button("B", "Esc", "Back", hx, hy, No);
         break;
     }
     case Message:
@@ -1047,8 +1255,27 @@ void event(const SDL_Event& e) {
     case SDL_EVENT_MOUSE_BUTTON_DOWN: if (e.button.button == SDL_BUTTON_LEFT) mouse(e.button.x, e.button.y, true); break;
     case SDL_EVENT_MOUSE_WHEEL: if (screen == Options && e.wheel.y != 0) act(e.wheel.y > 0 ? Up : Down); break;
     case SDL_EVENT_DROP_FILE: if (e.drop.data && turning <= 0) take(e.drop.data); break;
+    case SDL_EVENT_TEXT_INPUT:
+        if (typing() && e.text.text) {
+            std::string& to = sel == 0 ? retro_name : retro_password;
+            for (const char* c = e.text.text; *c; ++c) if ((unsigned char)*c >= 32 && to.size() < 128) to += *c;
+            retro_problem.clear();
+        }
+        break;
     case SDL_EVENT_KEY_DOWN:
         device = Keys;
+        if (typing()) {                              // the letters are the name's or the password's, not shortcuts
+            std::string& to = sel == 0 ? retro_name : retro_password;
+            if (e.key.key == SDLK_BACKSPACE) { while (!to.empty() && ((unsigned char)to.back() & 0xC0) == 0x80) to.pop_back(); if (!to.empty()) to.pop_back(); }
+            else if (e.key.key == SDLK_V && (e.key.mod & SDL_KMOD_CTRL)) {
+                if (char* t = SDL_GetClipboardText()) { for (const char* c = t; *c; ++c) if ((unsigned char)*c >= 32) to += *c; SDL_free(t); }
+            }
+            else if (e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER) { if (!e.key.repeat) act(Yes); }
+            else if (e.key.key == SDLK_TAB || e.key.key == SDLK_DOWN) act(Down);
+            else if (e.key.key == SDLK_UP) act(Up);
+            else if (e.key.key == SDLK_ESCAPE && !e.key.repeat) act(No);
+            break;
+        }
         switch (e.key.key) {
         case SDLK_UP: act(Up); break;
         case SDLK_DOWN: act(Down); break;
@@ -1104,8 +1331,8 @@ void event(const SDL_Event& e) {
     }
 }
 
-// For trying it without a player: SETUP_SCRIPT is "seconds:key ..." (names as SDL has them, or a file to
-// drop), and SETUP_SHOTS a folder that gets a picture just before each of them.
+// For trying it without a player: SETUP_SCRIPT is "seconds:key ..." (names as SDL has them, a file to
+// drop, or text to type), and SETUP_SHOTS a folder that gets a picture just before each of them.
 void read_script() {
     if (const char* s = SDL_getenv("SETUP_SCRIPT"))
         for (std::string all = std::string(s) + ";", l; !all.empty(); all.erase(0, all.find(';') + 1))
@@ -1123,6 +1350,7 @@ void run_script() {
     if (k.starts_with("pad")) { e.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN; e.gbutton.button = (Uint8)SDL_GetGamepadButtonFromString(k.c_str() + 3); event(e); }
     else if (k.starts_with("unpad")) { e.type = SDL_EVENT_GAMEPAD_BUTTON_UP; e.gbutton.button = (Uint8)SDL_GetGamepadButtonFromString(k.c_str() + 5); event(e); }
     else if (k.starts_with("drop")) { e.type = SDL_EVENT_DROP_FILE; e.drop.data = k.c_str() + 4; event(e); }
+    else if (k.starts_with("text")) { e.type = SDL_EVENT_TEXT_INPUT; e.text.text = k.c_str() + 4; event(e); }
     else if (const SDL_Keycode c = SDL_GetKeyFromName(k.c_str())) { e.type = SDL_EVENT_KEY_DOWN; e.key.key = c; event(e); }
 }
 }  // namespace
@@ -1133,9 +1361,11 @@ int main(int argc, char** argv) {
         std::filesystem::current_path(std::filesystem::path((const char8_t*)base), e);
     }
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
-    SDL_SetAppMetadata("The Last Story SETUP", "1.3 test 7", "laststory-native");
+    SDL_SetAppMetadata("The Last Story SETUP", kVersion, "laststory-native");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "SETUP", SDL_GetError(), nullptr); return 1; }
     settings.load();
+    account.load();
+    if (const char* h = SDL_getenv("SETUP_RA_HOST"); h && *h) rc_api_set_host(h);      // (another server, for tests)
     effects.start_building(settings);
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
     if (settings.get("FULLSCREEN") == "1") flags |= SDL_WINDOW_FULLSCREEN;
@@ -1214,6 +1444,19 @@ int main(int argc, char** argv) {
             soundtrack::tick(dt);
             if (p >= 0 && soundtrack::playing() == p + 1 && sel == p && screen == Options && tab == soundtrack_tab()) sel = p + 1;
         }
+        if (retro_ask.state == RetroAsk::Done) retro_answered();
+        {
+            static bool hashing = false;             // a disc named on the page: asked about once it is read
+            std::string later;
+            { const std::lock_guard<std::mutex> l(retro_lock); later.swap(retro_later); }
+            if (!later.empty()) retro_problem = later;
+            if (hashing && !retro_hashing) { if (hash_thread.joinable()) hash_thread.join(); if (later.empty()) { retro_problem.clear(); retro_look_up(); } }
+            hashing = retro_hashing;
+        }
+        {
+            static bool text_on = false;             // the keyboard's letters (and the screen keyboard, where there is one)
+            if (typing() != text_on) { text_on = typing(); if (text_on) SDL_StartTextInput(window); else SDL_StopTextInput(window); }
+        }
         mix_music(gone);
         if (screen == Playing) { leave(); SDL_Delay(100); continue; }
         measure();
@@ -1237,6 +1480,7 @@ int main(int argc, char** argv) {
     }
     if (game) forget(game);
     job.reset();
+    if (hash_thread.joinable()) hash_thread.join();
     SDL_Quit();
     return 0;
 }

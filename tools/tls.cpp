@@ -3,6 +3,7 @@
 // Linked into wiiboot by tls.cmake; the functions it replaces are listed in
 // tls-hooks.txt, which the recompiler takes with --hooks. What belongs here
 // is what only this game needs.
+#include "achievements.h"
 #include "rt.h"
 #include "state.h"
 #include "video.h"
@@ -445,6 +446,7 @@ void d2a_draw(PPCContext& c) {
         for (const D2aScale& k : d2a_scales) if (it->second.find(k.name) != std::string::npos) d2a_now = &k;
         d2a_drawn = it->second.c_str();
         if (it->second == "ui_seek.d2a") g_aim_frame = g_update;
+        local_achievements_seen(it->second.c_str(), g_update);
         if (it->second.starts_with("camp_")) g_menu_frame = g_update;
     }
     // the action prompt while aiming says SHOOT: its A is R's then (crossbow_buttons). Set from here on
@@ -1071,6 +1073,7 @@ void disc_turn(PPCContext& c) {
 
 // Save states: what this layer remembers of the game's objects, next to what the runtime keeps.
 void port_state(State& s) {
+    if (!s.saving) achievements_state_loaded();
     std::vector<uint32_t> at;
     for (auto& [a, path] : d2a_paths) at.push_back(a);
     s.list(at);
@@ -1093,12 +1096,14 @@ void port_state(State& s) {
     s.io(said.borrowed);
 }
 
-constexpr const char* VERSION = "1.3 test 7";             // (setup/main.cpp has it too)
+constexpr const char* VERSION = "1.3 test 8";             // (setup/main.cpp has it too)
 void install() {
     rt_log("tls: version %s", VERSION);
     if (const char* e = std::getenv("TLS_STATES"); e && *e) state_set_folder(e);
     state_set_port(1, port_state);
     state_set_painter(notice_paint);
+    achievements_start(VERSION);
+    local_achievements_start();
     // Home and Esc: the exit menu, steered with the pad (the Wii's HOME menu needs its pointer)
     video_set_menu_painter([](int choice, int ww, int wh, MenuPicture& out) { exitmenu_paint(choice, ww, wh, out, language(), icons_env); });
     o_dvd_read = ppc_hook("DVDReadAsync", dvd_read);
@@ -1255,7 +1260,7 @@ void install() {
     o_hbm_create = ppc_hook("HBMRsoCreate", hbm_create);
     o_loading = ppc_hook("LoadingIcon_Show", loading_show);
     if (!std::getenv("TLS_RESET_QUITS")) ppc_hook("OSRestart", restart);
-    o_pre = ppc_hook("atnGfx_PreRetrace", [](PPCContext& c) { every_retrace(); ring("pre", c); o_pre(c); });
+    o_pre = ppc_hook("atnGfx_PreRetrace", [](PPCContext& c) { every_retrace(); achievements_frame(); local_achievements_frame(); ring("pre", c); o_pre(c); });
     if (want_fps == 60) rt_log("tls: 60 frames a second (the slow motion experiment), the speed halved");
     o_post = ppc_hook("atnGfx_PostRetrace", post_retrace);
     // The game plays with the Classic Controller (or the Remote and Nunchuk,

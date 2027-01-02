@@ -10,7 +10,14 @@ find_package(Threads REQUIRED)
 # WIN32 so that no console window opens with it. The file is "The Last Story Launcher[.exe]", not SETUP: Windows
 # treats programs named setup or install as installers, and virus scanners look harder at them (its first page
 # still says SETUP).
-add_executable(SETUP WIN32 main.cpp work.cpp soundtrack.cpp fonts.c music.c)
+add_executable(SETUP WIN32 main.cpp work.cpp soundtrack.cpp retro.cpp ../tools/http.cpp fonts.c music.c)
+# RetroAchievements' requests and answers: rcheevos (MIT, the rcheevos submodule), its web API and what that uses
+set(RC ${CMAKE_CURRENT_SOURCE_DIR}/../rcheevos)
+file(GLOB RC_SOURCES ${RC}/src/rapi/*.c ${RC}/src/rcheevos/*.c)
+list(APPEND RC_SOURCES ${RC}/src/rc_compat.c ${RC}/src/rc_util.c ${RC}/src/rc_version.c ${RC}/src/rhash/md5.c)
+target_sources(SETUP PRIVATE ${RC_SOURCES})
+target_include_directories(SETUP PRIVATE ${RC}/include)
+set_source_files_properties(${RC_SOURCES} PROPERTIES COMPILE_DEFINITIONS "RC_DISABLE_LUA" COMPILE_OPTIONS "-w")
 set_target_properties(SETUP PROPERTIES OUTPUT_NAME "The Last Story Launcher")
 if(CMAKE_BUILD_TYPE STREQUAL Release)
   target_link_options(SETUP PRIVATE -s)    # no debugging data in the file the player gets
@@ -27,6 +34,7 @@ else()
   target_link_libraries(SETUP PRIVATE SDL3::SDL3 Threads::Threads)
 endif()
 if(WIN32)
+  target_link_libraries(SETUP PRIVATE winhttp)
   enable_language(RC)
   target_sources(SETUP PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../art/icon/launcher.rc)
 endif()
