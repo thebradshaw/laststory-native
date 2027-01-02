@@ -397,7 +397,7 @@ void undub(Job& job, const fs::path& given) {
 }  // namespace
 
 // ---- settings ----------------------------------------------------------------------------------
-const std::vector<const char*> kPages = {"Picture", "Effects", "Controls", "Extras", "Testing", "Cheats"};
+const std::vector<const char*> kPages = {"Picture", "Effects", "Controls", "Extras", "Testing", "Cheats", "Soundtrack"};
 const std::vector<Setting> kSettings = {
     {"FPS", "Frame rate", "How smooth the picture moves. The game plays at the same speed with each. Automatic goes by your screen. 120 needs a 120 Hz screen, and drops to 60 where the PC falls behind.", {{"auto", "Automatic"}, {"60", "60"}, {"120", "120"}, {"30", "30, as on the Wii"}, {"native", "60 by the game (experimental)"}}, 0},
     {"SCALE", "Resolution", "Automatic matches your screen, up to 4K, and gives way in small steps while playing where the graphics card can't keep up. The others stay as they are.", {{"0", "Automatic"}, {"1", "Wii"}, {"1.75", "900p"}, {"2", "1080p"}, {"3", "1440p"}, {"4", "4K"}}, 0},

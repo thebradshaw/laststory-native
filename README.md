@@ -60,7 +60,7 @@ Needs 64-bit Windows 10 or 11 and a graphics card with OpenGL 4.5. The programs 
 
 **The SETUP launcher**
 
-An original launcher in the style of the game's title screen, with its own music, that walks you through adding your disc, the texture pack and Japanese voices, holds every setting, and fades to white straight into the game's title. It works with a pad, the keyboard or the mouse.
+An original launcher in the style of the game's title screen, with its own music, that walks you through adding your disc, the texture pack and Japanese voices, holds every setting, has a Soundtrack page that plays the game's music from your own disc, and fades to white straight into the game's title. It works with a pad, the keyboard or the mouse.
 
 | | |
 |---|---|
